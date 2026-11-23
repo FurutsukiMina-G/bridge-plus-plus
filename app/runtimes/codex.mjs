@@ -9,6 +9,20 @@ import {codexSessionHome,prepareCodexHome} from '../services/codex-config.mjs';
 import {CodexRolloutMedia} from '../services/codex-rollout-media.mjs';
 import {commandView} from '../services/slash-commands.mjs';
 
+const codexClientInfo={name:'agent_workbench',title:'Bridge++',version:'0.1.15'};
+function openDeletionClient({executable,home}){
+  const child=launch(executable,['app-server','--listen','stdio://'],{cwd:home,env:{CODEX_HOME:home}});
+  return new RpcProcess(child,{timeoutMs:30000});
+}
+export async function connectCodexDeletion({executable,home,createClient=openDeletionClient}){
+  const rpc=createClient({executable,home});
+  try{
+    await rpc.request('initialize',{clientInfo:codexClientInfo,capabilities:{experimentalApi:false}});
+    rpc.notify('initialized');
+    return {deleteThread:threadId=>rpc.request('thread/delete',{threadId}),close:()=>rpc.close()};
+  }catch(error){await rpc.close();throw error;}
+}
+
 export function codexLaunchSettings({endpoint,variant,model,session,permissionMode=session?.permissionMode,runtime,catalogPath,nativeHome}){
   const selection=session.selection,args=[],env={};
   const config=endpoint?{model_provider:'agentworkbench',model:variant.id,'model_providers.agentworkbench.name':'Bridge++','model_providers.agentworkbench.base_url':endpoint.baseURL,'model_providers.agentworkbench.env_key':'AWB_GATEWAY_KEY','model_providers.agentworkbench.wire_api':'responses','model_providers.agentworkbench.requires_openai_auth':false,'model_providers.agentworkbench.supports_websockets':false,model_context_window:selection.contextBudget??selection.contextTokens??model.defaultContextTokens??model.contextMaximum}:{model:selection.nativeModel};
@@ -131,7 +145,7 @@ export class CodexAppServerAdapter extends RuntimeLifecycle {
     }
     this.rolloutMedia=new CodexRolloutMedia(this.nativeHome??undefined);
     const settings=codexLaunchSettings(this);const child=(this.launchProcess??launch)(this.runtime.executable,['app-server','--listen','stdio://',...settings.args],{cwd:this.project.path,env:settings.env});this.rpc=new RpcProcess(child,{timeoutMs:180000,maxEventBytes:16*1024*1024});this.rpc.on('message',m=>{void this.enqueue(()=>this.closed?undefined:this.message(m));});this.rpc.on('closed',e=>{void this.enqueue(async()=>{if(!this.closed&&this.running){this.running=false;await this.emit({type:'error',text:e.message});await this.emit({type:'turn-end',status:'failed'});}});});this.rpc.on('log',()=>{});
-    this.checkOpen();await this.rpc.request('initialize',{clientInfo:{name:'agent_workbench',title:'Bridge++',version:'0.1.15'},capabilities:{experimentalApi:false}});this.checkOpen();this.rpc.notify('initialized');
+    this.checkOpen();await this.rpc.request('initialize',{clientInfo:codexClientInfo,capabilities:{experimentalApi:false}});this.checkOpen();this.rpc.notify('initialized');
     const permissions=codexPermissionSettings(this.permissionMode);if(!this.runtime.permissions?.observed?.autoReview)delete permissions.approvalsReviewer;
     const threadSettings={cwd:this.project.path,...permissions,...(this.endpoint?{model:this.variant.id,modelProvider:'agentworkbench'}:this.session.selection.nativeModel?{model:this.session.selection.nativeModel}:{})};
     const result=await this.rpc.request(this.session.nativeId?'thread/resume':'thread/start',this.session.nativeId?{...threadSettings,threadId:this.session.nativeId}:threadSettings);this.threadId=result.thread.id;await this.saveNative(this.threadId,this.nativeHome?{nativeHome:'bridge',...this.commandDiscovery?{}:{rulesVersion:this.rulesVersion}}:{});

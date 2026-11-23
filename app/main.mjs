@@ -127,7 +127,7 @@ const methods={
   async 'session:commands'({sessionId}){return sessions.commands(id(sessionId));},
   async 'runtime:commands'({runtimeId,modelKey}){if(typeof modelKey!=='string')throw new Error('请选择模型');return sessions.runtimeCommands(id(runtimeId),modelKey);},
   async 'session:events'({sessionId}){
-    const key=id(sessionId),source=store.session(key).selection?.modelKey?.split(':')[0];
+    const key=id(sessionId),source=store.sessionForRequest(key).selection?.modelKey?.split(':')[0];
     const {events,liveSeq}=await store.events(key,{display:true});
     return {events:events.map(e=>usageForDisplay(e,source)),liveSeq};
   },
@@ -146,10 +146,11 @@ const methods={
   async 'session:rebind-cancel'({sessionId}){return sessions.cancelRebind(id(sessionId));},
   async 'session:permission'({sessionId,mode}){return sessions.setPermission(id(sessionId),mode);},
   async 'session:approve'({sessionId,approvalId,choice,answer}){if(!['approve','approve-session','reject','reject-session'].includes(choice))throw new Error('Invalid approval');await sessions.approve(id(sessionId),id(approvalId),choice,answer);},
-  async 'session:archive'({sessionId}){const session=store.session(id(sessionId));if(['running','starting','waiting'].includes(session.status))throw new Error('请先停止运行中的会话');await store.mutate(()=>{session.archived=true;});},
+  async 'session:archive'({sessionId}){const session=store.sessionForRequest(id(sessionId));if(['running','starting','waiting'].includes(session.status))throw new Error('请先停止运行中的会话');await store.mutate(()=>{session.archived=true;});},
+  async 'session:delete'({sessionIds}){return sessions.deleteSessions(sessionIds);},
   async 'native:open'({runtimeId,projectId,sessionId}){
     if(runtimeId==='claude')throw new Error('Claude Code 在 Bridge++ 里只作为工具执行器运行，不提供原生界面。');
-    const runtime=runtimes.find(r=>r.id===runtimeId);if(!runtime?.installed)throw new Error('运行程序未安装');const project=store.project(id(projectId));const session=sessionId?store.session(id(sessionId)):null;if(session&&(session.projectId!==projectId||session.runtimeId!==runtimeId))throw new Error('Session runtime/project mismatch');
+    const runtime=runtimes.find(r=>r.id===runtimeId);if(!runtime?.installed)throw new Error('运行程序未安装');const project=store.project(id(projectId));const session=sessionId?store.sessionForRequest(id(sessionId)):null;if(session&&(session.projectId!==projectId||session.runtimeId!==runtimeId))throw new Error('Session runtime/project mismatch');
     if(session)await sessions.refreshNative(session.id);
     if(session&&sessions.runs.has(session.id)&&runtimeId!=='dsh')throw new Error('请先停止当前任务，再在完整工具界面中继续');
     if(session&&runtimeId==='codex'&&session.selection.modelKey==='native'&&!session.nativeId)throw new Error('请先在 Bridge++ 发送一轮以建立原生 Codex 线程，再打开同一会话的完整界面。也可从运行环境页面直接打开独立的原生客户端。');

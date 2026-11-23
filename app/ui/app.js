@@ -16,6 +16,7 @@ import {usable,unusableReason,permissionWarning,environmentCardHtml,servicesPage
 import {structuredQuestions,questionFormHtml,buildAnswers} from './questions.js';
 import {budgetCheck,compactTokens,formatTokens,parseTokens} from './tokens.js';
 import {startupPageHtml,startupSectionsHtml,startupPatchFromPath} from './startup.js';
+import {splitByAge,rangeBetween} from './session-groups.js';
 
 const $=selector=>document.querySelector(selector);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
@@ -35,6 +36,9 @@ const state={snapshot:null,projectId:null,sessionId:null,events:[],draft:'',hist
   settings:null,catalogSearch:'',catalogSource:'all',sessionSearch:'',menuSearch:'',params:null,delivery:'steer',
   rules:null,rulesLoading:false,rulesError:null,rulesEditing:false,rulesDraft:null,rulesSaving:false};
 const ui=loadUi(),views=new WorkspaceViews(),metrics=new SessionMetrics(),activity=new ActivityTracker(),stopping=new Set(),nativeCatalog=new Map(),showAll=new Set();
+// Sidebar: folders whose week-old sessions are unfolded (folded again on the next launch), and the
+// sessions picked with Ctrl/Shift+click for archiving or deleting together.
+const olderOpen=new Set(),selected=new Set();let selectAnchor=null;
 const markdownCache=new Map(),blockSource=new WeakMap();
 const pending=new PendingAttachments(),capCache=new Map(),capLoading=new Set(),mediaLookup=new Map(),mediaResolving=new Set();
 // Per interface card on Settings › 对外接口: a revealed key, whether the model list is open and its rows.
@@ -262,6 +266,7 @@ function renderSidebarFrame(){
   $('#sidebar').innerHTML=`<div class="sidebar-top"><div class="brand">${logo(22)}<span>Bridge<b>++</b></span></div><button class="icon-btn" id="collapse-left" title="收起侧栏 (Ctrl+B)">${icon('panelLeft')}</button></div>
     <button class="new-session" id="new-session"><span class="ns-icon">${icon('plus')}</span><span>新建会话</span><kbd>Ctrl N</kbd></button>
     <label class="sidebar-search">${icon('search')}<input id="session-search" placeholder="搜索会话" autocomplete="off" spellcheck="false"></label>
+    <div id="select-bar"></div>
     <div class="section-head"><span>工作文件夹</span><button class="icon-btn sm" id="add-project" title="打开文件夹">${icon('folderPlus')}</button></div>
     <nav id="folders" class="folders"></nav>
     <div id="update-slot" class="update-slot"></div>
@@ -269,7 +274,7 @@ function renderSidebarFrame(){
   bind('#session-search','input',e=>{state.sessionSearch=e.target.value;renderFolders();});
 }
 function sessionRow(s){
-  return`<button class="session-row${s.id===state.sessionId?' active':''}" data-session="${s.id}" title="${esc(s.title)}${s.lastFailure?.message?`\n上一轮中断：${esc(s.lastFailure.message)}`:''}">
+  return`<button class="session-row${s.id===state.sessionId?' active':''}${selected.has(s.id)?' selected':''}" data-session="${s.id}" aria-selected="${selected.has(s.id)}" title="${esc(s.title)}${s.lastFailure?.message?`\n上一轮中断：${esc(s.lastFailure.message)}`:''}">
     <span class="dot ${esc(s.status)}"></span><span class="session-title">${esc(s.title)}</span>
     <span class="session-meta">${esc(runtime(s.runtimeId)?.short??s.runtimeId)} · ${busy(s)?`<span class="session-activity" data-activity="${s.id}">${esc(activityOf(s).short)}</span>`:ago(s.updatedAt)}</span>
     <span class="row-action" data-archive="${s.id}" title="归档">${icon('archive')}</span></button>`;
@@ -279,20 +284,84 @@ function renderFolders(){
   if(!snap||!el)return;
   $('#app-version').textContent=`v${snap.app.version}`;
   renderUpdateSlot();
+  // Deleted or archived sessions leave the selection.
+  for(const id of selected)if(!snap.sessions.some(s=>s.id===id&&!s.archived))selected.delete(id);
+  renderSelectBar();
   const html=!snap.projects.length
     ?`<div class="folders-empty">${icon('folder')}<p>打开一个本机文件夹，会话会按文件夹整理在这里。</p><button class="btn sm" id="empty-add-project">${icon('folderPlus')}打开文件夹</button></div>`
     :snap.projects.map(p=>{
       const rows=snap.sessions.filter(s=>!s.archived&&s.projectId===p.id&&(!query||s.title.toLowerCase().includes(query))).sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));
       if(query&&!rows.length)return'';
-      const collapsed=!query&&ui.collapsed.includes(p.id),live=rows.filter(busy).length,limit=showAll.has(p.id)||query?rows.length:12;
+      const collapsed=!query&&ui.collapsed.includes(p.id),live=rows.filter(busy).length;
+      // Searching shows every match; otherwise sessions untouched for a week fold under one row.
+      const {recent,older}=query?{recent:rows,older:[]}:splitByAge(rows,{pinned:s=>busy(s)||s.id===state.sessionId});
+      const limit=showAll.has(p.id)||query?recent.length:12,open=olderOpen.has(p.id);
+      const olderHtml=older.length?`<button class="older-toggle${open?' open':''}" data-older="${p.id}" title="${open?'收起':'展开'}；右键可整组归档或删除">${icon('chevronDown','chev')}<span>7 天前的 ${older.length} 个会话</span></button>${open?older.map(sessionRow).join(''):''}`:'';
       return`<div class="folder${collapsed?' collapsed':''}${p.id===state.projectId?' current':''}">
         <div class="folder-head" data-folder="${p.id}" title="${esc(p.path)}">${icon('chevronDown','chev')}${icon('folder','folder-icon')}<span class="folder-name">${esc(p.name)}</span>${live?`<span class="live-count" title="${live} 个会话正在运行">${live}</span>`:''}
           <span class="folder-actions"><button class="icon-btn xs" data-new-in="${p.id}" title="在此文件夹新建会话">${icon('plus')}</button><button class="icon-btn xs" data-reveal="${p.id}" title="在资源管理器中打开">${icon('external')}</button></span></div>
-        <div class="folder-sessions">${rows.length?rows.slice(0,limit).map(sessionRow).join('')+(rows.length>limit?`<button class="show-more" data-show-all="${p.id}">显示全部 ${rows.length} 个会话</button>`:''):'<div class="folder-empty">还没有会话</div>'}</div></div>`;
+        <div class="folder-sessions">${rows.length?recent.slice(0,limit).map(sessionRow).join('')+(recent.length>limit?`<button class="show-more" data-show-all="${p.id}">显示全部 ${recent.length} 个会话</button>`:'')+olderHtml:'<div class="folder-empty">还没有会话</div>'}</div></div>`;
     }).join('')||'<div class="folders-empty"><p>没有匹配的会话</p></div>';
   if(html===lastFoldersHtml)return;
   lastFoldersHtml=html;
   patchHtml(el,html);
+}
+/** Shown while sessions are picked with Ctrl/Shift+click: act on all of them at once. */
+function renderSelectBar(){
+  const el=$('#select-bar');
+  if(!el)return;
+  const html=selected.size?`<div class="select-bar"><span class="sb-count" title="Ctrl 点选增减，Shift 连选，Esc 取消">已选 ${selected.size} 个会话</span><button class="btn sm" data-bulk="archive">归档</button><button class="btn sm danger" data-bulk="delete">删除…</button><button class="icon-btn sm" data-bulk="clear" title="取消选择 (Esc)">${icon('close')}</button></div>`:'';
+  if(el.innerHTML!==html)el.innerHTML=html;
+}
+function clearSelection(){if(!selected.size)return;selected.clear();selectAnchor=null;renderFolders();}
+function toggleSelected(id){if(selected.has(id))selected.delete(id);else selected.add(id);selectAnchor=id;renderFolders();}
+/** Shift+click: everything shown between the last picked row and this one. */
+function selectRange(id){
+  const order=[...document.querySelectorAll('#folders [data-session]')].map(el=>el.dataset.session);
+  for(const x of rangeBetween(order,selectAnchor,id))selected.add(x);
+  selectAnchor=id;renderFolders();
+}
+const sessionsById=ids=>ids.map(id=>state.snapshot?.sessions.find(s=>s.id===id)).filter(Boolean);
+/** A folder's folded week-old sessions, as the folder list currently groups them. */
+function olderIds(projectId){
+  const rows=state.snapshot.sessions.filter(s=>!s.archived&&s.projectId===projectId).sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));
+  return splitByAge(rows,{pinned:s=>busy(s)||s.id===state.sessionId}).older.map(s=>s.id);
+}
+/** Deleting cannot be undone: list what goes, say what stays, skip running sessions. */
+function confirmDelete(ids){
+  const list=sessionsById(ids),busyOnes=list.filter(busy),ok=list.filter(s=>!busy(s));
+  if(!ok.length){toast(list.length?'运行中的会话不能删除，请先停止':'没有可删除的会话',true);return;}
+  const names=ok.slice(0,6).map(s=>`<li>${esc(s.title)}</li>`).join('')+(ok.length>6?`<li class="more">…等 ${ok.length} 个</li>`:'');
+  const native=ok.some(s=>s.runtimeId==='antigravity'||s.selection?.modelKey==='native');
+  modal(ok.length===1?'删除会话':`删除 ${ok.length} 个会话`,`<ul class="delete-list">${names}</ul>
+    <p>会永久删除这些会话在 Bridge++ 里的记录、附件，以及各运行环境为它们保存的数据，删除后无法恢复。</p>
+    ${native?'<p class="q-note">使用原生模型或 Antigravity 的会话，原生对话保存在 Codex、Kimi Code 或 Antigravity 自己的程序里，不会被删除。</p>':''}
+    ${busyOnes.length?`<p class="q-note">另有 ${busyOnes.length} 个会话正在运行，不会删除。</p>`:''}`,
+    ()=>deleteSessions(ok.map(s=>s.id),{fromSelection:ids.length===selected.size&&ids.every(id=>selected.has(id))}),{confirm:'删除',danger:true});
+}
+async function deleteSessions(ids,{fromSelection=false}={}){
+  // {deleted:[id], failed:[{id,error}], warnings:[{id,warning}]}: a warning means the session is gone but some of
+  // its files or a native thread could not be removed.
+  const r=await call('session:delete',{sessionIds:ids}),failed=r?.failed??[],warnings=r?.warnings??[];
+  const gone=new Set(r?.deleted??[]);
+  // A finished bulk action ends the selection; deleting one session elsewhere keeps the rest picked.
+  if(fromSelection){selected.clear();selectAnchor=null;}else for(const id of gone)selected.delete(id);
+  if(gone.has(state.sessionId)){state.sessionId=null;state.events=[];metrics.clear();views.loadDraft(state);}
+  await snapshot();renderAll();if(state.settings)renderSettings();
+  if(failed.length)toast(`已删除 ${gone.size} 个；${failed.length} 个未删除：${failed[0].error}`,true);
+  else if(warnings.length)toast(`已删除 ${gone.size} 个；${warnings[0].warning}`,true);
+  else toast(gone.size===1?'已删除会话':`已删除 ${gone.size} 个会话`);
+}
+function archiveSessions(ids){
+  if(ids.length===1){archiveSession(ids[0]);return;}
+  const ok=sessionsById(ids).filter(s=>!busy(s));
+  if(!ok.length){toast('运行中的会话不能归档，请先停止',true);return;}
+  modal(`归档 ${ok.length} 个会话`,`<p>这些会话会从列表中隐藏，会话记录仍保留在工作区数据目录里；以后可以在 设置 › 通用 里一并删除。</p>`,async()=>{
+    for(const s of ok)await call('session:archive',{sessionId:s.id});
+    if(ok.some(s=>s.id===state.sessionId)){state.sessionId=null;state.events=[];metrics.clear();views.loadDraft(state);}
+    if(ids.length===selected.size&&ids.every(id=>selected.has(id))){selected.clear();selectAnchor=null;}else for(const s of ok)selected.delete(s.id);
+    await snapshot();renderAll();toast(`已归档 ${ok.length} 个会话`);
+  },{confirm:'归档',danger:true});
 }
 
 /* ---------- top bar ---------- */
@@ -1078,7 +1147,7 @@ function paintMenu(){
   if(!menu)return;
   const el=$('#popover');
   el.className=`popover ${menu.kind}-menu`;
-  el.innerHTML=menu.kind==='model'?modelMenuHtml():menu.kind==='env'?envMenuHtml():menu.kind==='folder'?folderMenuHtml():menu.kind==='permission'?permissionMenuHtml():menu.kind==='file'?fileMenuHtml():menu.kind==='link'?linkMenuHtml():menu.kind==='edit'?editMenuHtml():sessionMenuHtml();
+  el.innerHTML=menu.kind==='model'?modelMenuHtml():menu.kind==='env'?envMenuHtml():menu.kind==='folder'?folderMenuHtml():menu.kind==='permission'?permissionMenuHtml():menu.kind==='file'?fileMenuHtml():menu.kind==='link'?linkMenuHtml():menu.kind==='edit'?editMenuHtml():menu.kind==='sessions'?sessionsMenuHtml():sessionMenuHtml();
   bind('#menu-search','input',e=>{state.menuSearch=e.target.value;const list=$('#menu-list');if(list)list.innerHTML=modelListHtml();});
   bindNativeInputs();
   if(menu.kind==='model')syncNativeChoice();
@@ -1177,7 +1246,18 @@ function envMenuHtml(){
 }
 function sessionMenuHtml(){
   const s=session();
-  return`<button class="menu-item" id="menu-rename">${icon('edit','mi-icon')}<span class="mi-main"><span class="mi-name">重命名</span></span></button><button class="menu-item" id="menu-reveal">${icon('folder','mi-icon')}<span class="mi-main"><span class="mi-name">在资源管理器中打开文件夹</span></span></button><button class="menu-item" id="menu-feedback">${icon('download','mi-icon')}<span class="mi-main"><span class="mi-name">导出反馈…</span><span class="mi-sub">打包这个会话的报错和纠正记录</span></span></button><div class="menu-sep"></div><button class="menu-item danger" data-archive="${s?.id??''}" ${busy(s)?'disabled':''}>${icon('archive','mi-icon')}<span class="mi-main"><span class="mi-name">归档会话</span></span></button>`;
+  return`<button class="menu-item" id="menu-rename">${icon('edit','mi-icon')}<span class="mi-main"><span class="mi-name">重命名</span></span></button><button class="menu-item" id="menu-reveal">${icon('folder','mi-icon')}<span class="mi-main"><span class="mi-name">在资源管理器中打开文件夹</span></span></button><button class="menu-item" id="menu-feedback">${icon('download','mi-icon')}<span class="mi-main"><span class="mi-name">导出反馈…</span><span class="mi-sub">打包这个会话的报错和纠正记录</span></span></button><div class="menu-sep"></div><button class="menu-item danger" data-archive="${s?.id??''}" ${busy(s)?'disabled':''}>${icon('archive','mi-icon')}<span class="mi-main"><span class="mi-name">归档会话</span></span></button><button class="menu-item danger" data-delete-session="${s?.id??''}" ${busy(s)?'disabled':''}>${icon('trash','mi-icon')}<span class="mi-main"><span class="mi-name">删除会话…</span><span class="mi-sub">永久删除记录和附件，无法恢复</span></span></button>`;
+}
+/** Right-click on a session row, on a selection, or on a folder's "7 天前" row. */
+function sessionsMenuHtml(){
+  const list=sessionsById(menu.ids),one=list.length===1?list[0]:null,n=list.length,allBusy=list.every(busy);
+  const label=menu.label??(one?one.title:`已选 ${n} 个会话`);
+  const item=(act,ico,name,sub='',cls='',disabled=false)=>`<button class="menu-item${cls}" data-sessions-menu="${act}" ${disabled?'disabled':''}>${icon(ico,'mi-icon')}<span class="mi-main"><span class="mi-name">${name}</span>${sub?`<span class="mi-sub">${sub}</span>`:''}</span></button>`;
+  return`<div class="menu-label" title="${esc(label)}">${esc(label)}</div>`
+    +(one?item('open','external','打开')+item('select','check',selected.has(one.id)?'取消选择':'选择','Ctrl 点选多个，Shift 连选'):menu.label?item('select','check','全部选中'):'')
+    +'<div class="menu-sep"></div>'
+    +item('archive','archive',one?'归档':`归档这 ${n} 个`,'','',allBusy)
+    +item('delete','trash',one?'删除…':`删除这 ${n} 个…`,'永久删除记录和附件，无法恢复',' danger',allBusy);
 }
 /* Two sources carry models with near-identical names (DeepSeek Flash on both), so a model is
  * always shown with its source's letter, and each source is a group that opens on demand. */
@@ -1579,7 +1659,7 @@ function settingsBody(tab){
   if(tab==='about')return`<div class="settings-head about"><div class="about-mark">${logo(48)}</div><h1>Bridge++</h1><p>把你的模型源接到熟悉的原生 Agent 里，在一个工作区管理会话、变更与文件。</p></div><dl class="kv"><dt>版本</dt><dd>${esc(snap.app.version)}</dd><dt>工作区数据</dt><dd class="mono">${esc(snap.app.dataDir)}</dd><dt>工作文件夹</dt><dd>${snap.projects.length} 个</dd><dt>已保存会话</dt><dd>${snap.sessions.length} 个</dd></dl><div id="about-updates">${updateSectionHtml(snap.updates)}</div><div class="note">${icon('info')}<span>Qoder CN 和 WorkBuddy 的 bridge 内置在 Bridge++ 里；要让其他 Agent 使用这两个模型源，请到设置 → 对外接口。</span></div>`;
   return`<div class="settings-head"><h1>通用</h1><p>界面外观与工作区信息。</p></div>
     <h2>外观</h2><div class="theme-grid">${[['system','monitor','跟随系统'],['light','sun','浅色'],['dark','moon','深色']].map(([id,ico,label])=>`<button class="theme-card${theme===id?' active':''}" data-theme-choice="${id}"><span class="theme-preview ${id}"><i></i><i></i><i></i></span><span class="theme-label">${icon(ico)}${label}</span></button>`).join('')}</div>
-    <h2>工作区</h2><dl class="kv"><dt>数据目录</dt><dd class="mono">${esc(snap.app.dataDir)}</dd><dt>工作文件夹</dt><dd>${snap.projects.length} 个</dd><dt>会话</dt><dd>${snap.sessions.filter(s=>!s.archived).length} 个（另有 ${snap.sessions.filter(s=>s.archived).length} 个已归档）</dd><dt>版本</dt><dd>${esc(snap.app.version)}</dd></dl>`;
+    <h2>工作区</h2><dl class="kv"><dt>数据目录</dt><dd class="mono">${esc(snap.app.dataDir)}</dd><dt>工作文件夹</dt><dd>${snap.projects.length} 个</dd><dt>会话</dt><dd>${snap.sessions.filter(s=>!s.archived).length} 个（另有 ${snap.sessions.filter(s=>s.archived).length} 个已归档）${snap.sessions.some(s=>s.archived)?' <button class="link-btn" data-delete-archived>删除已归档…</button>':''}</dd><dt>版本</dt><dd>${esc(snap.app.version)}</dd></dl>`;
 }
 function renderSettings(){
   const tab=state.settings,el=$('#settings');
@@ -2018,6 +2098,14 @@ document.addEventListener('toggle',e=>{
   if(scroller)scroller.scrollTop=top;
 },true);
 document.addEventListener('contextmenu',e=>{
+  // Session rows act on themselves, or on the whole selection when they are part of it.
+  const row=e.target.closest?.('#folders [data-session]'),fold=!row&&e.target.closest?.('#folders [data-older]');
+  if(row||fold){
+    e.preventDefault();closeMenu();
+    const id=row?.dataset.session,ids=row?(selected.has(id)&&selected.size>1?[...selected]:[id]):olderIds(fold.dataset.older);
+    if(ids.length){menu={kind:'sessions',at:{x:e.clientX,y:e.clientY},ids,label:fold?`7 天前的 ${ids.length} 个会话`:undefined};paintMenu();}
+    return;
+  }
   const link=e.target.closest?.('.markdown a:not(.file-link)'),url=link&&webLink(link.getAttribute('href'));
   if(url){e.preventDefault();closeMenu();menu={kind:'link',at:{x:e.clientX,y:e.clientY},url};paintMenu();return;}
   const target=fileTarget(e.target);
@@ -2042,7 +2130,25 @@ document.addEventListener('click',e=>{
     saveUi();renderFolders();return;
   }
   if((el=hit('[data-show-all]'))){showAll.add(el.dataset.showAll);renderFolders();return;}
-  if((el=hit('[data-session]'))){void action(()=>openSession(el.dataset.session));return;}
+  if((el=hit('[data-older]'))){const id=el.dataset.older;if(olderOpen.has(id))olderOpen.delete(id);else olderOpen.add(id);renderFolders();return;}
+  if((el=hit('[data-bulk]'))){const kind=el.dataset.bulk,ids=[...selected];if(kind==='clear')clearSelection();else if(kind==='archive')archiveSessions(ids);else confirmDelete(ids);return;}
+  if((el=hit('[data-sessions-menu]'))){
+    const kind=el.dataset.sessionsMenu,ids=menu?.ids??[];closeMenu();
+    if(kind==='open')void action(()=>openSession(ids[0]));
+    else if(kind==='select'){if(ids.length===1)toggleSelected(ids[0]);else{for(const id of ids)selected.add(id);selectAnchor=ids.at(-1);renderFolders();}}
+    else if(kind==='archive')archiveSessions(ids);
+    else if(kind==='delete')confirmDelete(ids);
+    return;
+  }
+  if((el=hit('[data-delete-session]'))){e.stopPropagation();closeMenu();if(el.dataset.deleteSession)confirmDelete([el.dataset.deleteSession]);return;}
+  if((el=hit('[data-delete-archived]'))){confirmDelete(state.snapshot.sessions.filter(s=>s.archived).map(s=>s.id));return;}
+  if((el=hit('[data-session]'))){
+    const id=el.dataset.session;
+    if(e.ctrlKey||e.metaKey){toggleSelected(id);return;}
+    if(e.shiftKey&&selectAnchor){selectRange(id);return;}
+    clearSelection();
+    void action(()=>openSession(id));return;
+  }
   if((el=hit('[data-stop-session]'))){stopSession(el.dataset.stopSession);return;}
   if((el=hit('[data-rtab]'))){setRightTab(el.dataset.rtab);return;}
   if((el=hit('[data-pick-folder]'))){closeMenu();newSession(el.dataset.pickFolder);return;}
@@ -2268,7 +2374,8 @@ document.addEventListener('keydown',e=>{
   const key=e.key.toLowerCase();
   if(e.key==='Escape'){
     if(menu){closeMenu();e.preventDefault();return;}
-    if(state.settings&&!$('#modal').open){closeSettings();e.preventDefault();}
+    if(state.settings&&!$('#modal').open){closeSettings();e.preventDefault();return;}
+    if(selected.size&&!$('#modal').open){clearSelection();e.preventDefault();}
     return;
   }
   if(!e.ctrlKey)return;

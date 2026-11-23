@@ -82,12 +82,13 @@ export class MediaService {
     const id=randomUUID(),root=join(this.root,'sessions',session.id);await mkdir(root,{recursive:true});await this.checked(this.root,root);const entry={id,name,...type,size:bytes.length,path:join(root,id+extname(name).toLowerCase()),root,sessionId:session.id};await writeFile(entry.path,bytes,{flag:'wx',mode:0o600});this.entries.set(id,entry);return {...this.public(entry),origin};
   }
   async resolve(sessionId,href){
-    const s=this.store.session(sessionId);if(typeof href!=='string'||href.length>4096||/^https?:/i.test(href))return null;
+    const s=this.store.sessionForRequest(sessionId);if(typeof href!=='string'||href.length>4096||/^https?:/i.test(href))return null;
     let path;try{const decoded=decodeURIComponent(href);if(decoded.split(/[\\/]/).includes('..'))return null;if(/^file:/i.test(href)){const u=new URL(href);if(u.hostname)return null;path=fileURLToPath(u);}else{if(/^[a-z][\w+.-]*:/i.test(href)&&! /^[a-z]:[\\/]/i.test(href))return null;path=resolve(this.store.project(s.projectId).path,decoded);}if(path.split(/[\\/]/).includes('..'))return null;
-      const roots=[this.store.project(s.projectId).path,join(this.root,'sessions',s.id)],root=roots.find(r=>inside(r,path));if(!root)return null;const info=await this.inspectPreview(path,root),prior=[...this.entries.values()].find(e=>e.path===info.path),entry=prior??{...info,id:randomUUID(),root,name:basename(path),sessionId:s.id};this.entries.set(entry.id,entry);return this.public(entry);
+      const roots=[this.store.project(s.projectId).path,join(this.root,'sessions',s.id)],root=roots.find(r=>inside(r,path));if(!root)return null;const info=await this.inspectPreview(path,root);this.store.sessionForRequest(sessionId);const prior=[...this.entries.values()].find(e=>e.path===info.path),entry=prior??{...info,id:randomUUID(),root,name:basename(path),sessionId:s.id};this.entries.set(entry.id,entry);return this.public(entry);
     }catch{return null;}
   }
-  async entry(url){if(typeof url!=='string'||!/^bridge-media:\/\/media\/[a-f0-9-]{36}$/.test(url))throw new Error('无效媒体地址');const e=this.entries.get(url.slice(url.lastIndexOf('/')+1));if(!e)throw new Error('媒体不存在');const info=await(e.previewOnly?this.inspectPreview(e.path,e.root):this.inspect(e.path,e.root));if(info.mime!==e.mime||info.size!==e.size)throw new Error('媒体文件已变化');return e;}
+  forgetSession(sessionId){for(const [id,entry] of this.entries)if(entry.sessionId===sessionId)this.entries.delete(id);}
+  async entry(url){if(typeof url!=='string'||!/^bridge-media:\/\/media\/[a-f0-9-]{36}$/.test(url))throw new Error('无效媒体地址');const e=this.entries.get(url.slice(url.lastIndexOf('/')+1));if(!e)throw new Error('媒体不存在');if(e.sessionId)this.store.sessionForRequest(e.sessionId);const info=await(e.previewOnly?this.inspectPreview(e.path,e.root):this.inspect(e.path,e.root));if(info.mime!==e.mime||info.size!==e.size)throw new Error('媒体文件已变化');return e;}
   async response(request){
     let handle;
     try{

@@ -32,7 +32,10 @@ function updateState(value){
   }:null;
   return {lastCheckDay:typeof source.lastCheckDay==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(source.lastCheckDay)?source.lastCheckDay:null,checkedAt:typeof source.checkedAt==='string'?source.checkedAt:null,latest,downloaded};
 }
-const validId=id=>typeof id==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id);
+export const validId=id=>typeof id==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id);
+const deletedJournals=(state,journals)=>Array.isArray(state?.deletedSessionJournals)?
+  state.deletedSessionJournals.filter(id=>validId(id)&&journals.has(id+'.jsonl')&&!state.sessions.some(row=>row.id===id)):[];
+const accountedJournals=(state,journals)=>new Set(deletedJournals(state,journals)).size===journals.size;
 function workspaceState(text){
   const value=JSON.parse(text.replace(/^\uFEFF/,''));
   if(!value||typeof value!=='object'||value.version!==1||!Array.isArray(value.projects)||!Array.isArray(value.sessions)||value.sessions.some(s=>!validId(s?.id)))throw new Error('Unsupported workspace state');
@@ -41,7 +44,7 @@ function workspaceState(text){
 export class Store extends EventEmitter {
   constructor(root,{streamFlushMs=1000,streamFlushBytes=4096,publishStreamMs=0}={}){
     super();this.root=root;this.file=join(root,'workspace.json');this.backupFile=join(root,'workspace.backup.json');this.persisted=null;this.persistedPopulated=false;this.recovery=null;this.queue=Promise.resolve();this.handles=new Map();this.closed=false;
-    this.contexts=new Map();this.state={version:1,projects:[],sessions:[],catalog:{},preferences:{modelDefaults:{},runtimes:{},theme:'dark',autoDownloadUpdates:false},updates:{lastCheckDay:null,checkedAt:null,latest:null,downloaded:null}};
+    this.contexts=new Map();this.deletingSessions=new Set();this.state={version:1,projects:[],sessions:[],catalog:{},preferences:{modelDefaults:{},runtimes:{},theme:'dark',autoDownloadUpdates:false},updates:{lastCheckDay:null,checkedAt:null,latest:null,downloaded:null}};
     this.streamBuffers=new Map();this.streamFlushMs=streamFlushMs;this.streamFlushBytes=streamFlushBytes;this.thinkingTotals=new Map();
     this.publishStreamMs=publishStreamMs;this.liveStreams=new Map();this.liveSequences=new Map();
   }
@@ -49,20 +52,22 @@ export class Store extends EventEmitter {
     await mkdir(join(this.root,'sessions'),{recursive:true});
     let raw=null,value=null,failure=null;
     try{raw=await readFile(this.file,'utf8');value=workspaceState(raw);}catch(error){failure=error;}
-    const journals=(await readdir(join(this.root,'sessions'))).filter(name=>name.endsWith('.jsonl'));
-    const emptyIndex=value?.sessions.length===0,emptyWithHistory=emptyIndex&&journals.length>0;
+    const journals=new Set((await readdir(join(this.root,'sessions'))).filter(name=>name.endsWith('.jsonl')));
+    const emptyIndex=value?.sessions.length===0,emptyWithHistory=emptyIndex&&!accountedJournals(value,journals);
     if(failure||emptyIndex){
       let backupRaw=null,backup=null,backupError=null;
       try{backupRaw=await readFile(this.backupFile,'utf8');backup=workspaceState(backupRaw);}catch(error){backupError=error;}
-      if(backup&&(failure?(!journals.length||backup.sessions.length>0):backup.sessions.length>0)){
+      if(backup&&(failure?(accountedJournals(backup,journals)||backup.sessions.length>0):backup.sessions.length>0)){
         if(raw!==null)await writeFile(join(this.root,'workspace.displaced-'+randomUUID()+'.json'),raw,{flag:'wx',mode:0o600});
         value=backup;raw=backupRaw;this.recovery={source:'backup',reason:emptyIndex?'empty_index_with_backup':failure?.code==='ENOENT'?'missing_index':'invalid_index'};
-      }else if(emptyWithHistory||failure&&(journals.length||failure.code!=='ENOENT'||backupError?.code!=='ENOENT')){
+      }else if(emptyWithHistory||failure&&(journals.size||failure.code!=='ENOENT'||backupError?.code!=='ENOENT')){
         const detail=emptyWithHistory?`会话索引为空，但原始会话日志仍存在；未覆盖数据。索引路径：${this.file}。`:failure?.code==='ENOENT'?`会话索引缺失：${this.file}；原始会话日志或备份仍需保留。`:`会话索引 ${this.file} 已损坏或无法解析，原文件保留在该路径，未覆盖数据。`;
         throw new Error(detail+`请从备份 ${this.backupFile} 恢复索引；操作前请先复制现有文件。`);
       }
     }
     if(value){this.state=value;this.persisted=raw;this.persistedPopulated=value.sessions.length>0;}
+    const remaining=deletedJournals(this.state,journals);
+    if(remaining.length)this.state.deletedSessionJournals=remaining;else delete this.state.deletedSessionJournals;
     this.state.catalog=object(this.state.catalog)?this.state.catalog:{};
     this.state.preferences=object(this.state.preferences)?this.state.preferences:{};
     this.state.preferences.modelDefaults=object(this.state.preferences.modelDefaults)?this.state.preferences.modelDefaults:{};
@@ -75,9 +80,12 @@ export class Store extends EventEmitter {
     await this.save();return this;
   }
   enqueue(task){this.saveBatch=null;if(this.closed)return Promise.reject(new Error('Workspace store closed'));const next=this.queue.then(task);this.queue=next.catch(()=>{});return next;}
-  snapshot(){const snapshot=structuredClone(this.state);snapshot.preferences.startup=normalizeStartupPreferences(snapshot.preferences.startup);return snapshot;}
+  snapshot(){const snapshot=structuredClone(this.state);delete snapshot.deletedSessionJournals;snapshot.preferences.startup=normalizeStartupPreferences(snapshot.preferences.startup);return snapshot;}
   async save(){
     if(this.closed)throw new Error('Workspace store closed');
+    // A deletion stages its index until both copies are saved. A concurrent save
+    // must capture state afterward so it cannot put a deleted row back on disk.
+    if(this.deletionSave){await this.deletionSave;return this.save();}
     const content=JSON.stringify(this.state),next=workspaceState(content);
     const populated=next.sessions.length>0;
     // Merge adjacent pending saves with the same populated/empty status. A journal operation is an
@@ -110,8 +118,45 @@ export class Store extends EventEmitter {
     }finally{await rm(temp,{force:true}).catch(()=>{});}
   }
   async mutate(fn){const result=fn(this.state);await this.save();this.emit('change');return result;}
+  async prepareSessionDeletion(id){
+    this.session(id);
+    await this.enqueue(async()=>{
+      await this.flushLiveStream(id);await this.flushStream(id);
+      const handle=this.handles.get(id);
+      if(handle){try{await handle.sync();}finally{try{await handle.close();}finally{this.handles.delete(id);}}}
+      this.contexts.delete(id);this.thinkingTotals.delete(id);this.liveSequences.delete(id);
+    });
+  }
+  async removeSessions(ids){
+    while(this.deletionSave)await this.deletionSave;
+    const removed=new Set(ids);
+    const write=this.enqueue(async()=>{
+      const journals=new Set(await readdir(join(this.root,'sessions')));
+      const acknowledged=[...new Set([...deletedJournals(this.state,journals),...ids.filter(id=>journals.has(id+'.jsonl'))])];
+      const keep=session=>!removed.has(session.id);
+      const next={...this.state,sessions:this.state.sessions.filter(keep)};
+      if(acknowledged.length)next.deletedSessionJournals=acknowledged;else delete next.deletedSessionJournals;
+      const content=JSON.stringify(next);
+      workspaceState(content);
+      const priorBackup=await readFile(this.backupFile,'utf8');
+      this.copiesCurrent=false;
+      await this.writeSnapshot(this.backupFile,content);
+      try{await this.writeSnapshot(this.file,content);}catch(error){
+        await this.writeSnapshot(this.backupFile,priorBackup).catch(()=>{});
+        throw error;
+      }
+      this.state.sessions=this.state.sessions.filter(keep);
+      if(acknowledged.length)this.state.deletedSessionJournals=acknowledged;else delete this.state.deletedSessionJournals;
+      this.persisted=content;this.persistedPopulated=next.sessions.length>0;this.copiesCurrent=true;
+    });
+    const gate=write.catch(()=>{}).finally(()=>{this.deletionSave=null;});
+    this.deletionSave=gate;
+    try{await write;}finally{await gate;}
+    this.emit('change');
+  }
   project(id){const project=this.state.projects.find(p=>p.id===id);if(!project)throw new Error('Project not found');return project;}
   session(id){if(!validId(id))throw new Error('Session not found');const session=this.state.sessions.find(s=>s.id===id);if(!session)throw new Error('Session not found');return session;}
+  sessionForRequest(id){if(this.deletingSessions.has(id))throw new Error('会话正在删除，请稍后重试');return this.session(id);}
   async journal(id){
     const existing=this.handles.get(id);if(existing){this.handles.delete(id);this.handles.set(id,existing);return existing;}
     // Called only within the store queue: reads, recovery and appends cannot race.
@@ -132,7 +177,7 @@ export class Store extends EventEmitter {
     }catch(error){await handle.close();throw error;}
   }
   async event(sessionId,event){
-    this.session(sessionId);
+    this.sessionForRequest(sessionId);
     // Per-batch thinking counters are folded into one estimate instead of a row each.
     // Checked before the stream buffer so the drop never splits adjacent text chunks.
     if(isThinkingTicker(event)){
@@ -209,7 +254,7 @@ export class Store extends EventEmitter {
     for(const id of this.streamBuffers.keys())await this.flushStream(id);
   });}
   events(id,{display=false}={}){
-    this.session(id);
+    this.sessionForRequest(id);
     return this.enqueue(async()=>{
       await this.flushLiveStream(id);await this.flushStream(id);await this.journal(id);
       const liveSeq=this.liveSequences.get(id)??0;
@@ -218,7 +263,7 @@ export class Store extends EventEmitter {
     });
   }
   taskContext(id){
-    this.session(id);
+    this.sessionForRequest(id);
     return this.enqueue(async()=>{
       await this.flushLiveStream(id);await this.flushStream(id);
       if(!this.contexts.has(id)){

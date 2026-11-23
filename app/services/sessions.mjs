@@ -6,7 +6,7 @@ import {CancelledError} from '../core/lifecycle.mjs';
 import {DshHost} from './dsh-host.mjs';
 import {DshAdapter} from '../runtimes/dsh.mjs';
 import {KimiAcpAdapter} from '../runtimes/kimi-acp.mjs';
-import {CodexAdapter} from '../runtimes/codex.mjs';
+import {CodexAdapter,connectCodexDeletion} from '../runtimes/codex.mjs';
 import {AntigravityAdapter} from '../runtimes/antigravity.mjs';
 import {ClaudeAdapter} from '../runtimes/claude.mjs';
 import {taskIntent,planEntries,unfinishedTask,taskContinuationPrompt,TASK_CONTINUATION_LIMIT} from './turn-completion.mjs';
@@ -19,14 +19,18 @@ import {interjectCapability,queuedBatch} from './session-input.mjs';
 import {AgentRules,rulesPrefix} from './agent-rules.mjs';
 import {commandKey,commandView,slashInput,findCommand,commandConflict} from './slash-commands.mjs';
 import {runtimeIdlePolicy} from './startup-preferences.mjs';
+import {validId} from '../core/store.mjs';
+import {codexSessionHome} from './codex-config.mjs';
+import {isDshSessionId,removeSessionFiles,sessionFilePath} from './session-files.mjs';
 
 const defaults={dsh:DshAdapter,kimi:KimiAcpAdapter,codex:CodexAdapter,claude:ClaudeAdapter,antigravity:AntigravityAdapter};
 export class Sessions {
-  constructor(store,providers,gateway,runtimes,{constructors=defaults,identifyProcess=processIdentity,media,capabilities,runtimeReady,now=Date.now,adapterIdleMs=600000,adapterMaxIdle=4,adapterSweepMs=60000,commandTimeoutMs=15000,startupPolicy=null,dshNativeOpen=()=>false}={}){
+  constructor(store,providers,gateway,runtimes,{constructors=defaults,identifyProcess=processIdentity,media,capabilities,runtimeReady,now=Date.now,adapterIdleMs=600000,adapterMaxIdle=4,adapterSweepMs=60000,commandTimeoutMs=15000,startupPolicy=null,dshNativeOpen=()=>false,createCodexDeletionClient}={}){
     this.media=media;this.capabilities=capabilities;this.runtimeReady=runtimeReady;this.now=now;this.adapterIdleMs=adapterIdleMs;this.adapterMaxIdle=adapterMaxIdle;this.startupPolicy=startupPolicy;this.dshNativeOpen=dshNativeOpen;this.dshWindowClaims=0;this.dshLastUsed=0;this.recycleSoonTimer=null;this.recycleSoonAt=Infinity;
     this.agentRules=new AgentRules(store,{providers,gateway});
     this.inputLocks=new Map();this.sendingQueue=new Set();this.draining=new Set();
     this.commandTimeoutMs=Math.min(15000,Math.max(1,commandTimeoutMs));this.commandFlights=new Map();this.adapterFlights=new Map();
+    this.createCodexDeletionClient=createCodexDeletionClient;this.deletionQueue=Promise.resolve();this.adapterClosings=new Map();
     Object.assign(this,{store,providers,gateway,runtimes,constructors,identifyProcess});this.adapters=new Map();this.adapterUsed=new Map();this.runs=new Map();this.rebinding=new Set();this.permissionChanging=new Set();this.external=new Map();this.closed=false;this.adapterTimer=setInterval(()=>{void this.recycleAdapters().catch(()=>{});},adapterSweepMs);this.adapterTimer.unref();
     for(const session of store.state?.sessions??[])if(Number.isSafeInteger(session.nativeClientPid)&&session.nativeClientPid>0){try{process.kill(session.nativeClientPid,0);this.external.set(session.id,{restoredPid:session.nativeClientPid});}catch(error){if(error.code!=='ESRCH')this.external.set(session.id,{restoredPid:session.nativeClientPid});}}
     if(gateway){gateway.requestContext=id=>this.runs.get(id)?.id;gateway.onUsage=async(id,event,turnId)=>{if(await this.agentRules.acceptUsage(id,event))return;const run=this.runs.get(id);if(!run||run.id!==turnId)return;return this.receive(this.store.session(id),run.adapter,event);};gateway.onSuccess=(id,turnId)=>gateway.onUsage(id,{type:'native-event',source:'gateway',name:'gateway/request-completed'},turnId);}
@@ -40,6 +44,7 @@ export class Sessions {
   }
   touchDsh(){this.dshLastUsed=this.now();}
   claimDshWindow(){
+    this.assertDshAvailable();
     this.dshWindowClaims++;this.touchDsh();
     let released=false;
     return ()=>{if(!released){released=true;this.dshWindowClaims--;this.touchDsh();this.applyStartupPolicy();}};
@@ -61,10 +66,17 @@ export class Sessions {
     return false;
   }
   adapterBusy(session,adapter){
+    return this.store.deletingSessions?.has(session.id)||Boolean(this.sessionBusyReason(session,adapter));
+  }
+  sessionBusyReason(session,adapter=this.adapters.get(session.id)){
     const id=session.id;
-    return this.runs.has(id)||this.nativeBusy(id)||this.adapterFlights.has(id)||this.commandFlights.has(id)||
-      this.inputLocks.has(id)||this.draining.has(id)||this.rebinding.has(id)||this.permissionChanging.has(id)||
-      adapter?.requests?.size||session.status==='waiting'||session.selectionNext||session.queue?.length;
+    if(this.nativeBusy(id))return '原生完整界面还开着，请先关闭';
+    if(this.runs.get(id)?.approvals?.size||adapter?.requests?.size||session.status==='waiting')return '正在等待你的审批或回答';
+    if(this.runs.has(id)||adapter?.running||['running','starting','stopping'].includes(session.status))return '会话正在运行，请先停止';
+    if(session.queue?.length)return '还有排队消息，请先取回或发送';
+    if(this.rebinding.has(id)||this.permissionChanging.has(id)||session.selectionNext)return '会话有待应用的设置，请先处理';
+    if(this.adapterFlights.has(id)||this.adapterClosings.has(id)||this.commandFlights.has(id)||this.inputLocks.has(id)||this.draining.has(id))return '会话正在使用，请稍后重试';
+    return null;
   }
   applyStartupPolicy(){
     if(this.closed)return;
@@ -73,7 +85,7 @@ export class Sessions {
   async recycleAdapters(){
     if(this.closed)return;
     if(typeof this.startupPolicy!=='function'){
-      const candidates=[];for(const [id,adapter]of this.adapters){const session=this.store.session(id);if(session.runtimeId==='dsh'||session.runtimeId==='codex'&&session.selection.modelKey==='native'||this.adapterBusy(session,adapter))continue;candidates.push({id,adapter,used:this.adapterUsed.get(id)??0});}candidates.sort((a,b)=>a.used-b.used);const remove=new Set(candidates.filter(row=>this.now()-row.used>this.adapterIdleMs).map(row=>row.id));for(const row of candidates){if(candidates.length-remove.size<=this.adapterMaxIdle)break;remove.add(row.id);}for(const row of candidates)if(remove.has(row.id)&&this.canRecycleAdapter(row)){this.adapters.delete(row.id);this.adapterUsed.delete(row.id);await row.adapter.close().catch(()=>{});}
+      const candidates=[];for(const [id,adapter]of this.adapters){const session=this.store.session(id);if(session.runtimeId==='dsh'||session.runtimeId==='codex'&&session.selection.modelKey==='native'||this.adapterBusy(session,adapter))continue;candidates.push({id,adapter,used:this.adapterUsed.get(id)??0});}candidates.sort((a,b)=>a.used-b.used);const remove=new Set(candidates.filter(row=>this.now()-row.used>this.adapterIdleMs).map(row=>row.id));for(const row of candidates){if(candidates.length-remove.size<=this.adapterMaxIdle)break;remove.add(row.id);}for(const row of candidates)if(remove.has(row.id)&&this.canRecycleAdapter(row))await this.retireAdapter(row.id).catch(()=>{});
       return;
     }
     const prefs=this.startupPolicy(),now=this.now(),byRuntime=new Map();
@@ -97,19 +109,16 @@ export class Sessions {
       for(const row of candidates){
         if(!remove.has(row.id))continue;
         if(!this.canRecycleAdapter(row))continue;
-        this.adapters.delete(row.id);this.adapterUsed.delete(row.id);
-        await row.adapter.close().catch(()=>{});
+        await this.retireAdapter(row.id).catch(()=>{});
       }
     }
     const dshPolicy=runtimeIdlePolicy(prefs,'dsh');
-    if(!this.closed&&!dshPolicy.keepWarm&&this.dsh&&!this.dshWindowClaims&&!this.dshNativeOpen()){
+    if(!this.closed&&!this.dshDeleting&&!dshPolicy.keepWarm&&this.dsh&&!this.dshWindowClaims&&!this.dshNativeOpen()){
       const hasDshActivity=this.store.state.sessions.some(s=>s.runtimeId==='dsh'&&(this.adapters.has(s.id)||this.adapterBusy(s)));
       if(!hasDshActivity){
         const idle=now-this.dshLastUsed;
         if(idle>dshPolicy.idleMs){
-          const host=this.dsh;this.dsh=null;
-          const closing=host.close().catch(()=>{});this.dshClosing=closing;
-          try{await closing;}finally{if(this.dshClosing===closing)this.dshClosing=null;}
+          await this.stopDshHost();
         }
         else nextWake=Math.min(nextWake,dshPolicy.idleMs-idle+250);
       }
@@ -118,6 +127,140 @@ export class Sessions {
   }
   canRecycleAdapter({id,adapter,used}){
     return !this.closed&&this.adapters.get(id)===adapter&&(this.adapterUsed.get(id)??0)===used&&!this.adapterBusy(this.store.session(id),adapter);
+  }
+  async retireAdapter(id){
+    if(this.adapterClosings.has(id))return this.adapterClosings.get(id);
+    const adapter=this.adapters.get(id);
+    if(!adapter)return;
+    this.adapterUsed.delete(id);
+    const closing=Promise.resolve().then(()=>adapter.close()).then(()=>{
+      if(this.adapters.get(id)===adapter)this.adapters.delete(id);
+    }).finally(()=>this.adapterClosings.delete(id));
+    this.adapterClosings.set(id,closing);
+    return closing;
+  }
+  assertDshAvailable(){if(this.dshDeleting)throw new Error('DSH 正在清理会话，请稍后重试');}
+  async stopDshHost(){
+    if(!this.dshClosing&&this.dsh){
+      const host=this.dsh;
+      this.dshClosing=Promise.resolve().then(()=>host.close()).then(()=>{if(this.dsh===host)this.dsh=null;}).finally(()=>{this.dshClosing=null;});
+    }
+    await this.dshClosing;
+  }
+  async deleteSessions(sessionIds){
+    if(!Array.isArray(sessionIds)||sessionIds.length<1||sessionIds.length>1000||!Array.from(sessionIds).every(validId)){
+      throw new Error('请选择 1–1000 个有效会话');
+    }
+    if(this.closed)throw new Error('工作区正在关闭');
+    const ids=[...new Set(sessionIds)],rows=[],errors=new Map(),locked=this.store.deletingSessions;
+    const byId=new Map(this.store.state.sessions.map(row=>[row.id,row])),caseConflicts=new Set();
+    if(process.platform==='win32'){
+      const seen=new Set();
+      for(const id of byId.keys()){
+        const key=id.toLowerCase();
+        if(seen.has(key))caseConflicts.add(key);
+        seen.add(key);
+      }
+    }
+    for(const id of ids){
+      const session=byId.get(id);
+      const reason=locked.has(id)?'会话正在删除，请稍后重试':!session?'会话不存在':caseConflicts.has(id.toLowerCase())?'会话标识与其他会话的文件名冲突':this.sessionBusyReason(session);
+      if(reason)errors.set(id,reason);
+      else{locked.add(id);rows.push(session);}
+    }
+    const task=this.deletionQueue.then(()=>this.deleteLockedSessions(rows,errors));
+    this.deletionQueue=task.catch(()=>{});
+    try{
+      const {deleted,warnings}=await task;
+      return {deleted,failed:ids.filter(id=>errors.has(id)).map(id=>({id,error:errors.get(id)})),warnings};
+    }finally{for(const {id} of rows)locked.delete(id);}
+  }
+  async deleteLockedSessions(rows,errors){
+    const ready=[],deleted=[],warnings=[];
+    const dshRows=rows.filter(row=>row.runtimeId==='dsh'&&isDshSessionId(row.nativeId));
+    let dshHost,codexClient;
+    const codexDeletion=()=>codexClient??=this.connectCodexDeletion();
+    this.dshDeleting=dshRows.length>0;
+    try{
+      if(dshRows.length)dshHost=await this.prepareDshDeletion(dshRows,errors);
+      for(const session of rows){
+        const {id}=session;
+        if(errors.has(id))continue;
+        try{
+          await this.retireAdapter(id);
+          this.gateway?.forgetSession?.(session);
+          await sessionFilePath(this.store.root,['sessions',id+'.jsonl']);
+          await this.store.prepareSessionDeletion(id);
+          ready.push(session);
+        }catch{errors.set(id,'无法关闭会话或保存日志，请稍后重试');}
+      }
+      if(!ready.length)return {deleted,warnings};
+      try{await this.store.removeSessions(ready.map(row=>row.id));}
+      catch{
+        for(const {id} of ready)errors.set(id,'无法保存会话索引，请稍后重试');
+        return {deleted,warnings};
+      }
+      for(const session of ready){
+        const {id}=session;
+        deleted.push(id);
+        this.media?.forgetSession?.(id);
+        const problems=await this.cleanDeletedSession(session,dshHost,codexDeletion);
+        if(problems.length)warnings.push({id,warning:problems.join('，')});
+      }
+      return {deleted,warnings};
+    }finally{
+      this.dshDeleting=false;
+      await codexClient?.then(client=>client.close()).catch(()=>{});
+    }
+  }
+  async prepareDshDeletion(rows,errors){
+    try{
+      if(this.dshWindowClaims||this.dshNativeOpen())throw new Error('原生完整界面还开着，请先关闭');
+      await this.dshClosing;
+      const host=this.dsh;
+      if(!host)return null;
+      const nativeBusy=new Set();
+      if(host.flight||host.origin){
+        const {items}=await host.rpc('session/list',{_request:{}});
+        if(!Array.isArray(items))throw new Error('无法确认 DSH 会话状态，请稍后重试');
+        for(const item of items){
+          const inbox=item.projections?.values?.inbox;
+          if(item.running||inbox?.['next-step']?.length||inbox?.['next-turn']?.length)nativeBusy.add(item.sessionId);
+        }
+      }
+      for(const row of rows)if(nativeBusy.has(row.nativeId))errors.set(row.id,'DSH 原生会话正在运行或有排队消息');
+      if(rows.every(row=>errors.has(row.id)))return null;
+      if(host.origin&&typeof host.deleteSession==='function')return host;
+      if(nativeBusy.size||this.store.state.sessions.some(row=>row.runtimeId==='dsh'&&this.sessionBusyReason(row))){
+        throw new Error('DSH 宿主还有会话正在使用，请稍后重试');
+      }
+      for(const [id,adapter] of this.adapters)if(adapter.host===host||this.store.session(id).runtimeId==='dsh')await this.retireAdapter(id);
+      await this.stopDshHost();
+    }catch(error){
+      const message=['原生完整界面还开着，请先关闭','DSH 宿主还有会话正在使用，请稍后重试'].includes(error.message)?error.message:'无法确认 DSH 宿主空闲或已退出，请稍后重试';
+      for(const {id} of rows)if(!errors.has(id))errors.set(id,message);
+    }
+    return null;
+  }
+  async connectCodexDeletion(){
+    const executable=this.runtimes.find(row=>row.id==='codex')?.executable;
+    if(!executable)throw new Error('Codex executable unavailable');
+    const home=await sessionFilePath(this.store.root,['engines','codex','home']);
+    return connectCodexDeletion({executable,home,createClient:this.createCodexDeletionClient});
+  }
+  async cleanDeletedSession(session,dshHost,codexDeletion){
+    const {runtimeId,nativeId}=session,problems=[];
+    const project=this.store.state.projects.find(row=>row.id===session.projectId);
+    const useDshApi=runtimeId==='dsh'&&isDshSessionId(nativeId)&&Boolean(dshHost);
+    if(useDshApi){
+      try{await dshHost.deleteSession(nativeId);}catch{problems.push('DSH 原生会话删除失败');}
+    }
+    const source=String(session.selection?.modelKey??'').split(':')[0];
+    if(runtimeId==='codex'&&nativeId&&['qoder','workbuddy'].includes(source)&&codexSessionHome(session,this.store.root)){
+      try{await (await codexDeletion()).deleteThread(nativeId);}catch{problems.push('Codex 网关线程删除失败');}
+    }
+    problems.push(...await removeSessionFiles(this.store.root,session,project?.path,{dshDeleted:useDshApi}));
+    return problems;
   }
   ensureReady(runtimeId){return assertRuntimeReady(this.runtimes.find(r=>r.id===runtimeId),this.runtimeReady?.(runtimeId));}
   validate(runtimeId,selection){
@@ -147,10 +290,13 @@ export class Sessions {
     await this.store.mutate(s=>{s.sessions.unshift(session);});return session;
   }
   async adapter(session,run){
+    this.store.sessionForRequest(session.id);
+    if(session.runtimeId==='dsh')this.assertDshAvailable();
     if(run?.cancelled||this.closed)throw new CancelledError();
     let flight=this.adapterFlights.get(session.id);if(!flight){flight=this.createAdapter(session,run);this.adapterFlights.set(session.id,flight);void flight.finally(()=>{if(this.adapterFlights.get(session.id)===flight)this.adapterFlights.delete(session.id);}).catch(()=>{});}return flight;
   }
   async createAdapter(session,run){
+    if(this.adapterClosings.has(session.id))await this.adapterClosings.get(session.id);
     this.ensureReady(session.runtimeId);
     session.selection=this.validate(session.runtimeId,session.selection);
     if(run?.cancelled||this.closed)throw new CancelledError();
@@ -191,7 +337,7 @@ export class Sessions {
     if(changed)this.store.emit('event',{type:'commands',sessionId:session.id,runtimeId:session.runtimeId});return structuredClone(value);
   }
   async commands(id){
-    if(this.closed)throw new Error('工作区正在关闭');const session=this.store.session(id);
+    if(this.closed)throw new Error('工作区正在关闭');const session=this.store.sessionForRequest(id);
     const fallback=()=>({...((session.commandCatalog?.modelKey===session.selection.modelKey?session.commandCatalog.view:null)??this.runtimeCommands(session.runtimeId,session.selection.modelKey)),stale:true});
     const base=commandView(session.runtimeId,session.selection.modelKey);
     if(base.source!=='native')return this.cacheCommands(session,base);
@@ -201,6 +347,7 @@ export class Sessions {
     let timer;try{return await Promise.race([flight,new Promise((resolve,reject)=>{timer=setTimeout(()=>reject(new Error('命令列表握手超时')),this.commandTimeoutMs);})]);}catch{return fallback();}finally{clearTimeout(timer);}
   }
   receive(session,adapter,event){
+    if(this.store.deletingSessions?.has(session.id))return Promise.resolve();
     if(event.type==='commands'){if(!this.closed&&this.adapters.get(session.id)===adapter)return this.cacheCommands(session,event);return Promise.resolve();}
     if(event.type==='usage'&&adapter?.endpoint&&event.source!=='gateway')return Promise.resolve();
     const run=this.runs.get(session.id);
@@ -330,8 +477,8 @@ export class Sessions {
       status='failed';session.status=status;
       this.store.emit('event',{type:'error',sessionId:session.id,turnId:run.id,id:randomUUID(),at:new Date().toISOString(),text:'会话记录无法保存：'+error.message});throw error;
     }finally{
-    if(this.runs.get(session.id)===run)this.runs.delete(session.id);
-    if(['completed','paused'].includes(status))this.touchAdapter(session.id);if(!['completed','paused'].includes(status)&&!(status==='interrupted'&&event.retainAdapter===true)&&this.adapters.get(session.id)===run.adapter){this.adapters.delete(session.id);this.adapterUsed.delete(session.id);void run.adapter?.close().catch(()=>{});}
+    try{
+    if(['completed','paused'].includes(status))this.touchAdapter(session.id);if(!['completed','paused'].includes(status)&&!(status==='interrupted'&&event.retainAdapter===true)&&this.adapters.get(session.id)===run.adapter)void this.retireAdapter(session.id).catch(()=>{});
     if(typeof this.startupPolicy==='function'&&!session.queue?.length){const policy=runtimeIdlePolicy(this.startupPolicy(),session.runtimeId);if(!policy.keepWarm)this.scheduleQuickRecycle(policy.idleMs+500);}
     // A queued selection is applied before any queued message starts the next turn.
     if(session.selectionNext){
@@ -344,6 +491,7 @@ export class Sessions {
       else await this.store.event(session.id,{type:'notice',source:'queue',text:`本轮未完成，排队的 ${session.queue.length} 条消息没有发送。`});
     }
     if(['completed','paused'].includes(status)&&!session.queue?.length)this.scheduleAccountRefresh(session);
+    }finally{if(this.runs.get(session.id)===run)this.runs.delete(session.id);}
     }
     })();return run.finishing;
   }
@@ -355,8 +503,8 @@ export class Sessions {
     if(!this.runs.has(session.id)&&['completed','paused'].includes(session.status))this.scheduleQueue(session.id);
     return {delivery:'queue',id:row.id,...note?{note}:{}};
   }
-  async dequeue(id,queueId){return this.inputLock(id,async()=>{
-    const session=this.store.session(id),row=session.queue?.find(row=>row.id===queueId);
+  async dequeue(id,queueId){this.store.sessionForRequest(id);return this.inputLock(id,async()=>{
+    const session=this.store.sessionForRequest(id),row=session.queue?.find(row=>row.id===queueId);
     if(!row)throw new Error('排队消息不存在或已经发送');if(this.sendingQueue.has(queueId))throw new Error('此消息正在发送，无法取回');
     if(session.queueDispatch?.ids?.includes(queueId))throw new Error('上次发送的原生接收状态尚未确认，消息已保留；请先核对原生会话，不能重复发送。');
     await this.store.mutate(()=>{session.queue=session.queue.filter(row=>row.id!==queueId);});return {text:row.text,attachments:row.attachments};
@@ -402,10 +550,11 @@ export class Sessions {
   });}
   async prompt(id,text,attachmentIds=[],{delivery,fromQueue}={}){
     if(!Array.isArray(attachmentIds)||attachmentIds.some(id=>typeof id!=='string'))throw new Error('无效附件 id 列表');
-    if(this.closed)throw new Error('工作区正在关闭');const session=this.store.session(id);this.ensureReady(session.runtimeId);
+    if(this.closed)throw new Error('工作区正在关闭');const session=this.store.sessionForRequest(id);this.ensureReady(session.runtimeId);
     if(typeof text!=='string'||!text.trim()&&!attachmentIds?.length||text.length>500000)throw new Error('请输入有效开发任务或添加附件');
     const slash=slashInput(text),conflict=slash&&commandConflict(session.runtimeId,session.selection.modelKey,slash.name,this.adapters.get(id)?.availableCommands);if(conflict)throw new Error(conflict);
-    if(this.external.get(id)?.restoredPid)await this.refreshNative(id);
+    if(this.external.get(id)?.restoredPid){await this.refreshNative(id);this.store.sessionForRequest(id);}
+    if(session.runtimeId==='dsh')this.assertDshAvailable();
     if(delivery!==undefined&&!['steer','queue'].includes(delivery))throw new Error('无效的消息送达方式');
     if(this.nativeBusy(id))throw new Error('此会话正在原生窗口中使用，请先退出原生客户端再继续');
     if(this.rebinding.has(id))throw new Error('正在确认模型更新，请稍候');
@@ -468,7 +617,7 @@ export class Sessions {
     }
   }
   async approve(id,approvalId,choice,answer){
-    const session=this.store.session(id),run=this.runs.get(id);
+    const session=this.store.sessionForRequest(id),run=this.runs.get(id);
     if(!run||run.cancelled||run.terminal||!run.approvals.has(approvalId))throw new Error('授权已结束或已过期');
     await run.adapter.approve(approvalId,choice,answer);
     if(run.terminal||run.cancelled)return;
@@ -477,7 +626,7 @@ export class Sessions {
     if(!run.terminal)await this.store.mutate(()=>{session.status=run.approvals.size?'waiting':'running';});
   }
   async cancel(id){
-    const session=this.store.session(id),run=this.runs.get(id);if(!run||run.terminal)return;
+    const session=this.store.sessionForRequest(id),run=this.runs.get(id);if(!run||run.terminal)return;
     run.cancelled=true;
     if(run.adapter){
       const removed=await run.adapter.retractSteers?.().catch(()=>[])??[];
@@ -486,10 +635,10 @@ export class Sessions {
     }
     await run.prepared;await run.events;await this.finish(session,run,'interrupted');
   }
-  async rename(id,title){if(typeof title!=='string'||!title.trim()||title.length>100)throw new Error('请输入 1–100 字标题');await this.store.mutate(()=>{this.store.session(id).title=title.trim();});}
+  async rename(id,title){if(typeof title!=='string'||!title.trim()||title.length>100)throw new Error('请输入 1–100 字标题');await this.store.mutate(()=>{this.store.sessionForRequest(id).title=title.trim();});}
   async setPermission(id,value){
     if(this.closed)throw new Error('工作区正在关闭');
-    const session=this.store.session(id),runtime=this.runtimes.find(r=>r.id===session.runtimeId),mode=validatePermissionMode(runtime,value,session.selection);
+    const session=this.store.sessionForRequest(id),runtime=this.runtimes.find(r=>r.id===session.runtimeId),mode=validatePermissionMode(runtime,value,session.selection);
     if(this.permissionChanging.has(id)||this.rebinding.has(id)||this.nativeBusy(id))throw new Error('请等待设置完成或退出原生窗口后再修改授权模式');
     const run=this.runs.get(id);
     if(run?.approvals.size||session.status==='waiting'||this.adapters.get(id)?.requests?.size)throw new Error('当前存在待处理授权或提问，请先处理或停止任务，再修改授权模式');
@@ -513,9 +662,10 @@ export class Sessions {
   async updateRuntimes(next){
     await Promise.all([...this.external.keys()].map(id=>this.refreshNative(id)));
     const changed=new Set(next.filter(r=>this.runtimes.find(old=>old.id===r.id)?.executable!==r.executable).map(r=>r.id));
+    if(changed.has('dsh'))this.assertDshAvailable();
     for(const id of new Set([...this.runs.keys(),...this.external.keys()]))if((this.runs.has(id)||this.nativeBusy(id))&&changed.has(this.store.session(id).runtimeId))throw new Error('运行环境路径已变化，请先停止任务或退出原生客户端，再重新检测');
-    for(const [id,adapter]of this.adapters)if(changed.has(this.store.session(id).runtimeId)){this.adapters.delete(id);await adapter.close();}
-    if(changed.has('dsh')){await this.dsh?.close();this.dsh=null;}this.runtimes=next;
+    for(const id of this.adapters.keys())if(!this.store.deletingSessions?.has(id)&&changed.has(this.store.session(id).runtimeId))await this.retireAdapter(id);
+    if(changed.has('dsh')){this.assertDshAvailable();await this.stopDshHost();}this.runtimes=next;
   }
   nativeBusy(id){const owner=this.external.get(id);if(!owner)return false;if(owner.restoredPid)try{process.kill(owner.restoredPid,0);}catch(error){if(error.code==='ESRCH'){this.external.delete(id);this.store.session(id).nativeClientPid=null;this.store.session(id).nativeClientIdentity=null;void this.store.save().catch(()=>{});return false;}}return true;}
   async refreshNative(id){
@@ -527,7 +677,7 @@ export class Sessions {
       this.external.delete(id);await this.store.mutate(()=>{session.nativeClientPid=null;session.nativeClientIdentity=null;});
     }
   }
-  claimNative(id,{observeRunning=false}={}){this.store.session(id);if(this.runs.has(id)&&!observeRunning||this.rebinding.has(id)||this.permissionChanging.has(id)||this.nativeBusy(id))throw new Error('此会话正在使用，请先停止任务或退出原生客户端');const claim={};this.external.set(id,claim);return claim;}
+  claimNative(id,{observeRunning=false}={}){const session=this.store.sessionForRequest(id);if(session.runtimeId==='dsh')this.assertDshAvailable();if(this.runs.has(id)&&!observeRunning||this.rebinding.has(id)||this.permissionChanging.has(id)||this.nativeBusy(id))throw new Error('此会话正在使用，请先停止任务或退出原生客户端');const claim={};this.external.set(id,claim);return claim;}
   async trackNative(id,claim,child){
     claim.child=child;const release=()=>{if(this.external.get(id)===claim){this.external.delete(id);void this.store.mutate(()=>{const s=this.store.session(id);s.nativeClientPid=null;s.nativeClientIdentity=null;}).catch(()=>{});}};
     child.once('error',release);child.once('close',release);
@@ -536,9 +686,9 @@ export class Sessions {
     return release;
   }
   async rebind(id,selection){
-    if(this.closed)throw new Error('工作区正在关闭');const session=this.store.session(id);
+    if(this.closed)throw new Error('工作区正在关闭');const session=this.store.sessionForRequest(id);
     this.ensureReady(session.runtimeId);
-    if(this.external.get(id)?.restoredPid)await this.refreshNative(id);
+    if(this.external.get(id)?.restoredPid){await this.refreshNative(id);this.store.sessionForRequest(id);}
     if(this.rebinding.has(id)||this.permissionChanging.has(id)||this.nativeBusy(id))throw new Error('请先停止当前任务或退出原生客户端，再确认模型更新');
     if(selection?.modelKey!==session.selection.modelKey||session.selection.modelKey==='native'&&(selection.nativeModel!==session.selection.nativeModel||!['codex','antigravity'].includes(session.runtimeId)))throw new Error('这里只能重新确认同一来源、同一模型 ID；更换模型或环境请新建会话');
     const selected=this.validate(session.runtimeId,selection);
@@ -552,7 +702,7 @@ export class Sessions {
     return this.applyRebind(session,selected);
   }
   async cancelRebind(id){
-    const session=this.store.session(id);
+    const session=this.store.sessionForRequest(id);
     if(!session.selectionNext)return false;
     await this.store.mutate(()=>{delete session.selectionNext;});
     await this.store.event(id,{type:'notice',source:'session',text:'已取消排队的参数修改。'});
@@ -573,9 +723,10 @@ export class Sessions {
   }
   async close(){
     this.closed=true;
+    await this.deletionQueue;
     await this.agentRules.close();
     this.closed=true;clearInterval(this.adapterTimer);this.adapterTimer=null;clearTimeout(this.recycleSoonTimer);this.recycleSoonTimer=null;await Promise.all([...this.runs.keys()].map(id=>this.cancel(id).catch(()=>{})));
     await Promise.allSettled([...this.inputLocks.values()]);
-    await Promise.all([...this.adapters.values()].map(a=>a.close().catch(()=>{})));this.adapters.clear();this.adapterUsed.clear();await this.dshClosing;await this.dsh?.close();
+    await Promise.allSettled([...this.adapters.keys()].map(id=>this.retireAdapter(id)));this.adapters.clear();this.adapterUsed.clear();await this.stopDshHost();
   }
 }

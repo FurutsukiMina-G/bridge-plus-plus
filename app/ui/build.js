@@ -3504,6 +3504,7 @@ var paths = {
   external: "M14 4.5h5.5V10M19.5 4.5 11 13M18 14v4.5a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1H10",
   archive: "M4 5h16v4H4V5Zm1.5 4v9.5a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9M10 12.5h4",
   edit: "M4.5 19.5h4l10-10-4-4-10 10v4ZM13 7l4 4",
+  trash: "M4.5 7h15M9.5 7V5.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V7M6.5 7l.8 11.6a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4L17.5 7M10.5 11v5.5M13.5 11v5.5",
   copy: "M9 9h10.5v10.5H9V9ZM5 15H4.5V4.5H15V5",
   cut: "M6 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM6 15.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM8.1 7.9 12 12M19.5 4.5 8.1 16.1M14.2 14.2l5.3 5.3",
   paste: "M9 3.5h6a1 1 0 0 1 1 1v1.5H8V4.5a1 1 0 0 1 1-1ZM8 5H6.5A1.5 1.5 0 0 0 5 6.5v12A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-12A1.5 1.5 0 0 0 17.5 5H16",
@@ -18905,14 +18906,14 @@ function buildAnswers(qs, read) {
     let labels2 = [...new Set(picked)].map((j2) => options[j2]?.label).filter((label) => typeof label === "string");
     if (!q2.multiSelect) labels2 = labels2.slice(0, 1);
     const other = q2.allowCustom === false ? "" : String(typed ?? "").trim();
-    const selected = q2.multiSelect || !other ? labels2 : [], chosen = [...selected, ...other ? [other] : []];
+    const selected2 = q2.multiSelect || !other ? labels2 : [], chosen = [...selected2, ...other ? [other] : []];
     const base = { ...typeof q2.id === "string" ? { id: q2.id } : {}, question: q2.question };
     if (!chosen.length) {
       items.push({ ...base, selected: [], skipped: true });
       return;
     }
     answers[q2.question] = chosen.join(", ");
-    items.push({ ...base, selected, ...other ? { custom: other } : {} });
+    items.push({ ...base, selected: selected2, ...other ? { custom: other } : {} });
   });
   return { answers, items };
 }
@@ -19117,6 +19118,22 @@ function startupPageHtml(rawPrefs) {
     <div id="startup-settings">${startupSectionsHtml(rawPrefs)}</div>`;
 }
 
+// app/ui/session-groups.js
+var OLDER_AFTER_MS = 7 * 24 * 60 * 60 * 1e3;
+function splitByAge(rows, { now = Date.now(), pinned = () => false } = {}) {
+  const recent = [], older = [];
+  for (const s of rows) {
+    const at2 = Date.parse(s?.updatedAt ?? "");
+    (pinned(s) || !Number.isFinite(at2) || now - at2 < OLDER_AFTER_MS ? recent : older).push(s);
+  }
+  return { recent, older };
+}
+function rangeBetween(order, from, to) {
+  const a3 = order.indexOf(from), b = order.indexOf(to);
+  if (a3 < 0 || b < 0) return to === void 0 ? [] : [to];
+  return a3 <= b ? order.slice(a3, b + 1) : order.slice(b, a3 + 1);
+}
+
 // app/ui/app.js
 var $2 = (selector) => document.querySelector(selector);
 var esc8 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -19171,6 +19188,9 @@ var activity = new ActivityTracker();
 var stopping = /* @__PURE__ */ new Set();
 var nativeCatalog = /* @__PURE__ */ new Map();
 var showAll = /* @__PURE__ */ new Set();
+var olderOpen = /* @__PURE__ */ new Set();
+var selected = /* @__PURE__ */ new Set();
+var selectAnchor = null;
 var markdownCache = /* @__PURE__ */ new Map();
 var blockSource = /* @__PURE__ */ new WeakMap();
 var pending = new PendingAttachments();
@@ -19502,6 +19522,7 @@ function renderSidebarFrame() {
   $2("#sidebar").innerHTML = `<div class="sidebar-top"><div class="brand">${logo(22)}<span>Bridge<b>++</b></span></div><button class="icon-btn" id="collapse-left" title="\u6536\u8D77\u4FA7\u680F (Ctrl+B)">${icon("panelLeft")}</button></div>
     <button class="new-session" id="new-session"><span class="ns-icon">${icon("plus")}</span><span>\u65B0\u5EFA\u4F1A\u8BDD</span><kbd>Ctrl N</kbd></button>
     <label class="sidebar-search">${icon("search")}<input id="session-search" placeholder="\u641C\u7D22\u4F1A\u8BDD" autocomplete="off" spellcheck="false"></label>
+    <div id="select-bar"></div>
     <div class="section-head"><span>\u5DE5\u4F5C\u6587\u4EF6\u5939</span><button class="icon-btn sm" id="add-project" title="\u6253\u5F00\u6587\u4EF6\u5939">${icon("folderPlus")}</button></div>
     <nav id="folders" class="folders"></nav>
     <div id="update-slot" class="update-slot"></div>
@@ -19512,7 +19533,7 @@ function renderSidebarFrame() {
   });
 }
 function sessionRow(s) {
-  return `<button class="session-row${s.id === state.sessionId ? " active" : ""}" data-session="${s.id}" title="${esc8(s.title)}${s.lastFailure?.message ? `
+  return `<button class="session-row${s.id === state.sessionId ? " active" : ""}${selected.has(s.id) ? " selected" : ""}" data-session="${s.id}" aria-selected="${selected.has(s.id)}" title="${esc8(s.title)}${s.lastFailure?.message ? `
 \u4E0A\u4E00\u8F6E\u4E2D\u65AD\uFF1A${esc8(s.lastFailure.message)}` : ""}">
     <span class="dot ${esc8(s.status)}"></span><span class="session-title">${esc8(s.title)}</span>
     <span class="session-meta">${esc8(runtime(s.runtimeId)?.short ?? s.runtimeId)} \xB7 ${busy(s) ? `<span class="session-activity" data-activity="${s.id}">${esc8(activityOf(s).short)}</span>` : ago2(s.updatedAt)}</span>
@@ -19523,18 +19544,117 @@ function renderFolders() {
   if (!snap || !el) return;
   $2("#app-version").textContent = `v${snap.app.version}`;
   renderUpdateSlot();
+  for (const id of selected) if (!snap.sessions.some((s) => s.id === id && !s.archived)) selected.delete(id);
+  renderSelectBar();
   const html2 = !snap.projects.length ? `<div class="folders-empty">${icon("folder")}<p>\u6253\u5F00\u4E00\u4E2A\u672C\u673A\u6587\u4EF6\u5939\uFF0C\u4F1A\u8BDD\u4F1A\u6309\u6587\u4EF6\u5939\u6574\u7406\u5728\u8FD9\u91CC\u3002</p><button class="btn sm" id="empty-add-project">${icon("folderPlus")}\u6253\u5F00\u6587\u4EF6\u5939</button></div>` : snap.projects.map((p) => {
     const rows = snap.sessions.filter((s) => !s.archived && s.projectId === p.id && (!query || s.title.toLowerCase().includes(query))).sort((a3, b) => Date.parse(b.updatedAt) - Date.parse(a3.updatedAt));
     if (query && !rows.length) return "";
-    const collapsed = !query && ui.collapsed.includes(p.id), live = rows.filter(busy).length, limit = showAll.has(p.id) || query ? rows.length : 12;
+    const collapsed = !query && ui.collapsed.includes(p.id), live = rows.filter(busy).length;
+    const { recent, older } = query ? { recent: rows, older: [] } : splitByAge(rows, { pinned: (s) => busy(s) || s.id === state.sessionId });
+    const limit = showAll.has(p.id) || query ? recent.length : 12, open2 = olderOpen.has(p.id);
+    const olderHtml = older.length ? `<button class="older-toggle${open2 ? " open" : ""}" data-older="${p.id}" title="${open2 ? "\u6536\u8D77" : "\u5C55\u5F00"}\uFF1B\u53F3\u952E\u53EF\u6574\u7EC4\u5F52\u6863\u6216\u5220\u9664">${icon("chevronDown", "chev")}<span>7 \u5929\u524D\u7684 ${older.length} \u4E2A\u4F1A\u8BDD</span></button>${open2 ? older.map(sessionRow).join("") : ""}` : "";
     return `<div class="folder${collapsed ? " collapsed" : ""}${p.id === state.projectId ? " current" : ""}">
         <div class="folder-head" data-folder="${p.id}" title="${esc8(p.path)}">${icon("chevronDown", "chev")}${icon("folder", "folder-icon")}<span class="folder-name">${esc8(p.name)}</span>${live ? `<span class="live-count" title="${live} \u4E2A\u4F1A\u8BDD\u6B63\u5728\u8FD0\u884C">${live}</span>` : ""}
           <span class="folder-actions"><button class="icon-btn xs" data-new-in="${p.id}" title="\u5728\u6B64\u6587\u4EF6\u5939\u65B0\u5EFA\u4F1A\u8BDD">${icon("plus")}</button><button class="icon-btn xs" data-reveal="${p.id}" title="\u5728\u8D44\u6E90\u7BA1\u7406\u5668\u4E2D\u6253\u5F00">${icon("external")}</button></span></div>
-        <div class="folder-sessions">${rows.length ? rows.slice(0, limit).map(sessionRow).join("") + (rows.length > limit ? `<button class="show-more" data-show-all="${p.id}">\u663E\u793A\u5168\u90E8 ${rows.length} \u4E2A\u4F1A\u8BDD</button>` : "") : '<div class="folder-empty">\u8FD8\u6CA1\u6709\u4F1A\u8BDD</div>'}</div></div>`;
+        <div class="folder-sessions">${rows.length ? recent.slice(0, limit).map(sessionRow).join("") + (recent.length > limit ? `<button class="show-more" data-show-all="${p.id}">\u663E\u793A\u5168\u90E8 ${recent.length} \u4E2A\u4F1A\u8BDD</button>` : "") + olderHtml : '<div class="folder-empty">\u8FD8\u6CA1\u6709\u4F1A\u8BDD</div>'}</div></div>`;
   }).join("") || '<div class="folders-empty"><p>\u6CA1\u6709\u5339\u914D\u7684\u4F1A\u8BDD</p></div>';
   if (html2 === lastFoldersHtml) return;
   lastFoldersHtml = html2;
   patchHtml(el, html2);
+}
+function renderSelectBar() {
+  const el = $2("#select-bar");
+  if (!el) return;
+  const html2 = selected.size ? `<div class="select-bar"><span class="sb-count" title="Ctrl \u70B9\u9009\u589E\u51CF\uFF0CShift \u8FDE\u9009\uFF0CEsc \u53D6\u6D88">\u5DF2\u9009 ${selected.size} \u4E2A\u4F1A\u8BDD</span><button class="btn sm" data-bulk="archive">\u5F52\u6863</button><button class="btn sm danger" data-bulk="delete">\u5220\u9664\u2026</button><button class="icon-btn sm" data-bulk="clear" title="\u53D6\u6D88\u9009\u62E9 (Esc)">${icon("close")}</button></div>` : "";
+  if (el.innerHTML !== html2) el.innerHTML = html2;
+}
+function clearSelection() {
+  if (!selected.size) return;
+  selected.clear();
+  selectAnchor = null;
+  renderFolders();
+}
+function toggleSelected(id) {
+  if (selected.has(id)) selected.delete(id);
+  else selected.add(id);
+  selectAnchor = id;
+  renderFolders();
+}
+function selectRange(id) {
+  const order = [...document.querySelectorAll("#folders [data-session]")].map((el) => el.dataset.session);
+  for (const x2 of rangeBetween(order, selectAnchor, id)) selected.add(x2);
+  selectAnchor = id;
+  renderFolders();
+}
+var sessionsById = (ids) => ids.map((id) => state.snapshot?.sessions.find((s) => s.id === id)).filter(Boolean);
+function olderIds(projectId) {
+  const rows = state.snapshot.sessions.filter((s) => !s.archived && s.projectId === projectId).sort((a3, b) => Date.parse(b.updatedAt) - Date.parse(a3.updatedAt));
+  return splitByAge(rows, { pinned: (s) => busy(s) || s.id === state.sessionId }).older.map((s) => s.id);
+}
+function confirmDelete(ids) {
+  const list = sessionsById(ids), busyOnes = list.filter(busy), ok = list.filter((s) => !busy(s));
+  if (!ok.length) {
+    toast(list.length ? "\u8FD0\u884C\u4E2D\u7684\u4F1A\u8BDD\u4E0D\u80FD\u5220\u9664\uFF0C\u8BF7\u5148\u505C\u6B62" : "\u6CA1\u6709\u53EF\u5220\u9664\u7684\u4F1A\u8BDD", true);
+    return;
+  }
+  const names = ok.slice(0, 6).map((s) => `<li>${esc8(s.title)}</li>`).join("") + (ok.length > 6 ? `<li class="more">\u2026\u7B49 ${ok.length} \u4E2A</li>` : "");
+  const native = ok.some((s) => s.runtimeId === "antigravity" || s.selection?.modelKey === "native");
+  modal(
+    ok.length === 1 ? "\u5220\u9664\u4F1A\u8BDD" : `\u5220\u9664 ${ok.length} \u4E2A\u4F1A\u8BDD`,
+    `<ul class="delete-list">${names}</ul>
+    <p>\u4F1A\u6C38\u4E45\u5220\u9664\u8FD9\u4E9B\u4F1A\u8BDD\u5728 Bridge++ \u91CC\u7684\u8BB0\u5F55\u3001\u9644\u4EF6\uFF0C\u4EE5\u53CA\u5404\u8FD0\u884C\u73AF\u5883\u4E3A\u5B83\u4EEC\u4FDD\u5B58\u7684\u6570\u636E\uFF0C\u5220\u9664\u540E\u65E0\u6CD5\u6062\u590D\u3002</p>
+    ${native ? '<p class="q-note">\u4F7F\u7528\u539F\u751F\u6A21\u578B\u6216 Antigravity \u7684\u4F1A\u8BDD\uFF0C\u539F\u751F\u5BF9\u8BDD\u4FDD\u5B58\u5728 Codex\u3001Kimi Code \u6216 Antigravity \u81EA\u5DF1\u7684\u7A0B\u5E8F\u91CC\uFF0C\u4E0D\u4F1A\u88AB\u5220\u9664\u3002</p>' : ""}
+    ${busyOnes.length ? `<p class="q-note">\u53E6\u6709 ${busyOnes.length} \u4E2A\u4F1A\u8BDD\u6B63\u5728\u8FD0\u884C\uFF0C\u4E0D\u4F1A\u5220\u9664\u3002</p>` : ""}`,
+    () => deleteSessions(ok.map((s) => s.id), { fromSelection: ids.length === selected.size && ids.every((id) => selected.has(id)) }),
+    { confirm: "\u5220\u9664", danger: true }
+  );
+}
+async function deleteSessions(ids, { fromSelection = false } = {}) {
+  const r = await call("session:delete", { sessionIds: ids }), failed = r?.failed ?? [], warnings = r?.warnings ?? [];
+  const gone = new Set(r?.deleted ?? []);
+  if (fromSelection) {
+    selected.clear();
+    selectAnchor = null;
+  } else for (const id of gone) selected.delete(id);
+  if (gone.has(state.sessionId)) {
+    state.sessionId = null;
+    state.events = [];
+    metrics.clear();
+    views.loadDraft(state);
+  }
+  await snapshot();
+  renderAll();
+  if (state.settings) renderSettings();
+  if (failed.length) toast(`\u5DF2\u5220\u9664 ${gone.size} \u4E2A\uFF1B${failed.length} \u4E2A\u672A\u5220\u9664\uFF1A${failed[0].error}`, true);
+  else if (warnings.length) toast(`\u5DF2\u5220\u9664 ${gone.size} \u4E2A\uFF1B${warnings[0].warning}`, true);
+  else toast(gone.size === 1 ? "\u5DF2\u5220\u9664\u4F1A\u8BDD" : `\u5DF2\u5220\u9664 ${gone.size} \u4E2A\u4F1A\u8BDD`);
+}
+function archiveSessions(ids) {
+  if (ids.length === 1) {
+    archiveSession(ids[0]);
+    return;
+  }
+  const ok = sessionsById(ids).filter((s) => !busy(s));
+  if (!ok.length) {
+    toast("\u8FD0\u884C\u4E2D\u7684\u4F1A\u8BDD\u4E0D\u80FD\u5F52\u6863\uFF0C\u8BF7\u5148\u505C\u6B62", true);
+    return;
+  }
+  modal(`\u5F52\u6863 ${ok.length} \u4E2A\u4F1A\u8BDD`, `<p>\u8FD9\u4E9B\u4F1A\u8BDD\u4F1A\u4ECE\u5217\u8868\u4E2D\u9690\u85CF\uFF0C\u4F1A\u8BDD\u8BB0\u5F55\u4ECD\u4FDD\u7559\u5728\u5DE5\u4F5C\u533A\u6570\u636E\u76EE\u5F55\u91CC\uFF1B\u4EE5\u540E\u53EF\u4EE5\u5728 \u8BBE\u7F6E \u203A \u901A\u7528 \u91CC\u4E00\u5E76\u5220\u9664\u3002</p>`, async () => {
+    for (const s of ok) await call("session:archive", { sessionId: s.id });
+    if (ok.some((s) => s.id === state.sessionId)) {
+      state.sessionId = null;
+      state.events = [];
+      metrics.clear();
+      views.loadDraft(state);
+    }
+    if (ids.length === selected.size && ids.every((id) => selected.has(id))) {
+      selected.clear();
+      selectAnchor = null;
+    } else for (const s of ok) selected.delete(s.id);
+    await snapshot();
+    renderAll();
+    toast(`\u5DF2\u5F52\u6863 ${ok.length} \u4E2A\u4F1A\u8BDD`);
+  }, { confirm: "\u5F52\u6863", danger: true });
 }
 function renderTopbar() {
   const s = session(), p = project();
@@ -20015,8 +20135,8 @@ function permissionMenuHtml() {
   const scope = permissionScope(p, s, env);
   const head = s ? `\u6B64\u4F1A\u8BDD \xB7 ${esc8(env.name)}${scope}${busy(s) ? " \xB7 \u4E0B\u4E00\u8F6E\u751F\u6548" : ""}` : `\u65B0\u4F1A\u8BDD\u9ED8\u8BA4 \xB7 ${esc8(env.name)}${scope}`;
   const items = permissionChoices(p).map((m) => {
-    const id = m.id ?? null, selected = id === mode, queued = next !== void 0 && id === next && id !== mode;
-    return `<button class="menu-item perm-item${selected ? " selected" : ""}" data-permission-choice="${esc8(id ?? "__default")}">${icon(permissionIcons[id] ?? "shield", "mi-icon")}<span class="mi-main"><span class="mi-name">${esc8(m.label)}${queued ? '<span class="mi-tag">\u4E0B\u4E00\u8F6E</span>' : ""}</span><span class="mi-sub">${esc8(m.description ?? "")}</span></span>${selected ? icon("check", "mi-check") : ""}</button>`;
+    const id = m.id ?? null, selected2 = id === mode, queued = next !== void 0 && id === next && id !== mode;
+    return `<button class="menu-item perm-item${selected2 ? " selected" : ""}" data-permission-choice="${esc8(id ?? "__default")}">${icon(permissionIcons[id] ?? "shield", "mi-icon")}<span class="mi-main"><span class="mi-name">${esc8(m.label)}${queued ? '<span class="mi-tag">\u4E0B\u4E00\u8F6E</span>' : ""}</span><span class="mi-sub">${esc8(m.description ?? "")}</span></span>${selected2 ? icon("check", "mi-check") : ""}</button>`;
   }).join("");
   const issue = p.issue ? `<div class="menu-note warn">${icon("alert")}<span>${esc8(p.issue)}</span></div>` : "";
   const migrated = p.migration?.reason ? `<div class="menu-note">${icon("info")}<span>${esc8(p.migration.reason)}</span></div>` : "";
@@ -20523,7 +20643,7 @@ function paintMenu() {
   if (!menu) return;
   const el = $2("#popover");
   el.className = `popover ${menu.kind}-menu`;
-  el.innerHTML = menu.kind === "model" ? modelMenuHtml() : menu.kind === "env" ? envMenuHtml() : menu.kind === "folder" ? folderMenuHtml() : menu.kind === "permission" ? permissionMenuHtml() : menu.kind === "file" ? fileMenuHtml() : menu.kind === "link" ? linkMenuHtml() : menu.kind === "edit" ? editMenuHtml() : sessionMenuHtml();
+  el.innerHTML = menu.kind === "model" ? modelMenuHtml() : menu.kind === "env" ? envMenuHtml() : menu.kind === "folder" ? folderMenuHtml() : menu.kind === "permission" ? permissionMenuHtml() : menu.kind === "file" ? fileMenuHtml() : menu.kind === "link" ? linkMenuHtml() : menu.kind === "edit" ? editMenuHtml() : menu.kind === "sessions" ? sessionsMenuHtml() : sessionMenuHtml();
   bind("#menu-search", "input", (e) => {
     state.menuSearch = e.target.value;
     const list = $2("#menu-list");
@@ -20570,18 +20690,18 @@ var textField = (node) => {
 var selectedText = () => String(getSelection() ?? "");
 function openEditMenu(e) {
   const field = textField(e.target), block = field ? null : e.target.closest?.(SELECTABLE);
-  const selected = field ? field.selectionEnd > field.selectionStart && field.type !== "password" : !!selectedText();
+  const selected2 = field ? field.selectionEnd > field.selectionStart && field.type !== "password" : !!selectedText();
   if (!field && !block) return false;
   e.preventDefault();
   closeMenu();
-  menu = { kind: "edit", at: { x: e.clientX, y: e.clientY }, field, block, selected, editable: !!field && !field.readOnly && !field.disabled };
+  menu = { kind: "edit", at: { x: e.clientX, y: e.clientY }, field, block, selected: selected2, editable: !!field && !field.readOnly && !field.disabled };
   paintMenu();
   return true;
 }
 function editMenuHtml() {
-  const { selected, editable } = menu;
+  const { selected: selected2, editable } = menu;
   const item = (cmd, label, keys, enabled) => `<button class="menu-item" data-edit-cmd="${cmd}"${enabled ? "" : " disabled"}>${icon(cmd, "mi-icon")}<span class="mi-main"><span class="mi-name">${label}</span></span><span class="mi-key">${keys}</span></button>`;
-  return (editable ? item("cut", "\u526A\u5207", "Ctrl+X", selected) : "") + item("copy", "\u590D\u5236", "Ctrl+C", selected) + (editable ? item("paste", "\u7C98\u8D34", "Ctrl+V", true) : "") + item("selectAll", "\u5168\u9009", "Ctrl+A", true);
+  return (editable ? item("cut", "\u526A\u5207", "Ctrl+X", selected2) : "") + item("copy", "\u590D\u5236", "Ctrl+C", selected2) + (editable ? item("paste", "\u7C98\u8D34", "Ctrl+V", true) : "") + item("selectAll", "\u5168\u9009", "Ctrl+A", true);
 }
 async function runEdit(cmd, m) {
   if (cmd === "selectAll" && !m?.field) {
@@ -20649,7 +20769,13 @@ function envMenuHtml() {
 }
 function sessionMenuHtml() {
   const s = session();
-  return `<button class="menu-item" id="menu-rename">${icon("edit", "mi-icon")}<span class="mi-main"><span class="mi-name">\u91CD\u547D\u540D</span></span></button><button class="menu-item" id="menu-reveal">${icon("folder", "mi-icon")}<span class="mi-main"><span class="mi-name">\u5728\u8D44\u6E90\u7BA1\u7406\u5668\u4E2D\u6253\u5F00\u6587\u4EF6\u5939</span></span></button><button class="menu-item" id="menu-feedback">${icon("download", "mi-icon")}<span class="mi-main"><span class="mi-name">\u5BFC\u51FA\u53CD\u9988\u2026</span><span class="mi-sub">\u6253\u5305\u8FD9\u4E2A\u4F1A\u8BDD\u7684\u62A5\u9519\u548C\u7EA0\u6B63\u8BB0\u5F55</span></span></button><div class="menu-sep"></div><button class="menu-item danger" data-archive="${s?.id ?? ""}" ${busy(s) ? "disabled" : ""}>${icon("archive", "mi-icon")}<span class="mi-main"><span class="mi-name">\u5F52\u6863\u4F1A\u8BDD</span></span></button>`;
+  return `<button class="menu-item" id="menu-rename">${icon("edit", "mi-icon")}<span class="mi-main"><span class="mi-name">\u91CD\u547D\u540D</span></span></button><button class="menu-item" id="menu-reveal">${icon("folder", "mi-icon")}<span class="mi-main"><span class="mi-name">\u5728\u8D44\u6E90\u7BA1\u7406\u5668\u4E2D\u6253\u5F00\u6587\u4EF6\u5939</span></span></button><button class="menu-item" id="menu-feedback">${icon("download", "mi-icon")}<span class="mi-main"><span class="mi-name">\u5BFC\u51FA\u53CD\u9988\u2026</span><span class="mi-sub">\u6253\u5305\u8FD9\u4E2A\u4F1A\u8BDD\u7684\u62A5\u9519\u548C\u7EA0\u6B63\u8BB0\u5F55</span></span></button><div class="menu-sep"></div><button class="menu-item danger" data-archive="${s?.id ?? ""}" ${busy(s) ? "disabled" : ""}>${icon("archive", "mi-icon")}<span class="mi-main"><span class="mi-name">\u5F52\u6863\u4F1A\u8BDD</span></span></button><button class="menu-item danger" data-delete-session="${s?.id ?? ""}" ${busy(s) ? "disabled" : ""}>${icon("trash", "mi-icon")}<span class="mi-main"><span class="mi-name">\u5220\u9664\u4F1A\u8BDD\u2026</span><span class="mi-sub">\u6C38\u4E45\u5220\u9664\u8BB0\u5F55\u548C\u9644\u4EF6\uFF0C\u65E0\u6CD5\u6062\u590D</span></span></button>`;
+}
+function sessionsMenuHtml() {
+  const list = sessionsById(menu.ids), one = list.length === 1 ? list[0] : null, n = list.length, allBusy = list.every(busy);
+  const label = menu.label ?? (one ? one.title : `\u5DF2\u9009 ${n} \u4E2A\u4F1A\u8BDD`);
+  const item = (act, ico, name, sub2 = "", cls = "", disabled = false) => `<button class="menu-item${cls}" data-sessions-menu="${act}" ${disabled ? "disabled" : ""}>${icon(ico, "mi-icon")}<span class="mi-main"><span class="mi-name">${name}</span>${sub2 ? `<span class="mi-sub">${sub2}</span>` : ""}</span></button>`;
+  return `<div class="menu-label" title="${esc8(label)}">${esc8(label)}</div>` + (one ? item("open", "external", "\u6253\u5F00") + item("select", "check", selected.has(one.id) ? "\u53D6\u6D88\u9009\u62E9" : "\u9009\u62E9", "Ctrl \u70B9\u9009\u591A\u4E2A\uFF0CShift \u8FDE\u9009") : menu.label ? item("select", "check", "\u5168\u90E8\u9009\u4E2D") : "") + '<div class="menu-sep"></div>' + item("archive", "archive", one ? "\u5F52\u6863" : `\u5F52\u6863\u8FD9 ${n} \u4E2A`, "", "", allBusy) + item("delete", "trash", one ? "\u5220\u9664\u2026" : `\u5220\u9664\u8FD9 ${n} \u4E2A\u2026`, "\u6C38\u4E45\u5220\u9664\u8BB0\u5F55\u548C\u9644\u4EF6\uFF0C\u65E0\u6CD5\u6062\u590D", " danger", allBusy);
 }
 var sourcePrefix = { qoder: "Q-", workbuddy: "W-" };
 var sourceName = (m) => `${sourcePrefix[m?.source] ?? ""}${m?.name ?? ""}`;
@@ -21154,7 +21280,7 @@ function settingsBody(tab) {
   if (tab === "about") return `<div class="settings-head about"><div class="about-mark">${logo(48)}</div><h1>Bridge++</h1><p>\u628A\u4F60\u7684\u6A21\u578B\u6E90\u63A5\u5230\u719F\u6089\u7684\u539F\u751F Agent \u91CC\uFF0C\u5728\u4E00\u4E2A\u5DE5\u4F5C\u533A\u7BA1\u7406\u4F1A\u8BDD\u3001\u53D8\u66F4\u4E0E\u6587\u4EF6\u3002</p></div><dl class="kv"><dt>\u7248\u672C</dt><dd>${esc8(snap.app.version)}</dd><dt>\u5DE5\u4F5C\u533A\u6570\u636E</dt><dd class="mono">${esc8(snap.app.dataDir)}</dd><dt>\u5DE5\u4F5C\u6587\u4EF6\u5939</dt><dd>${snap.projects.length} \u4E2A</dd><dt>\u5DF2\u4FDD\u5B58\u4F1A\u8BDD</dt><dd>${snap.sessions.length} \u4E2A</dd></dl><div id="about-updates">${updateSectionHtml(snap.updates)}</div><div class="note">${icon("info")}<span>Qoder CN \u548C WorkBuddy \u7684 bridge \u5185\u7F6E\u5728 Bridge++ \u91CC\uFF1B\u8981\u8BA9\u5176\u4ED6 Agent \u4F7F\u7528\u8FD9\u4E24\u4E2A\u6A21\u578B\u6E90\uFF0C\u8BF7\u5230\u8BBE\u7F6E \u2192 \u5BF9\u5916\u63A5\u53E3\u3002</span></div>`;
   return `<div class="settings-head"><h1>\u901A\u7528</h1><p>\u754C\u9762\u5916\u89C2\u4E0E\u5DE5\u4F5C\u533A\u4FE1\u606F\u3002</p></div>
     <h2>\u5916\u89C2</h2><div class="theme-grid">${[["system", "monitor", "\u8DDF\u968F\u7CFB\u7EDF"], ["light", "sun", "\u6D45\u8272"], ["dark", "moon", "\u6DF1\u8272"]].map(([id, ico, label]) => `<button class="theme-card${theme === id ? " active" : ""}" data-theme-choice="${id}"><span class="theme-preview ${id}"><i></i><i></i><i></i></span><span class="theme-label">${icon(ico)}${label}</span></button>`).join("")}</div>
-    <h2>\u5DE5\u4F5C\u533A</h2><dl class="kv"><dt>\u6570\u636E\u76EE\u5F55</dt><dd class="mono">${esc8(snap.app.dataDir)}</dd><dt>\u5DE5\u4F5C\u6587\u4EF6\u5939</dt><dd>${snap.projects.length} \u4E2A</dd><dt>\u4F1A\u8BDD</dt><dd>${snap.sessions.filter((s) => !s.archived).length} \u4E2A\uFF08\u53E6\u6709 ${snap.sessions.filter((s) => s.archived).length} \u4E2A\u5DF2\u5F52\u6863\uFF09</dd><dt>\u7248\u672C</dt><dd>${esc8(snap.app.version)}</dd></dl>`;
+    <h2>\u5DE5\u4F5C\u533A</h2><dl class="kv"><dt>\u6570\u636E\u76EE\u5F55</dt><dd class="mono">${esc8(snap.app.dataDir)}</dd><dt>\u5DE5\u4F5C\u6587\u4EF6\u5939</dt><dd>${snap.projects.length} \u4E2A</dd><dt>\u4F1A\u8BDD</dt><dd>${snap.sessions.filter((s) => !s.archived).length} \u4E2A\uFF08\u53E6\u6709 ${snap.sessions.filter((s) => s.archived).length} \u4E2A\u5DF2\u5F52\u6863\uFF09${snap.sessions.some((s) => s.archived) ? ' <button class="link-btn" data-delete-archived>\u5220\u9664\u5DF2\u5F52\u6863\u2026</button>' : ""}</dd><dt>\u7248\u672C</dt><dd>${esc8(snap.app.version)}</dd></dl>`;
 }
 function renderSettings() {
   const tab = state.settings, el = $2("#settings");
@@ -21668,14 +21794,14 @@ function archiveSession(id) {
 function openRecovery(s) {
   const model = modelOf(s.selection);
   if (!model?.enabled) throw new Error("\u8BF7\u5148\u5237\u65B0\u6A21\u578B\u6E90\uFF0C\u7B49\u540C\u4E00\u6A21\u578B\u91CD\u65B0\u53EF\u7528\u540E\u518D\u786E\u8BA4");
-  const selected = s.selection, hasContext = model.contexts.some((c) => c.tokens === selected.contextTokens);
+  const selected2 = s.selection, hasContext = model.contexts.some((c) => c.tokens === selected2.contextTokens);
   modal("\u91CD\u65B0\u786E\u8BA4\u6A21\u578B\u4E0E\u53C2\u6570", `<p>\u7EE7\u7EED\u4F7F\u7528 ${esc8(sourceNames[model.source])} \xB7 ${esc8(model.name)}<br><span class="mono">\u6A21\u578B ID\uFF1A${esc8(model.id)}</span><br>\u786E\u8BA4\u540E\u4FDD\u7559\u5F53\u524D\u8FD0\u884C\u73AF\u5883\u3001\u539F\u751F\u4F1A\u8BDD\u548C\u5386\u53F2\u8BB0\u5F55\u3002</p>
-    <label for="rebind-reasoning">\u601D\u8003\u5F3A\u5EA6</label><select id="rebind-reasoning"><option value="">\u6765\u6E90\u9ED8\u8BA4</option>${model.reasoning.map((e) => `<option value="${esc8(e)}" ${selected.reasoning === e ? "selected" : ""}>${esc8(effortName(e))}</option>`).join("")}</select>
-    <label for="rebind-context">\u4E0A\u4E0B\u6587\u7A97\u53E3</label><select id="rebind-context">${model.contexts.length ? "" : '<option value="">\u539F\u751F\u9ED8\u8BA4</option>'}${model.contexts.map((c) => `<option value="${c.tokens}" ${(hasContext ? selected.contextTokens : defaultContext(model)) === c.tokens ? "selected" : ""}>${compact(c.tokens)}${c.tokens === model.defaultContextTokens ? "\uFF08\u9ED8\u8BA4\uFF09" : ""}</option>`).join("")}</select>
-    <label for="rebind-budget">\u672C\u5730\u538B\u7F29\u9884\u7B97\uFF08\u53EF\u7559\u7A7A\uFF0C\u4F8B\u5982 200K\u30010.5M\uFF09</label><input id="rebind-budget" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="\u4E0D\u8BBE\u7F6E" value="${esc8(selected.contextBudget ? formatTokens(selected.contextBudget) : "")}">`, async () => {
+    <label for="rebind-reasoning">\u601D\u8003\u5F3A\u5EA6</label><select id="rebind-reasoning"><option value="">\u6765\u6E90\u9ED8\u8BA4</option>${model.reasoning.map((e) => `<option value="${esc8(e)}" ${selected2.reasoning === e ? "selected" : ""}>${esc8(effortName(e))}</option>`).join("")}</select>
+    <label for="rebind-context">\u4E0A\u4E0B\u6587\u7A97\u53E3</label><select id="rebind-context">${model.contexts.length ? "" : '<option value="">\u539F\u751F\u9ED8\u8BA4</option>'}${model.contexts.map((c) => `<option value="${c.tokens}" ${(hasContext ? selected2.contextTokens : defaultContext(model)) === c.tokens ? "selected" : ""}>${compact(c.tokens)}${c.tokens === model.defaultContextTokens ? "\uFF08\u9ED8\u8BA4\uFF09" : ""}</option>`).join("")}</select>
+    <label for="rebind-budget">\u672C\u5730\u538B\u7F29\u9884\u7B97\uFF08\u53EF\u7559\u7A7A\uFF0C\u4F8B\u5982 200K\u30010.5M\uFF09</label><input id="rebind-budget" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="\u4E0D\u8BBE\u7F6E" value="${esc8(selected2.contextBudget ? formatTokens(selected2.contextBudget) : "")}">`, async () => {
     const context = $2("#rebind-context").value, contextTokens = context ? Number(context) : null, check = budgetCheck($2("#rebind-budget").value, { max: budgetMax(model, contextTokens) });
     if (!check.ok) throw new Error(`\u672C\u5730\u538B\u7F29\u9884\u7B97\uFF1A${check.text}`);
-    await call("session:rebind", { sessionId: s.id, selection: { ...selected, identity: model.identity, reasoning: $2("#rebind-reasoning").value || void 0, contextTokens, contextBudget: check.value } });
+    await call("session:rebind", { sessionId: s.id, selection: { ...selected2, identity: model.identity, reasoning: $2("#rebind-reasoning").value || void 0, contextTokens, contextBudget: check.value } });
     await snapshot();
     if (state.sessionId === s.id) {
       renderComposerControls();
@@ -21770,6 +21896,17 @@ document.addEventListener("toggle", (e) => {
   if (scroller) scroller.scrollTop = top;
 }, true);
 document.addEventListener("contextmenu", (e) => {
+  const row = e.target.closest?.("#folders [data-session]"), fold = !row && e.target.closest?.("#folders [data-older]");
+  if (row || fold) {
+    e.preventDefault();
+    closeMenu();
+    const id = row?.dataset.session, ids = row ? selected.has(id) && selected.size > 1 ? [...selected] : [id] : olderIds(fold.dataset.older);
+    if (ids.length) {
+      menu = { kind: "sessions", at: { x: e.clientX, y: e.clientY }, ids, label: fold ? `7 \u5929\u524D\u7684 ${ids.length} \u4E2A\u4F1A\u8BDD` : void 0 };
+      paintMenu();
+    }
+    return;
+  }
   const link = e.target.closest?.(".markdown a:not(.file-link)"), url = link && webLink(link.getAttribute("href"));
   if (url) {
     e.preventDefault();
@@ -21822,8 +21959,57 @@ document.addEventListener("click", (e) => {
     renderFolders();
     return;
   }
+  if (el = hit("[data-older]")) {
+    const id2 = el.dataset.older;
+    if (olderOpen.has(id2)) olderOpen.delete(id2);
+    else olderOpen.add(id2);
+    renderFolders();
+    return;
+  }
+  if (el = hit("[data-bulk]")) {
+    const kind = el.dataset.bulk, ids = [...selected];
+    if (kind === "clear") clearSelection();
+    else if (kind === "archive") archiveSessions(ids);
+    else confirmDelete(ids);
+    return;
+  }
+  if (el = hit("[data-sessions-menu]")) {
+    const kind = el.dataset.sessionsMenu, ids = menu?.ids ?? [];
+    closeMenu();
+    if (kind === "open") void action(() => openSession(ids[0]));
+    else if (kind === "select") {
+      if (ids.length === 1) toggleSelected(ids[0]);
+      else {
+        for (const id2 of ids) selected.add(id2);
+        selectAnchor = ids.at(-1);
+        renderFolders();
+      }
+    } else if (kind === "archive") archiveSessions(ids);
+    else if (kind === "delete") confirmDelete(ids);
+    return;
+  }
+  if (el = hit("[data-delete-session]")) {
+    e.stopPropagation();
+    closeMenu();
+    if (el.dataset.deleteSession) confirmDelete([el.dataset.deleteSession]);
+    return;
+  }
+  if (el = hit("[data-delete-archived]")) {
+    confirmDelete(state.snapshot.sessions.filter((s) => s.archived).map((s) => s.id));
+    return;
+  }
   if (el = hit("[data-session]")) {
-    void action(() => openSession(el.dataset.session));
+    const id2 = el.dataset.session;
+    if (e.ctrlKey || e.metaKey) {
+      toggleSelected(id2);
+      return;
+    }
+    if (e.shiftKey && selectAnchor) {
+      selectRange(id2);
+      return;
+    }
+    clearSelection();
+    void action(() => openSession(id2));
     return;
   }
   if (el = hit("[data-stop-session]")) {
@@ -22491,6 +22677,11 @@ document.addEventListener("keydown", (e) => {
     }
     if (state.settings && !$2("#modal").open) {
       closeSettings();
+      e.preventDefault();
+      return;
+    }
+    if (selected.size && !$2("#modal").open) {
+      clearSelection();
       e.preventDefault();
     }
     return;

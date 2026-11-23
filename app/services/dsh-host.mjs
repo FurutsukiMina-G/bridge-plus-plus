@@ -107,5 +107,10 @@ export class DshHost extends EventEmitter {
       socket.on('error',error=>{clearTimeout(timer);if(!opened)reject(error);else if(active)onError(error);});socket.on('close',()=>{clearTimeout(timer);if(!opened)reject(new Error('DSH stream closed before initialization'));else if(active)onError(new Error('DSH native stream closed'));});
     });return stop;
   }
-  async close(){this.closed=true;await stopProcess(this.child);this.origin=null;this.flight=null;}
+  async close(){
+    this.closed=true;
+    await stopProcess(this.child);
+    if(Number.isSafeInteger(this.child?.pid)&&this.child.exitCode===null&&!this.child.signalCode)throw new Error('DSH Host 尚未退出');
+    this.origin=null;this.flight=null;
+  }
 }

@@ -29,6 +29,7 @@ export class Gateway {
   async start(){if(this.closed)throw new Error('Gateway closed');if(this.starting)return this.starting;this.starting=(async()=>{this.server=createServer((req,res)=>{void this.route(req,res).catch(error=>{if(res.destroyed||res.writableEnded)return;const body={error:{code:'gateway_error',message:failureText(error,1200,[this.key])||'模型服务请求失败'}};this.onLocalFailure?.(req,body.error,502);if(!res.headersSent){res.writeHead(502,{'content-type':'application/json'});res.end(JSON.stringify(body));}else{if(String(res.getHeader('content-type')).includes('text/event-stream'))res.write(`data: ${JSON.stringify(body)}\n\n`);res.end();}});});await new Promise((resolve,reject)=>{this.server.once('error',reject);this.server.listen(this.port,'127.0.0.1',resolve);});this.base=`http://127.0.0.1:${this.server.address().port}`;})().catch(error=>{this.starting=null;throw error;});return this.starting;}
   catalog(source,runtimeId){const scope=`${runtimeId}/${source}`;return {models:[...this.variants.values()].filter(x=>x.model.source===source&&x.runtimeId===runtimeId),revision:this.revisions.get(scope)??0};}
   async register(model,variant,selection,runtimeId,sessionId){if(this.closed)throw new Error('Gateway closed');if(!['qoder','workbuddy'].includes(model.source))throw new Error('This source must use its native runtime');bridgePromptConfig(runtimeId);if(sessionId!==undefined&&(typeof sessionId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(sessionId)))throw new Error('Invalid gateway session');const scope=`${runtimeId}/${model.source}`,key=`${scope}/${variant.id}`,value=structuredClone({model,variant,selection,runtimeId});if(JSON.stringify(this.variants.get(key))!==JSON.stringify(value)){this.variants.set(key,value);this.revisions.set(scope,(this.revisions.get(scope)??0)+1);}if(sessionId)this.bindings.set(`${scope}/${sessionId}`,{variantKey:key,...structuredClone(value)});await this.start();return {baseURL:`${this.base}/${scope}${sessionId?`/session/${sessionId}`:''}/v1`,key:this.key,model:variant.id};}
+  forgetSession({runtimeId,id,selection}){const source=String(selection?.modelKey??'').split(':')[0];this.bindings.delete(`${runtimeId}/${source}/${id}`);}
   async ensureWorker(source,runtimeId,{retain=false}={}){
     bridgePromptConfig(runtimeId);
     const worker=await this.workers.ensure(source,runtimeId,{retain});
@@ -58,7 +59,7 @@ export class Gateway {
     if(!gatewayAuthorized(req,this.key)){fail(403,{message:'模型服务鉴权失败'});return;}
     if(!match){fail(404,{message:'Claude Code 模型服务接口不存在'});return;}
     const [,source,sessionId,route]=match,binding=this.bindings.get(`claude/${source}/${sessionId}`);
-    if(!binding){fail(404,{message:'Unknown application session'});return;}
+    if(!binding||this.store.deletingSessions?.has(sessionId)){fail(404,{message:'Unknown application session'});return;}
     if(route==='models'){
       if(req.method!=='GET'){fail(405,{message:'此模型接口不支持该 HTTP 方法'});return;}
       const v=binding.variant;send(200,{object:'list',data:[{id:v.id,object:'model',owned_by:source,context_window:binding.selection.contextBudget??v.contextWindow,reasoning_efforts:v.efforts}]});return;
@@ -101,7 +102,7 @@ export class Gateway {
     const match=this.service?(external?[external[0],external[1]??this.service.defaultProfile,this.service.source,undefined,external[2]]:null):/^\/(dsh|kimi|codex|claude)\/(qoder|workbuddy)(?:\/session\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127}))?\/v1\/(models|chat\/completions|responses)$/.exec(req.url??'');if(!match){send(404,{error:{code:'route_not_found',message:'模型服务接口不存在'}});return;}
     const [,runtimeId,source,sessionId,route]=match;const routeBase=this.service?`${this.base}/${runtimeId}/v1`:`${this.base}/${runtimeId}/${source}${sessionId?`/session/${sessionId}`:''}/v1`;
     const binding=sessionId?this.bindings.get(`${runtimeId}/${source}/${sessionId}`):null;
-    if(sessionId&&!binding){send(404,{error:{message:'Unknown application session'}});return;}
+    if(sessionId&&(!binding||this.store.deletingSessions?.has(sessionId))){send(404,{error:{message:'Unknown application session'}});return;}
     if(route==='models'&&req.method==='GET'){const rows=this.catalog(source,runtimeId).models.filter(v=>!binding||`${runtimeId}/${source}/${v.variant.id}`===binding.variantKey);send(200,{object:'list',data:this.service?rows.map(row=>publicServiceModel(row,this.service.name)):rows.map(({variant:v})=>({id:v.id,object:'model',owned_by:source,context_window:binding?.selection.contextBudget??v.contextWindow,reasoning_efforts:v.efforts}))});return;}
     if(!['chat/completions','responses'].includes(route)||req.method!=='POST'){send(405,{error:{code:'method_not_allowed',message:'此模型接口不支持该 HTTP 方法'}});return;}
     let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>32*1024*1024){send(413,{error:{message:'Request exceeds 32 MiB'}});return;}chunks.push(chunk);}let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{send(400,{error:{message:'Invalid JSON'}});return;}
