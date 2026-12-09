@@ -16,6 +16,7 @@ import {assertToolContract} from './tool-contract.js';
 import {nativeSkipReason} from './native-lane.js';
 import {publicUpstreamFailure} from './diagnostics.js';
 import {bridgeFailure,type FailurePhase,type FailureInput} from './failures.js';
+import {LOGIN_FAILURE} from './login-failure.mjs';
 import {blankWarmSettings,BlankWarmSlots} from './blank-warm.js';
 export {qoderRequestTimeout} from './timeouts.js';
 
@@ -320,7 +321,7 @@ export async function createBridgeServer(config: Config, options: {
           // Full evidence remains local; the client needs only counts, outcome and correlation hashes.
           failures:decisionRecovery.evidence.filter(row=>row.validationError).map(row=>({
             attempt:row.attempt,stage:row.stage,responseSha256:row.responseSha256}))}}:{}) };
-      const failureStatus = error.code === 'upstream_stalled' ? 504 : error.upstream_status === 429 ? 429 : 502;
+      const failureStatus = error.code === LOGIN_FAILURE ? 503 : error.code === 'upstream_stalled' ? 504 : error.upstream_status === 429 ? 429 : 502;
       if (!res.headersSent) send(res, requestAccepted ? failureStatus : 400, { error });
       else if (!res.destroyed) { res.write(`data: ${JSON.stringify({ error })}\n\n`); res.end(); }
     } finally {

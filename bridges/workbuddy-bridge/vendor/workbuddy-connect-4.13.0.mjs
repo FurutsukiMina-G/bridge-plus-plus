@@ -5,6 +5,8 @@ import { dirname, join, resolve, win32 } from "node:path";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { resolveWindowsWorkbuddyInstall } from "../src/windows-install.mjs";
+import { createExecutableLookup } from "../src/executable-lookup.mjs";
 //#region src/host-peers.ts
 /**
 * The two host utilities this plugin uses that must ALSO work in the
@@ -553,6 +555,29 @@ function windowsRegistryAppExecutable(query = queryRegistry) {
 	}
 }
 /**
+* How long the registry probe is remembered, hit or miss.
+*
+* A miss is the expensive answer (three synchronous `reg query` runs), and a
+* launch or install becomes visible within the window. A hit caches the
+* registered LOCATION only: the version resolver still runs on every call, so
+* an update inside the same install root is picked up immediately.
+*/
+const REGISTRY_APP_PATH_TTL_MS = 6e4;
+let cachedRegistryAppPath;
+function cachedWindowsWorkbuddyRegistryAppPath() {
+	const now = Date.now();
+	if (cachedRegistryAppPath !== void 0 && now - cachedRegistryAppPath.atMs < REGISTRY_APP_PATH_TTL_MS) return cachedRegistryAppPath.path;
+	const path = windowsRegistryAppExecutable();
+	cachedRegistryAppPath = {
+		path,
+		atMs: now
+	};
+	return path;
+}
+function clearWindowsWorkbuddyRegistryAppPathCache() {
+	cachedRegistryAppPath = void 0;
+}
+/**
 * Parse `reg query` output for the value that names the installed executable.
 *
 * `reg query` prints keys as `HKEY_CURRENT_USER\...\Uninstall\<id>` followed by
@@ -777,6 +802,23 @@ function macosNestedAppBundles(parent) {
 * candidate list keeps them from drifting.
 */
 function findWorkbuddyAppExecutableWithSource(platform = process.platform, home = homedir(), env = process.env, readRegistryAppPath = windowsRegistryAppExecutable) {
+	if (platform === "win32") {
+		const override = env[WORKBUDDY_APP_EXECUTABLE_ENV]?.trim();
+		if (override !== void 0 && override !== "") try {
+			if (statSync(override).isFile()) return {
+				executable: override,
+				source: "env"
+			};
+		} catch {}
+		const install = resolveWindowsWorkbuddyInstall({
+			env,
+			readRegistryAppPath
+		});
+		return install === void 0 ? void 0 : {
+			executable: install.executable,
+			source: install.source
+		};
+	}
 	const fromEnv = env[WORKBUDDY_APP_EXECUTABLE_ENV]?.trim();
 	for (const candidate of workbuddyAppExecutableCandidates(platform, home, env)) {
 		try {
@@ -789,15 +831,6 @@ function findWorkbuddyAppExecutableWithSource(platform = process.platform, home 
 			source: fromEnv !== void 0 && fromEnv !== "" && candidate === fromEnv ? "env" : "default-layout"
 		};
 	}
-	if (platform === "win32") {
-		const fromRegistry = readRegistryAppPath();
-		if (fromRegistry !== void 0) try {
-			if (existsSync(fromRegistry)) return {
-				executable: fromRegistry,
-				source: "registry"
-			};
-		} catch {}
-	}
 	const executable = findWorkbuddyAppExecutable(platform, home, env, readRegistryAppPath);
 	return executable === void 0 ? void 0 : {
 		executable,
@@ -809,15 +842,10 @@ function findWorkbuddyAppExecutableWithSource(platform = process.platform, home 
 * is not installed where this platform expects it.
 */
 function findWorkbuddyAppExecutable(platform = process.platform, home = homedir(), env = process.env, readRegistryAppPath = windowsRegistryAppExecutable) {
+	if (platform === "win32") return findWorkbuddyAppExecutableWithSource(platform, home, env, readRegistryAppPath)?.executable;
 	for (const candidate of workbuddyAppExecutableCandidates(platform, home, env)) try {
 		if (existsSync(candidate)) return candidate;
 	} catch {}
-	if (platform === "win32") {
-		const fromRegistry = readRegistryAppPath();
-		if (fromRegistry !== void 0) try {
-			if (existsSync(fromRegistry)) return fromRegistry;
-		} catch {}
-	}
 	if (platform === "darwin") for (const parent of ["/Applications", join(home, "Applications")]) for (const bundle of macosNestedAppBundles(parent)) {
 		const executable = macosBundleExecutable(bundle);
 		if (executable === void 0) continue;
@@ -859,52 +887,31 @@ function fetchAtRestKeyPayload(executable) {
 		});
 	});
 }
-/** Process-lifetime cache of the derived key; never persisted. */
-let cachedKey;
-let inflightKey;
 /**
-* When the last FAILED lookup finished, epoch ms; 0 means "no recent failure".
-*
-* Issue #77: only a SUCCESS was remembered, so a machine where the key cannot
-* be obtained re-ran the whole discovery on every single probe. `scanAll()`
-* probes one auth file at a time, and a usage request scans several times, so
-* one page open re-ran the discovery dozens of times — each run being three
-* SYNCHRONOUS `reg query` child processes on the host's main thread when the
-* desktop app is not installed (measured 15.3 s of a 19.1 s request, 135
-* `reg.exe` spawns). A failure is therefore remembered for
-* {@link AT_REST_KEY_FAILURE_TTL_MS}: the answer cannot change within one page
-* open, while a user who installs or launches the app still sees it pick up
-* within that window instead of only after a restart.
-*/
-let failedKeyAtMs = 0;
-/** The discovery result behind the current key (or failure); see {@link discoverAppExecutable}. */
-let cachedAppExecutable;
-/**
-* How long a failed key lookup is remembered. Long enough to collapse the
-* dozens of probes one request makes, short enough that installing (or
-* launching) the desktop app takes effect without a restart.
+* How long a failed key lookup is remembered per executable fingerprint. Long
+* enough to collapse the dozens of probes one request makes, short enough that
+* installing (or launching) the desktop app takes effect without a restart.
 */
 const AT_REST_KEY_FAILURE_TTL_MS = 6e4;
 /**
-* How long a NEGATIVE executable discovery is remembered.
+* How long a NEGATIVE executable discovery is remembered on macOS/Linux.
 *
-* The negative answer is the expensive one: every candidate path misses, then
-* the Windows fallback shells out to `reg query` once per uninstall hive. The
-* positive answer is cached for the process lifetime instead — its path is
-* retried with `existsSync` on every call anyway, so an app that was moved or
-* removed still falls through to a fresh discovery.
+* The negative answer is the expensive one there. On Windows discovery now runs
+* on every call (the resolver is cheap and the registry probe has its own 60 s
+* cache), so an update becomes visible without a restart.
 */
 const APP_EXECUTABLE_MISS_TTL_MS = 6e4;
+/** The discovery result behind the current key (or failure); see {@link discoverAppExecutable}. */
+let cachedAppExecutable;
 /**
-* Locate the desktop executable through {@link findWorkbuddyAppExecutable},
-* remembering a MISS for {@link APP_EXECUTABLE_MISS_TTL_MS}.
+* Locate the desktop executable through {@link findWorkbuddyAppExecutable}.
 *
-* Only this module's own lookup is cached, and only when it goes through the
-* real seams: `findWorkbuddyAppExecutable` stays a pure function of its
-* arguments for `doctor` and for the injected-platform tests, which must keep
-* seeing the machine as it is right now.
+* Windows resolves the current installation every time: an update replaces the
+* version directory under the same launcher, so a cached positive path would
+* keep spawning the previous (possibly deleted) binary.
 */
 function discoverAppExecutable() {
+	if (process.platform === "win32") return findWorkbuddyAppExecutable("win32", homedir(), process.env, cachedWindowsWorkbuddyRegistryAppPath);
 	const now = Date.now();
 	if (cachedAppExecutable !== void 0) {
 		if (now - cachedAppExecutable.foundAtMs < APP_EXECUTABLE_MISS_TTL_MS) return cachedAppExecutable.executable;
@@ -929,36 +936,23 @@ function discoverAppExecutable() {
 * (app not installed, an older build without the native module, or a future
 * build that rotates the payload).
 *
-* Both outcomes are cached: a success for the process lifetime (the app is
-* spawned at most once), a failure for {@link AT_REST_KEY_FAILURE_TTL_MS}. The
-* failure TTL is what keeps a machine WITHOUT the app from paying the
-* synchronous registry probe on every credential file — see {@link failedKeyAtMs}.
+* The result, the concurrent request and the failure cooldown are all keyed by
+* the CURRENT executable's file fingerprint: a WorkBuddy update swaps that file,
+* so the next call asks the new build for its key instead of returning the old
+* one for the life of the process.
 */
+const atRestKeyLookup = createExecutableLookup({
+	locate: discoverAppExecutable,
+	load: async (executable) => deriveAtRestKey(await fetchAtRestKeyPayload(executable)),
+	failureTtlMs: AT_REST_KEY_FAILURE_TTL_MS
+});
 function readAtRestKey() {
-	if (cachedKey !== void 0) return Promise.resolve(cachedKey);
-	if (inflightKey !== void 0) return inflightKey;
-	if (failedKeyAtMs !== 0 && Date.now() - failedKeyAtMs < AT_REST_KEY_FAILURE_TTL_MS) return Promise.resolve(void 0);
-	inflightKey = (async () => {
-		const executable = discoverAppExecutable();
-		if (executable === void 0) return void 0;
-		return deriveAtRestKey(await fetchAtRestKeyPayload(executable));
-	})().then((key) => {
-		cachedKey = key;
-		failedKeyAtMs = key === void 0 ? Date.now() : 0;
-		return key;
-	}, (error) => {
-		failedKeyAtMs = Date.now();
-		throw error;
-	}).finally(() => {
-		inflightKey = void 0;
-	});
-	return inflightKey;
+	return atRestKeyLookup.read();
 }
 /** Drop the cached key; tests and diagnostics only. */
 function clearAtRestKeyCache() {
-	cachedKey = void 0;
-	inflightKey = void 0;
-	failedKeyAtMs = 0;
+	atRestKeyLookup.clear();
+	clearWindowsWorkbuddyRegistryAppPathCache();
 	cachedAppExecutable = void 0;
 }
 //#endregion
@@ -4569,3 +4563,5 @@ async function clearHostHeartbeat() {
 }
 //#endregion
 export { WORKBUDDY_APP_EXECUTABLE_ENV as $, workbuddyAccountId as A, modelIdOfBody as B, defaultDesktopAuthDirs as C, isVaultAccountId as D, isEncryptedCredentialError as E, WorkBuddyUpstreamClient as F, regionOf as G, parseReasoning as H, classifyUpstreamError as I, lastRefusalFor as J, REFUSES_OFF_MODEL_IDS as K, declaredTools as L, CREDENTIAL_REJECTED_CODE as M, WORKBUDDY_FALLBACK_SYSTEM_PROMPT as N, legacyWorkbuddyOwnAuthPath as O, WorkBuddyCredentialRejectedError as P, withEffectiveOff as Q, isCredentialRejectedError as R, defaultDesktopAuthCandidates as S, hasEncryptedCredentialFields as T, parseUpstreamModel as U, parseCreditMultiplier as V, prepareChatBody as W, offRefused as X, offDefaultFor as Y, recordRefusal as Z, WORKBUDDY_AUTH_FILENAME as _, readHostHeartbeat as a, findWorkbuddyAppExecutableWithSource as at, WorkBuddyEncryptedCredentialError as b, WORKBUDDY_CONNECT_VERSION as c, macosBundleExecutable as ct, FALLBACK_WORKBUDDY_MODELS_GLOBAL as d, readAtRestKey as dt, clearAtRestKeyCache as et, WorkBuddyCatalog as f, workbuddyAppExecutableCandidates as ft, ENCRYPTED_CREDENTIAL_CODE as g, writeFileAtomic as gt, fallbackModelsFor as h, withFileLock as ht, processStartTimeMs as i, findWorkbuddyAppExecutable as it, workbuddyOwnAuthPath as j, parseWorkBuddyAuth as k, piAiRuntimeInfo as l, macosNestedAppBundles as lt, deriveCatalog as m, resolveDshHome as mt, clearHostHeartbeat as n, deriveAtRestKeyId as nt, workbuddyHostHeartbeatPath as o, isEncryptedFieldWrapper as ot, applyContextBudgets as p, hostPeersInfo as pt, defaultOffModelIds as q, isHeartbeatProcessAlive as r, fetchAtRestKeyPayload as rt, writeHostHeartbeat as s, isWorkbuddyBundle as st, WORKBUDDY_HOST_HEARTBEAT_FILENAME as t, deriveAtRestKey as tt, FALLBACK_WORKBUDDY_MODELS as u, openEncryptedField as ut, WORKBUDDY_AUTH_FILE_ENV as v, defaultDesktopAuthPath as w, authFileName as x, WorkBuddyCredentialStore as y, knownRegionOf as z };
+export { cachedWindowsWorkbuddyRegistryAppPath };
+export { findWorkbuddyAppExecutable };

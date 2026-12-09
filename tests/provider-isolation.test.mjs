@@ -12,7 +12,7 @@ test('standalone bridge settings cannot redirect Bridge++ workers or their priva
   const env=childEnvironment({...external,...providerEnvironmentPatch(external)});
   for(const key of Object.keys(external).filter(key=>key!=='QODERCN_PERSONAL_ACCESS_TOKEN'))assert.equal(env[key],undefined,key);
   assert.equal(env.QODERCN_PERSONAL_ACCESS_TOKEN,external.QODERCN_PERSONAL_ACCESS_TOKEN);
-  const privateRoot=resolve('.runtime/isolation-fixture'),settings=config(workbuddyEnvironment(privateRoot,external));
+  const privateRoot=resolve('.runtime/isolation-fixture'),settings=config(workbuddyEnvironment(privateRoot,{...external,...providerEnvironmentPatch(external)}));
   assert.equal(settings.runtime,privateRoot);assert.equal(settings.reports,resolve(privateRoot,'reports'));assert.equal(settings.cliPath,undefined);assert.ok(!String(settings.authFile).includes('external-bridge'));assert.equal(settings.port,8647);assert.equal(settings.toolMode,'native');
 });
 
@@ -46,6 +46,31 @@ test('owned worker process does not inherit standalone bridge overrides',async t
     for(const key of keys)process.env[key]='external-bridge-fixture';
     const variant=variantFor(model,selection),endpoint=await gateway.register(model,variant,selection,'codex','independent-session');
     const response=await fetch(endpoint.baseURL+'/chat/completions',{method:'POST',headers:{authorization:'Bearer '+endpoint.key,'content-type':'application/json'},body:JSON.stringify({model:variant.id,messages:[{role:'user',content:'Local fixture only'}]})});
-    assert.equal(response.status,200);assert.deepEqual((await response.json()).bridgeEnvKeys,[]);
+    assert.equal(response.status,200);assert.deepEqual((await response.json()).bridgeEnvKeys,process.platform==='win32'?['WORKBUDDY_CLI']:[]);
   }finally{for(const key of keys)if(saved[key]===undefined)delete process.env[key];else process.env[key]=saved[key];}
+});
+test('Windows WorkBuddy workers accept only the two installation path overrides',()=>{
+  const env={WORKBUDDY_APP_EXECUTABLE:'fixtures/app.exe',WORKBUDDY_CLI:'fixtures/cli.mjs',WORKBUDDY_AUTH_FILE:'D:/external-bridge/auth.json',WORKBUDDY_MODEL:'other-model',WORKBUDDY_PORT:'9999',QODERBRIDGE_CACHE_USAGE:'billing',QODERCNCLI_PATH:'D:/external-bridge/qoder.exe'};
+  const patch=providerEnvironmentPatch(env,{source:'workbuddy',platform:'win32'});
+  const valueOf=(map,key)=>map[Object.keys(map).find(name=>name.toUpperCase()===key.toUpperCase())??key];
+  assert.equal(valueOf(patch,'WORKBUDDY_APP_EXECUTABLE'),resolve('fixtures/app.exe'));
+  assert.equal(valueOf(patch,'WORKBUDDY_CLI'),resolve('fixtures/cli.mjs'));
+  for(const key of ['WORKBUDDY_AUTH_FILE','WORKBUDDY_MODEL','WORKBUDDY_PORT','QODERBRIDGE_CACHE_USAGE','QODERCNCLI_PATH'])assert.equal(valueOf(patch,key),undefined,key);
+  // Qoder workers and non-Windows hosts keep filtering both paths.
+  for(const options of [{source:'qoder',platform:'win32'},{source:'workbuddy',platform:'linux'}]){
+    const filtered=providerEnvironmentPatch(env,options);
+    assert.equal(valueOf(filtered,'WORKBUDDY_APP_EXECUTABLE'),undefined);assert.equal(valueOf(filtered,'WORKBUDDY_CLI'),undefined);
+  }
+  const settings=config(workbuddyEnvironment(resolve('.runtime/windows-paths-fixture'),{...env,...patch},{platform:'win32'}));
+  assert.equal(settings.cliPath,resolve('fixtures/cli.mjs'));
+  assert.equal(settings.installEnv.WORKBUDDY_CLI,undefined);
+  assert.equal(settings.installEnv.LOCALAPPDATA,env.LOCALAPPDATA);
+  assert.equal(settings.installEnv.ProgramFiles,undefined);
+  // workbuddyEnvironment carries the Windows install roots and the CLI override;
+  // the EXE override reaches the vendor through the worker's own environment.
+  const forwarded=workbuddyEnvironment('.runtime/windows-env-fixture',{...env,ProgramFiles:'C:/Program Files',...patch},{platform:'win32'});
+  assert.equal(forwarded.ProgramFiles,'C:/Program Files');
+  assert.equal(forwarded.WORKBUDDY_CLI,resolve('fixtures/cli.mjs'));
+  assert.equal(forwarded.WORKBUDDY_APP_EXECUTABLE,undefined);
+  assert.equal(config(workbuddyEnvironment('.',{}, {platform:'linux'})).installEnv.ProgramFiles,undefined);
 });

@@ -53,7 +53,7 @@ export class Completion {
   accept(data,upstreamId){
     if(data==='[DONE]'){this.done=true;return null;}
     let chunk;try{chunk=JSON.parse(data);}catch{throw new BridgeError(502,'invalid_sse','Malformed WorkBuddy SSE JSON');}
-    if(chunk.error){const e=chunk.error;throw new BridgeError(e.upstream_status===429||e.code==='upstream_rate_limited'?429:e.code==='workbuddy_11128'?400:502,e.code??'upstream_stream_error',e.message??'WorkBuddy returned an error inside the stream',Object.fromEntries(['upstream_status','reset_at','request_id','automatic_retry'].filter(key=>e[key]!==undefined).map(key=>[key,e[key]])));}
+    if(chunk.error){const e=chunk.error;throw new BridgeError(e.upstream_status===429||e.code==='upstream_rate_limited'?429:e.code==='workbuddy_11128'?400:502,e.code??'upstream_stream_error',e.message??'WorkBuddy returned an error inside the stream',Object.fromEntries(['code','origin','login_state','upstream_status','reset_at','request_id','automatic_retry'].filter(key=>e[key]!==undefined).map(key=>[key,e[key]])));}
     if(chunk.model&&chunk.model!==upstreamId)throw new BridgeError(502,'model_mismatch','Upstream returned a different model; stream stopped');
     this.bytes+=Buffer.byteLength(data);if(this.bytes>32*1024*1024)throw new BridgeError(502,'response_too_large','Response exceeds bridge limit');
     this.id??=chunk.id;this.created??=chunk.created;if(chunk.usage)this.usage=chunk.usage;if(chunk.bridge_usage)this.bridgeUsage=chunk.bridge_usage;

@@ -1,6 +1,13 @@
 import {createRequire} from 'node:module';
 import {join,dirname,resolve} from 'node:path';
-export function runtimePath(cfg){return resolve(cfg.cliPath??join(process.env.ProgramFiles??'C:/Program Files','WorkBuddy/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs'));}
+import {resolveWindowsWorkbuddyInstall,legacyWorkbuddyCliPath} from './windows-install.mjs';
+import {cachedWindowsWorkbuddyRegistryAppPath} from '../vendor/workbuddy-connect-4.13.0.mjs';
+export function runtimePath(cfg,{platform=process.platform,env=cfg.installEnv??process.env,readRegistryAppPath=cachedWindowsWorkbuddyRegistryAppPath}={}){
+  if(platform!=='win32')return resolve(cfg.cliPath??legacyWorkbuddyCliPath(process.env));
+  const override=cfg.cliPath?.trim();
+  if(override)return resolve(override);
+  return resolveWindowsWorkbuddyInstall({env,readRegistryAppPath})?.cliPath??legacyWorkbuddyCliPath(env);
+}
 export function containChildren(cfg){
   if(process.platform!=='win32')return;
   // Use the installed official runtime's N-API Job Object implementation.

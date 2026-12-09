@@ -7,7 +7,7 @@ import { redactSecrets } from "./rejection-evidence.mjs";
 const safeError = (value) => redactSecrets(value?.message ?? String(value));
 import { HostBinding, exposedToolName, hostToolTable, pinnedFunction } from "./hold-tools.mjs";
 import { choiceRequirement, deltaPrompt, followUpPrompt, fullPrompt, receipt } from "./hold-prompt.mjs";
-import {BridgeError} from './errors.mjs';
+import {BridgeError,workbuddyLoginFailure} from './errors.mjs';
 import { NativeUsage } from "./hold-usage.mjs";
 import {scanHoldProtocol,hasHoldDsml,holdPartialAt} from './protocol-text.mjs';
 import {NativeTextGate} from './native.mjs';
@@ -133,9 +133,7 @@ function foldTrailing(result, trailing) {
     return true;
   }) : message.content }));
   const media = toolResult(images, result.images);
-  // The chat conversion splits a tool_result's own pictures into this trailing user message. Pictures alone
-  // stay plain parts of the result: a "host added messages" header made the model read its own screenshot
-  // as one the user had sent. Only real text (an interruption, a reminder) gets the header.
+  // Older clients can send tool images as trailing user content. Only trailing text gets the host-added label.
   const rest = messages.filter((message) => message.role !== 'user' || textContent(message.content).trim());
   if (rest.length) result.text += '\n\n' + followUpPrompt([], rest).text;
   if (media.text) result.text += (result.text ? '\n' : '') + media.text;
@@ -397,6 +395,7 @@ class HoldLane {
         else this.counters.warm_hit_not_ready++;
       } catch(error) {
         if(signal.aborted){void entry.pending.then(runtime=>this.disposeRuntime(runtime),()=>{});throw error;}
+        if(workbuddyLoginFailure(error))throw error;
         binding = new HostBinding();
         binding.provide(table);binding.context=context;binding.openSignal=signal;
         runtime = await this.openRuntime(binding, table, table.tools.map((t) => t.exposed), maxTokens);
@@ -994,10 +993,12 @@ class HoldLane {
       resultMessage = error.resultMessage ?? resultMessage;
       meta = { ...meta, policyStart: error.policyStart ?? meta.policyStart, invalidRounds: error.invalidRounds ?? 0, handoffStop: error.handoffStop ?? false, oversized: error.oversized ?? 0, trailing: error.trailing ?? 0 };
       const stalled = error.stage === "upstream_stalled";
+      const login=signal.aborted||stalled?undefined:session.runtime.authError?.(resultMessage??error)??workbuddyLoginFailure(error,...(resultMessage?.errors??[]));
       if (signal.aborted || stalled) await this.cancel(session, request);
       else this.close(session);
       const report = this.report(session, request, usage, resultMessage, meta, { message: redactSecrets(safeError(cause),session.binding.context?.credential), stage: error.stage ?? (signal.aborted ? "cancelled_or_timeout" : "native") });
       report.wall_ms = performance.now() - started;report.error_code=error.code??error.stage??(signal.aborted?"cancelled":"native");report.error_status=error.status??502;
+      if(login){report.error=login.message;report.error_code=login.code;report.error_status=login.status;report.login_failure=login.details();}
       return { record: session, reply: null, report };
     } finally {
       session.runtime.policy.reasoning = null;

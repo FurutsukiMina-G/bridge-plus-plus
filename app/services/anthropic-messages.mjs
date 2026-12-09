@@ -42,7 +42,7 @@ function toolResultContent(content,images,omitted){
     if(typeof part==='string'){text.push(part);continue;}
     if(part?.type==='text'&&typeof part.text==='string'){text.push(part.text);continue;}
     if(part?.type==='tool_reference'&&typeof part.tool_name==='string'){text.push(`Tool definition loaded: ${part.tool_name} (now available in the tools list).`);continue;}
-    if(part?.type==='image'){
+    if(['image','image_url','input_image'].includes(part?.type)){
       if(images){const converted=historyText([part],type=>omitted.add(type),true);pictures.push(...converted);}
       else text.push(historyText([part],type=>omitted.add(type),false));
       continue;
@@ -101,15 +101,14 @@ export function anthropicToChat(body,{images=false}={}){
     if(message.role==='system'){messages.push({role:'system',content:normalContent(blocks,false,omitted)});continue;}
     if(message.role==='user'){
       if(blocks.some(part=>part?.type==='tool_result')){
-        const pictures=[];
         for(const part of blocks.filter(part=>part?.type==='tool_result')){
           if(typeof part.tool_use_id!=='string'||!part.tool_use_id)throw new Error('tool_result 缺少 tool_use_id');
           const result=toolResultContent(part.content,images,omitted);
-          messages.push({role:'tool',tool_call_id:part.tool_use_id,content:(part.is_error===true?'[tool error] ':'')+result.text});
-          if(result.images.length)pictures.push(...result.images);
+          const text=(part.is_error===true?'[tool error] ':'')+result.text;
+          const content=result.images.length?[...(text?[{type:'text',text}]:[]),...result.images]:text;
+          messages.push({role:'tool',tool_call_id:part.tool_use_id,content});
         }
         const rest=blocks.filter(part=>part?.type!=='tool_result');
-        if(pictures.length)appendUser(messages,pictures);
         if(rest.length)appendUser(messages,normalContent(rest,images,omitted));
       }else appendUser(messages,normalContent(blocks,images,omitted));
       continue;
@@ -138,6 +137,7 @@ export function anthropicToChat(body,{images=false}={}){
 export function anthropicErrorType(status){return status===400?'invalid_request_error':status===401?'authentication_error':status===403?'permission_error':status===404?'not_found_error':status===413?'request_too_large':status===429?'rate_limit_error':[503,529].includes(status)?'overloaded_error':'api_error';}
 export function anthropicError(status,error,secrets=[]){
   const detail=failureDetails(error,status,secrets),prefix=status===429?'上游请求受到频率限制：':status>=500?'上游或网关请求失败：':'请求失败：';
+  if(detail.login_state)return {type:'error',error:{type:anthropicErrorType(status),...detail}};
   return {type:'error',error:{type:anthropicErrorType(status),message:prefix+detail.message+(detail.reset_at?`；重置时间：${detail.reset_at}`:'')}};
 }
 const known=n=>Number.isFinite(n)&&n>=0?n:undefined;

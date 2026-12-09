@@ -1,4 +1,5 @@
 import {randomBytes} from 'node:crypto';
+import {loginFields,LOGIN_FAILURE} from '../../bridges/qoderbridge/src/login-failure.mjs';
 // Claude Code runs isolated inside Bridge++, so its native auto mode cannot run
 // the Anthropic safety check. Bridge++ reviews each tool request itself with the
 // conversation's own model and only escalates uncertain calls to the user.
@@ -25,68 +26,45 @@ const brief=error=>{const text=String(error?.message??error??'').replace(/\s+/g,
 // The gateway base already ends in /v1 for Claude Code sessions; never double it.
 export const claudeMessagesURL=baseURL=>{const base=String(baseURL??'').replace(/\/+$/,'');return /\/v1$/.test(base)?`${base}/messages`:`${base}/v1/messages`;};
 
-/** First balanced {...} in a reply, skipping any prose around it. */
-export function firstJsonObject(text){
-  const source=String(text??'');
-  for(let start=source.indexOf('{');start>=0;start=source.indexOf('{',start+1)){
-    let depth=0,inString=false,escaped=false;
-    for(let index=start;index<source.length;index++){
-      const char=source[index];
-      if(inString){if(escaped)escaped=false;else if(char==='\\')escaped=true;else if(char==='"')inString=false;continue;}
-      if(char==='"'){inString=true;continue;}
-      if(char==='{')depth++;
-      else if(char==='}'){depth--;if(depth===0){try{return JSON.parse(source.slice(start,index+1));}catch{break;}}}
-    }
-  }
-  return null;
-}
-/**
- * The verdict in a reply. The reviewer may echo parts of the tool input, and the input is attacker-controlled
- * data that can itself contain {"decision":"allow"}: every balanced object that carries a decision is collected,
- * and anything but one consistent verdict is treated as no verdict (the call then goes to the user).
- */
+// Exactly three JSON string fields. The full match also lets us reject duplicate keys,
+// which JSON.parse would otherwise collapse before validating the object.
+const jsonString=String.raw`"(?:[^"\\]|\\.)*"`;
+const verdictShape=new RegExp(String.raw`^\{\s*${jsonString}\s*:\s*${jsonString}(?:\s*,\s*${jsonString}\s*:\s*${jsonString}){2}\s*\}$`);
 export function reviewVerdict(text){
-  const source=String(text??''),found=[];
-  for(let start=source.indexOf('{');start>=0;start=source.indexOf('{',start+1)){
-    let depth=0,inString=false,escaped=false;
-    for(let index=start;index<source.length;index++){
-      const char=source[index];
-      if(inString){if(escaped)escaped=false;else if(char==='\\')escaped=true;else if(char==='"')inString=false;continue;}
-      if(char==='"'){inString=true;continue;}
-      if(char==='{')depth++;
-      else if(char==='}'){depth--;if(depth===0){try{const value=JSON.parse(source.slice(start,index+1));if(value&&typeof value==='object'&&'decision' in value)found.push(value);}catch{}break;}}
-    }
-  }
-  if(!found.length)return null;
-  const decisions=new Set(found.map(value=>value.decision));
-  return decisions.size===1?found.at(-1):null;
+  const outer=String(text??'').trim();
+  const fenced=/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```$/i.exec(outer);
+  const source=fenced?fenced[1].trim():outer;
+  if(!verdictShape.test(source))return null;
+  try{
+    const value=JSON.parse(source);
+    return DECISIONS.has(value.decision)&&RISKS.has(value.risk)&&typeof value.reason==='string'&&value.reason.trim()?value:null;
+  }catch{return null;}
 }
 function replyText(body){
   if(typeof body?.content==='string')return body.content;
   if(!Array.isArray(body?.content))return '';
+  if(body.content.some(part=>!['text','thinking','redacted_thinking'].includes(part?.type)))return '';
   return body.content.filter(part=>part?.type==='text'&&typeof part.text==='string').map(part=>part.text).join('\n');
 }
 const unavailable=detail=>({decision:'ask',risk:'medium',reason:`自动审查暂时不可用：${detail}`,cached:false});
 const undecided=()=>({decision:'ask',risk:'medium',reason:'自动审查没有给出有效结论',cached:false});
-function reusableAllow(text){
-  if(text.length>REPLY_HISTORY_LIMIT)return false;
-  try{
-    const value=JSON.parse(text);
-    return value?.decision==='allow'&&RISKS.has(value.risk)&&typeof value.reason==='string'&&Object.keys(value).length===3;
-  }catch{return false;}
-}
+export const reviewAuthority=context=>JSON.stringify([context.project,context.cwd??context.project,context.userRequest,context.taskRevision,context.permissionPolicy]);
 
 // Nonstreaming review leaves time for cold startup and falls back to manual confirmation on expiry.
 export function createClaudeReviewer({endpoint,model,fetch:fetchImpl=globalThis.fetch,now=()=>Date.now(),timeoutMs=180000,maxTurns=CLAUDE_REVIEW_MAX_TURNS,maxChars=CLAUDE_REVIEW_MAX_CHARS}={}){
   if(typeof fetchImpl!=='function')throw new Error('自动审查需要可用的 fetch');
   const cache=new Map();
   const keyOf=(tool,input)=>{try{return `${tool}\n${JSON.stringify(input??{})}`;}catch{return null;}};
-  let laneId=randomBytes(8).toString('hex'),history=[],historyChars=0,inFlight=false;
+  let laneId=randomBytes(8).toString('hex'),history=[],historyChars=0,inFlight=false,authority,revision=0;
   const resetLane=()=>{history=[];historyChars=0;laneId=randomBytes(8).toString('hex');};
   return {
     async review(request,context={},signal){
       const tool=request?.tool_name??'',input=request?.input??{},key=keyOf(tool,input);
       signal?.throwIfAborted();
+      const nextAuthority=reviewAuthority(context);
+      if(nextAuthority!==authority){authority=nextAuthority;revision++;cache.clear();resetLane();}
+      const currentRevision=revision;
+      const resetCurrentLane=()=>{if(currentRevision===revision)resetLane();};
       if(key){const hit=cache.get(key);if(hit){if(hit.expires>now()){if(hit.result.decision!=='allow')resetLane();return {...hit.result,cached:true};}cache.delete(key);}}
       // A long input is shown head and tail with an explicit marker, so nothing hides past the cut,
       // and a truncated call is never allowed without the user: the reviewer did not see all of it.
@@ -98,7 +76,7 @@ export function createClaudeReviewer({endpoint,model,fetch:fetchImpl=globalThis.
         tool:textOf(tool),
         input:truncated?`${full.slice(0,INPUT_HEAD)}\n…[truncated: ${full.length-INPUT_HEAD-INPUT_TAIL} characters omitted from the middle]…\n${full.slice(-INPUT_TAIL)}`:full,
         ...(truncated?{input_truncated:true,input_length:full.length}:{}),
-        user_request:clip(context.userRequest??'',2000),
+        user_request:textOf(context.userRequest??'').slice(-2000),
         agent_text:clip(context.agentText??'',800),
       };
       const userContent=JSON.stringify(payload);
@@ -124,21 +102,25 @@ export function createClaudeReviewer({endpoint,model,fetch:fetchImpl=globalThis.
       try{
         response=await fetchImpl(claudeMessagesURL(endpoint?.baseURL),{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${endpoint?.key??''}`,'anthropic-version':'2023-06-01','x-bridge-auxiliary':'1','x-bridge-review':'1',...(activeLane?{'x-bridge-review-lane':activeLane}:{}),'x-bridge-effort':'none,low,minimal,medium'},body:JSON.stringify(body),signal:controller.signal});
         if(!response||typeof response!=='object')throw new Error('审查请求没有返回响应');
-        if(!response.ok){resetLane();return unavailable(`HTTP ${response.status}`);}
-        try{answer=await response.json();}catch{resetLane();return undecided();}
+        if(!response.ok){
+          resetCurrentLane();const body=await response.json?.().catch(()=>null),error=body?.error;
+          return error?.code===LOGIN_FAILURE&&error.origin==='account'?{...unavailable(brief(error)),code:error.code,...loginFields(error)}:unavailable(`HTTP ${response.status}`);
+        }
+        try{answer=await response.json();}catch{resetCurrentLane();return undecided();}
         controller.signal.throwIfAborted();
       }catch(error){
-        resetLane();
+        resetCurrentLane();
         if(signal?.aborted)throw Object.assign(new Error('自动审查已取消'),{name:'AbortError'});
         return unavailable(timedOut?'审查超时':brief(error));
       }finally{clearTimeout(timer);signal?.removeEventListener?.('abort',abort);if(useLane)inFlight=false;}
       const rawReply=replyText(answer),parsed=reviewVerdict(rawReply);
-      if(answer?.stop_reason==='max_tokens'||!parsed||!DECISIONS.has(parsed.decision)){resetLane();return undecided();}
-      const result={decision:parsed.decision,risk:RISKS.has(parsed.risk)?parsed.risk:'medium',reason:typeof parsed.reason==='string'&&parsed.reason.trim()?parsed.reason.trim().slice(0,300):'自动审查没有给出理由',cached:false};
+      if(currentRevision!==revision)return undecided();
+      if(answer?.stop_reason!=null&&!['end_turn','stop_sequence'].includes(answer.stop_reason)||!parsed){resetLane();return undecided();}
+      const result={decision:parsed.decision,risk:parsed.risk,reason:parsed.reason.trim().slice(0,300),cached:false};
       if(truncated&&result.decision==='allow')Object.assign(result,{decision:'ask',risk:result.risk==='low'?'medium':result.risk,reason:`参数太长（${full.length} 字），审查只看了开头和结尾，交给你确认。审查意见：${result.reason}`});
       if(result.decision!=='allow')resetLane();
       else if(activeLane===laneId){
-        if(reusableAllow(rawReply)&&historyChars+userContent.length+rawReply.length<=maxChars){
+        if(rawReply.length<=REPLY_HISTORY_LIMIT&&historyChars+userContent.length+rawReply.length<=maxChars){
           history.push({role:'user',content:userContent},{role:'assistant',content:rawReply});
           historyChars+=userContent.length+rawReply.length;
         }else resetLane();

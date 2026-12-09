@@ -41,7 +41,7 @@ export class WebSearch {
   try{for(const source of preferred==='workbuddy'?['workbuddy','qoder']:['qoder','workbuddy']){
    if(signal?.aborted)throw signal.reason;
    try{const attempt=AbortSignal.any([overall,AbortSignal.timeout(this.attemptMs)]);attempt.throwIfAborted();const value=await abortable(Promise.resolve().then(()=>{attempt.throwIfAborted();return this.providers.runWorker(source,'search',{query},this.attemptMs,{signal:attempt});}),attempt);return {source,results:cleanSearchResults(value?.results)};}
-   catch(error){if(signal?.aborted)throw signal.reason;const detail=failureDetails({code:error?.code??'search_source_failed',message:error?.name==='TimeoutError'?'原生搜索超时':error?.message,upstream_status:error?.upstream_status,reset_at:error?.reset_at,request_id:error?.request_id});failures.push({provider:source,...detail});}
+   catch(error){if(signal?.aborted)throw signal.reason;const detail=failureDetails({...error,code:error?.code??'search_source_failed',message:error?.name==='TimeoutError'?'原生搜索超时':error?.message});failures.push({provider:source,...detail});}
   }
   throw Object.assign(new Error(failures.map(f=>(f.provider==='qoder'?'Qoder CN':'WorkBuddy')+'：'+failureText(f.message,500)).join('；')),{code:'web_search_failed',status:502,failures});
   }finally{this.active--;}

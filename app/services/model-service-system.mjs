@@ -13,7 +13,23 @@ const xml=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').re
 // schtasks may emit literal quotes. Decode once so entity-like folder names stay literal.
 const unxml=value=>value.replace(/&(?:quot|apos|amp|lt|gt|#\d+|#x[0-9a-fA-F]+);/g,entity=>{const named={'&quot;':'"','&apos;':"'",'&amp;':'&','&lt;':'<','&gt;':'>'};if(Object.hasOwn(named,entity))return named[entity];const hex=entity.startsWith('&#x'),code=Number.parseInt(entity.slice(hex?3:2,-1),hex?16:10);return Number.isInteger(code)&&code>0&&code<=0x10ffff&&!(code>=0xd800&&code<=0xdfff)?String.fromCodePoint(code):entity;});
 export const quoteWindowsArg=value=>'"'+String(value).replace(/(\\*)"/g,'$1$1\\"').replace(/(\\+)$/,'$1$1')+'"';
-export function hiddenLauncher(spec,{wait=true}={}){const command=[spec.command,...spec.args].map(quoteWindowsArg).join(' '),prefix='Option Explicit\r\nDim shell, code'+(wait?', failures, started':'')+'\r\nSet shell = CreateObject("WScript.Shell")\r\n'+Object.entries(spec.env??{}).map(([k,v])=>`shell.Environment("PROCESS")("${k.replaceAll('"','""')}") = "${String(v).replaceAll('"','""')}"\r\n`).join('')+`shell.CurrentDirectory = "${spec.cwd.replaceAll('"','""')}"\r\n`;if(!wait)return prefix+`code = shell.Run("${command.replaceAll('"','""')}", 0, False)\r\nWScript.Quit code\r\n`;return prefix+`failures = 0\r\nDo\r\nstarted = Now\r\ncode = shell.Run("${command.replaceAll('"','""')}", 0, True)\r\nIf code = 0 Then Exit Do\r\nIf DateDiff("n", started, Now) >= 10 Then failures = 0\r\nfailures = failures + 1\r\nIf failures >= 5 Then Exit Do\r\nWScript.Sleep 60000\r\nLoop\r\nWScript.Quit code\r\n`;}
+export function hiddenLauncher(spec,{wait=true}={}){
+  const vbsText=value=>String(value).replaceAll('"','""');
+  const command=vbsText([spec.command,...spec.args].map(quoteWindowsArg).join(' '));
+  const cwd=`shell.CurrentDirectory = "${vbsText(spec.cwd)}"`;
+  const lines=['Option Explicit',wait?'Dim shell, code, failures, started, files':'Dim shell, code',
+    'Set shell = CreateObject("WScript.Shell")',
+    ...Object.entries(spec.env??{}).map(([key,value])=>`shell.Environment("PROCESS")("${vbsText(key)}") = "${vbsText(value)}"`)];
+  if(wait)lines.push(
+    'Set files = CreateObject("Scripting.FileSystemObject")','failures = 0','Do',
+    `If Not files.FileExists("${vbsText(spec.command)}") Then WScript.Quit 0`,
+    `If Not files.FolderExists("${vbsText(spec.cwd)}") Then WScript.Quit 0`,cwd,'started = Now',
+    `code = shell.Run("${command}", 0, True)`,'If code = 0 Then Exit Do',
+    'If DateDiff("n", started, Now) >= 10 Then failures = 0','failures = failures + 1',
+    'If failures >= 5 Then Exit Do','WScript.Sleep 60000','Loop');
+  else lines.push(cwd,`code = shell.Run("${command}", 0, False)`);
+  return [...lines,'WScript.Quit code',''].join('\r\n');
+}
 export async function protectServiceDirectory(path,{execute=systemExec,platform=process.platform}={}){
   if(platform!=='win32'){await chmod(path,0o700);return;}
   // Read and modify only Access (DACL); a new descriptor can also write SACL,
@@ -50,11 +66,12 @@ export async function servicePortOwner(port,{execute=systemExec}={}){
 }
 // A one-shot task did not rerun after exit code 1 in the 0.1.17 live check;
 // RestartOnFailure therefore stays out of the XML and the VBS owns bounded retries.
-export function scheduledServiceXml(id,{launcher,account}){const definition=serviceDefinition(id);return `<?xml version="1.0" encoding="UTF-16"?><Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><RegistrationInfo><Description>Bridge++ model-service ${id}</Description></RegistrationInfo><Triggers><LogonTrigger><Enabled>true</Enabled><UserId>${xml(account)}</UserId></LogonTrigger></Triggers><Principals><Principal id="Author"><UserId>${xml(account)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><Hidden>true</Hidden><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings><Actions Context="Author"><Exec><Command>wscript.exe</Command><Arguments>${xml(quoteWindowsArg(launcher))}</Arguments></Exec></Actions></Task>`;}
+const taskArguments=launcher=>'//B //Nologo '+quoteWindowsArg(launcher);
+export function scheduledServiceXml(id,{launcher,account}){const definition=serviceDefinition(id);return `<?xml version="1.0" encoding="UTF-16"?><Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><RegistrationInfo><Description>Bridge++ model-service ${id}</Description></RegistrationInfo><Triggers><LogonTrigger><Enabled>true</Enabled><UserId>${xml(account)}</UserId></LogonTrigger></Triggers><Principals><Principal id="Author"><UserId>${xml(account)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><Hidden>true</Hidden><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings><Actions Context="Author"><Exec><Command>wscript.exe</Command><Arguments>${xml(taskArguments(launcher))}</Arguments></Exec></Actions></Task>`;}
 export class ServiceTasks {
   constructor({execute=systemExec,account=()=>currentUserSid(execute)}={}){Object.assign(this,{execute,account});}
   async query(id){const def=serviceDefinition(id);try{return outputText((await this.execute('schtasks.exe',['/Query','/TN',def.name,'/XML'],{windowsHide:true,timeout:15000,maxBuffer:1024*1024,encoding:'buffer'})).stdout);}catch(error){if(error.code===1)return null;throw new Error('无法查询当前用户的 Bridge++ 计划任务');}}
-  matches(text,id,launcher){const settings=/<Settings>([\s\S]*?)<\/Settings>/.exec(text??'')?.[1]??'',args=/<Arguments>([\s\S]*?)<\/Arguments>/.exec(text??'')?.[1];return !!text&&text.includes(`Bridge++ model-service ${id}`)&&args!==undefined&&unxml(args)===quoteWindowsArg(launcher)&&/<Command>(?:[^<]*[\\/])?wscript\.exe<\/Command>/i.test(text)&&!/<Enabled>false<\/Enabled>/.test(settings);}
+  matches(text,id,launcher){const settings=/<Settings>([\s\S]*?)<\/Settings>/.exec(text??'')?.[1]??'',args=/<Arguments>([\s\S]*?)<\/Arguments>/.exec(text??'')?.[1];return !!text&&text.includes(`Bridge++ model-service ${id}`)&&args!==undefined&&[quoteWindowsArg(launcher),taskArguments(launcher)].includes(unxml(args))&&/<Command>(?:[^<]*[\\/])?wscript\.exe<\/Command>/i.test(text)&&!/<Enabled>false<\/Enabled>/.test(settings);}
   async install(id,file){await this.execute('schtasks.exe',['/Create','/TN',serviceDefinition(id).name,'/XML',file,'/F'],{windowsHide:true,timeout:20000});}
   async run(id){await this.execute('schtasks.exe',['/Run','/TN',serviceDefinition(id).name],{windowsHide:true,timeout:15000});}
   async remove(id){const previous=await this.query(id);if(!previous)return;if(!previous.includes(`Bridge++ model-service ${id}`))throw new Error('同名计划任务不属于 Bridge++，未修改');await this.execute('schtasks.exe',['/Delete','/TN',serviceDefinition(id).name,'/F'],{windowsHide:true,timeout:15000});}

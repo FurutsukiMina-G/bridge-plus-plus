@@ -14,6 +14,7 @@ async function fixture(t){
   const dir=await mkdtemp(resolve('.runtime/tests/provider-account-')),root=join(dir,'resources/app');
   await cp(resolve('app/services'),join(root,'app/services'),{recursive:true});
   await cp(resolve('app/core'),join(root,'app/core'),{recursive:true});
+  await mkdir(join(root,'bridges/qoderbridge/src'),{recursive:true});await cp(resolve('bridges/qoderbridge/src/login-failure.mjs'),join(root,'bridges/qoderbridge/src/login-failure.mjs'));
   await put(join(root,'package.json'),'{"type":"module"}');
   await put(join(root,'bridges/workbuddy-bridge/src/config.mjs'),'export const config=()=>({});');
   await put(join(root,'bridges/workbuddy-bridge/src/auth.mjs'),`export class AuthManager {constructor(cfg={}){this.cfg=cfg;}async get(){if(process.env.AWB_F2_AUTH_FAIL==='1')throw ${connectFailure};return {accessToken:'synthetic-account-token',uid:'fixture',domain:process.env.AWB_F2_ACCOUNT_MODE??'transient'};}}`);

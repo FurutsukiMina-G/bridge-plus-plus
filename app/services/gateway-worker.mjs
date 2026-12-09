@@ -7,7 +7,10 @@ import {bridgePromptConfig,runtimeProfile} from './runtime-prompts.mjs';
 import {CatalogVerifier} from './catalog-verifier.mjs';
 import {workbuddyEnvironment} from './provider-environment.mjs';
 import {registerSourcePackage} from './source-loader.mjs';
-const source=process.argv[2],runtimeId=process.argv[3],prompts=bridgePromptConfig(runtimeId),hostName=runtimeProfile(runtimeId).name,dir=process.env.AWB_PROVIDER_DIR;await mkdir(dir,{recursive:true});process.chdir(dir);
+import {markWorkerDirectory} from './worker-directories.mjs';
+const source=process.argv[2],runtimeId=process.argv[3],prompts=bridgePromptConfig(runtimeId),hostName=runtimeProfile(runtimeId).name,dir=process.env.AWB_PROVIDER_DIR;await mkdir(dir,{recursive:true});
+if(process.env.AWB_METADATA_ONLY==='1')await markWorkerDirectory(dir);
+process.chdir(dir);
 let text='';for await(const data of process.stdin)text+=data;const key=randomBytes(32).toString('hex');
 let handle,registerModels;
 try{
@@ -25,7 +28,7 @@ try{
     const base=join(ROOT,'bridges/workbuddy-bridge');const {config}=await import(pathToFileURL(join(base,'src/config.mjs')));const {AuthManager}=await import(pathToFileURL(join(base,'src/auth.mjs')));const {SdkTransport}=await import(pathToFileURL(join(base,'src/sdk-transport.mjs')));const {createBridge}=await import(pathToFileURL(join(base,'src/server.mjs')));const {F:Client}=await import(pathToFileURL(join(base,'vendor/workbuddy-connect-4.13.0.mjs')));
     const env=workbuddyEnvironment(dir);if(process.env.AWB_METADATA_ONLY==='1')delete env.WORKBUDDY_SESSION_IDLE_MS;
     const cfg={...config(env),...prompts.workbuddy,root:base,decisionRetries:1};const client=new Client(),auth=new AuthManager({...cfg,refresh:c=>client.refreshToken(c)}),transport=new SdkTransport(cfg,auth);
-    const verifier=new CatalogVerifier(async()=>client.fetchModels(await auth.get(),AbortSignal.timeout(20000),{allModels:true}));
+    const verifier=new CatalogVerifier(async()=>{const credential=await auth.get();try{return await client.fetchModels(credential,AbortSignal.timeout(20000),{allModels:true});}catch(error){throw await auth.noteFailure?.(error,credential)??error;}});
     const infos=models.map(({model,variant})=>({...model.raw,publicModels:[{...variant,reasoningEfforts:Object.fromEntries(variant.efforts.map(e=>[e,e]))}]}));
     const provider={model:infos[0],lastError:null,ready:async()=>infos[0],chat:(body,signal,context)=>transport.chat(body,signal,context),close:()=>transport.close(),status:()=>({catalog:'AgentWorkbench discovered identities',sdk:transport.metrics,hold:transport.hold.stats()})};
     // Each inbound request resolves against the complete verified catalog; no provider/model fallback.

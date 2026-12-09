@@ -6,12 +6,11 @@ const toolCall=(id,type='function_call')=>({type,call_id:id,name:'view_image',..
 const toolOutput=(id,output,type='function_call_output')=>({type,call_id:id,output});
 const chatImage={type:'image_url',image_url:{url:pngUrl}};
 
-test('Responses tool images retain text and follow the tool result when enabled',()=>{
+test('Responses tool images retain text in their own tool result when enabled',()=>{
   for(const image of [{type:'input_image',image_url:pngUrl},chatImage,{type:'image',source:{type:'base64',media_type:'image/png',data:pngData}}]){
     const result=responseToChat({input:[toolCall('c1'),toolOutput('c1',[{type:'input_text',text:'logo.png'},image,{type:'output_text',text:'loaded'}])]}, {images:true});
     assert.deepEqual(result.messages,[{role:'assistant',content:null,tool_calls:[{id:'c1',type:'function',function:{name:'view_image',arguments:'{"path":"logo.png"}'}}]},
-      {role:'tool',tool_call_id:'c1',content:'logo.png\nloaded'},
-      {role:'user',content:[{type:'text',text:'Images returned by tool call c1:'},chatImage]}]);
+      {role:'tool',tool_call_id:'c1',content:[{type:'text',text:'logo.png'},chatImage,{type:'text',text:'loaded'}]}]);
     assert.equal(result.bridge_omitted_media,undefined);
   }
 });
@@ -24,35 +23,34 @@ test('Responses tool images preserve the text-only omission behavior when disabl
   assert.match(result.messages[1].content,/^logo.png\n\[Bridge\+\+ omitted input_image:.*NOT inspected\. sha256=[a-f0-9]{64}\]/);
   assert.equal((result.messages[1].content.match(/NOT inspected/g)??[]).length,3);
 });
-test('Responses batches images after all consecutive tool results in output order',()=>{
+test('Responses associates multiple images with each call even when results arrive out of order',()=>{
   const secondUrl='data:image/gif;base64,'+Buffer.from('GIF89a').toString('base64');
   const input=[toolCall('c1'),toolCall('c2'),toolOutput('c2',[{type:'text',text:'second call first'}, {type:'input_image',image_url:secondUrl}]),
     {type:'reasoning'},toolOutput('c1',[{type:'text',text:'first call second'},chatImage,chatImage])];
   const {messages}=responseToChat({input},{images:true});
-  assert.deepEqual(messages.map(m=>m.role),['assistant','tool','tool','user']);
+  assert.deepEqual(messages.map(m=>m.role),['assistant','tool','tool']);
   assert.deepEqual(messages[0].tool_calls.map(c=>c.id),['c1','c2']);
   assert.deepEqual(messages.slice(1,3).map(m=>m.tool_call_id),['c2','c1']);
-  assert.deepEqual(messages[3].content,[{type:'text',text:'Images returned by tool call c2:'},{type:'image_url',image_url:{url:secondUrl}},
-    {type:'text',text:'Images returned by tool call c1:'},chatImage,chatImage]);
+  assert.deepEqual(messages[1].content,[{type:'text',text:'second call first'},{type:'image_url',image_url:{url:secondUrl}}]);
+  assert.deepEqual(messages[2].content,[{type:'text',text:'first call second'},chatImage,chatImage]);
 });
-test('Responses image-only tool output has a nonempty note',()=>{
+test('Responses image-only tool output contains only the image',()=>{
   const {messages}=responseToChat({input:[toolCall('c1'),toolOutput('c1',[chatImage])]},{images:true});
-  assert.equal(messages[1].content,'Images returned in the next user message.');
-  assert.deepEqual(messages[2].content,[{type:'text',text:'Images returned by tool call c1:'},chatImage]);
+  assert.deepEqual(messages[1],{role:'tool',tool_call_id:'c1',content:[chatImage]});
+  assert.equal(messages.length,2);
 });
 test('Responses custom tool output forwards images with the custom call identity',()=>{
   const {messages}=responseToChat({input:[toolCall('custom1','custom_tool_call'),toolOutput('custom1',[{type:'text',text:'custom image'},chatImage],'custom_tool_call_output')]},{images:true});
-  assert.deepEqual(messages.map(m=>m.role),['assistant','tool','user']);
-  assert.equal(messages[1].content,'custom image');
+  assert.deepEqual(messages.map(m=>m.role),['assistant','tool']);
+  assert.deepEqual(messages[1].content,[{type:'text',text:'custom image'},chatImage]);
   assert.equal(messages[1].tool_call_id,'custom1');
-  assert.deepEqual(messages[2].content,[{type:'text',text:'Images returned by tool call custom1:'},chatImage]);
 });
-test('Responses flushes each image batch before the next message and preserves text-only results',()=>{
+test('Responses keeps image results ahead of genuine new messages and preserves text-only results',()=>{
   const {messages}=responseToChat({input:[toolCall('c1'),toolOutput('c1',[chatImage]),{role:'user',content:'continue'},
     toolCall('c2'),toolOutput('c2',[chatImage]),{role:'assistant',content:'done'},toolCall('c3'),toolOutput('c3','text only')]},{images:true});
-  assert.deepEqual(messages.map(m=>m.role),['assistant','tool','user','user','assistant','tool','user','assistant','assistant','tool']);
-  assert.equal(messages[3].content,'continue');
-  assert.equal(messages[6].content[0].text,'Images returned by tool call c2:');
+  assert.deepEqual(messages.map(m=>m.role),['assistant','tool','user','assistant','tool','assistant','assistant','tool']);
+  assert.equal(messages[2].content,'continue');
+  assert.deepEqual(messages[4],{role:'tool',tool_call_id:'c2',content:[chatImage]});
   assert.equal(messages.at(-1).content,'text only');
 });
 test('Responses tool images use exactly the user-image validation errors',()=>{

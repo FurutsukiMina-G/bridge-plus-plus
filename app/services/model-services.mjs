@@ -138,6 +138,11 @@ export class ModelServices extends EventEmitter {
   }
   autostart(id,enabled){return this.serial(id,async()=>{if(typeof enabled!=='boolean')throw new Error('无效开机启动设置');if(enabled){const existing=await this.tasks.query(id);if(existing&&!existing.includes(`Bridge++ model-service ${id}`))throw new Error('同名任务不属于 Bridge++，未覆盖');await this.installTask(id);}else await this.tasks.remove(id);await this.store(id).configure({autostart:enabled});this.taskViews.set(id,{enabled,valid:true,issue:null});this.emit('change');return this.view(id);});}
   key(id,action){return this.serial(id,async()=>{const store=this.store(id);if(action==='reveal')return {key:store.key};if(action!=='regenerate')throw new Error('未知密钥操作');const running=await this.probe(id,{verify:true});await this.stopOne(id);await store.regenerate();if(running)await this.startOne(id);this.emit('change');return {keyPreview:store.key.slice(0,6)+'…'+store.key.slice(-4),dshReconnectRequired:true};});}
+  copyKey(id,writeText){return this.serial(id,()=>{
+    const {key}=this.store(id);
+    writeText(key);
+    return {copied:true,keyPreview:key.slice(0,6)+'…'+key.slice(-4)};
+  });}
   async models(id){const health=await this.probe(id,{verify:true});if(!health)throw new Error('请先启动模型服务');const response=await this.fetchImpl(health.baseURL+'/v1/models',{headers:{authorization:'Bearer '+this.store(id).key},signal:AbortSignal.timeout(10000),redirect:'error'});if(!response.ok)throw new Error('无法读取模型服务目录');return (await response.json()).data;}
   refreshModels(id){return this.serial(id,async()=>{await this.control(id,'/_bridge/refresh');this.emit('change');return this.models(id);});}
   connect(id,target,replace=[]){if(target==='dsh')return this.connectDsh(id,replace);if(!['kimi','codex'].includes(target))throw new Error('请选择 DSH、Kimi Code 或 Codex CLI');if(!Array.isArray(replace)||replace.length)throw new Error('Kimi/Codex 仅更新本服务受管片段，不替换其他 provider');return this.serial(id,async()=>{const health=await this.probe(id,{verify:true});if(!health)throw new Error('请先启动并核实模型服务');const result=await this.clientConnector({store:this.store(id),target,models:await this.models(id),baseURL:health.baseURL,key:this.store(id).key,runtime:await this.runtimeFor(target)});this.emit('change');return result;});}

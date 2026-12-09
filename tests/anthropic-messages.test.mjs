@@ -7,6 +7,8 @@ import {anthropicToChat,anthropicFromChat,AnthropicProjection,anthropicError,ant
 import {spawn} from 'node:child_process';
 import {Gateway} from '../app/services/gateway.mjs';
 import {normalizeWorkbuddy,variantFor} from '../app/core/catalog.mjs';
+import {textHistory} from '../app/services/history-content.mjs';
+import {sdkMediaPrompt} from '../bridges/workbuddy-bridge/src/media-input.mjs';
 
 const png={type:'image',source:{type:'base64',media_type:'image/png',data:'iVBORw0KGgo='}};
 const parseEvents=text=>text.split('\n\n').filter(Boolean).map(raw=>({event:/^event: (.+)$/m.exec(raw)?.[1],data:JSON.parse(/^data: (.+)$/m.exec(raw)[1])}));
@@ -24,8 +26,10 @@ test('Anthropic requests convert every content block without leaking sampling or
   assert.deepEqual(chat.messages[2],{role:'system',content:'Mid-conversation environment'});
   assert.equal(chat.messages[3].role,'assistant');assert.doesNotMatch(chat.messages[3].content,/secret|encrypted/);assert.match(chat.messages[3].content,/bridge news/);assert.match(chat.messages[3].content,/Result title\nhttps:\/\/example.test\//);
   assert.deepEqual(chat.messages[3].tool_calls,[{id:'call_1',type:'function',function:{name:'Read',arguments:'{"path":"a"}'}}]);
-  assert.deepEqual(chat.messages[4],{role:'tool',tool_call_id:'call_1',content:'[tool error] Failed\nTool definition loaded: Read (now available in the tools list).'});
-  assert.equal(chat.messages[5].role,'user');assert.equal(chat.messages[5].content[0].type,'image_url');assert.equal(chat.messages[5].content.at(-1).text,'Continue');
+  assert.deepEqual(chat.messages[4],{role:'tool',tool_call_id:'call_1',content:[
+    {type:'text',text:'[tool error] Failed\nTool definition loaded: Read (now available in the tools list).'},chat.messages[1].content[1],
+  ]});
+  assert.deepEqual(chat.messages[5],{role:'user',content:'Continue'});
   assert.equal(chat.tools.length,1);assert.equal(chat.tools[0].function.name,'Read');assert.equal(chat.tools[0].function.parameters.$schema,undefined);assert.doesNotMatch(JSON.stringify(chat),/\$schema|cache_control|temperature|top_p|top_k|thinking|context_management|output_config|metadata|DeferredToolPlaceholder|code_execution/);
   assert.equal(chat.max_tokens,321);assert.deepEqual(chat.stop,['END']);assert.equal(chat.stream,true);assert.equal(chat.parallel_tool_calls,false);assert.deepEqual(chat.tool_choice,'auto');
   assert.deepEqual(new Set(chat.bridge_omitted_media),new Set(['document','unknown_block']));
@@ -97,12 +101,29 @@ test('system keeps every rule line and only drops the billing header lines',()=>
   assert.deepEqual(anthropicToChat({model:'fixture',system:header,messages:[{role:'user',content:'hi'}]}).messages,[{role:'user',content:'hi'}]);
 });
 
-test('multiple tool results stay adjacent and images follow the last tool message',()=>{
-  const chat=anthropicToChat({model:'fixture',messages:[{role:'user',content:[{type:'tool_result',tool_use_id:'a',content:[{type:'text',text:'one'},png]},{type:'tool_result',tool_use_id:'b',content:'two'},{type:'text',text:'after'}]}]},{images:true});
-  assert.deepEqual(chat.messages.map(message=>message.role),['tool','tool','user']);
-  assert.deepEqual(chat.messages.slice(0,2).map(message=>message.tool_call_id),['a','b']);
-  assert.deepEqual(chat.messages[2].content.map(part=>part.type),['image_url','text']);
-  assert.equal(chat.messages[2].content.at(-1).text,'after');
+test('multiple Anthropic tool results keep their own images through the gateway and in prompt replay',()=>{
+  const gif={type:'image',source:{type:'base64',media_type:'image/gif',data:'R0lGODlh'}};
+  const chat=anthropicToChat({model:'fixture',messages:[
+    {role:'assistant',content:[{type:'tool_use',id:'a',name:'Read'},{type:'tool_use',id:'b',name:'Capture'}]},
+    {role:'user',content:[{type:'tool_result',tool_use_id:'a',content:[{type:'text',text:'one'},png,gif]},
+      {type:'tool_result',tool_use_id:'b',content:[gif]},{type:'text',text:'after'}]},
+  ]},{images:true});
+  const history=textHistory(chat.messages,true);
+  assert.deepEqual(history.omitted,[]);
+  assert.deepEqual(history.messages.map(message=>message.role),['assistant','tool','tool','user']);
+  const [a,b]=history.messages.slice(1,3);
+  assert.deepEqual([a.tool_call_id,a.name,b.tool_call_id,b.name],['a','Read','b','Capture']);
+  assert.deepEqual(a.content,[{type:'text',text:'one'},
+    {type:'image_url',image_url:{url:'data:image/png;base64,'+png.source.data}},
+    {type:'image_url',image_url:{url:'data:image/gif;base64,'+gif.source.data}}]);
+  assert.deepEqual(b.content,[a.content[2]]);
+  assert.equal(history.messages[3].content,'after');
+  const fallback=sdkMediaPrompt('',[a,b]);
+  assert.deepEqual(fallback.map(block=>block.type==='image'?block.source.data:block.text),[
+    '[Tool result image from "Read" (call "a")]',png.source.data,
+    '[Tool result image from "Read" (call "a")]',gif.source.data,
+    '[Tool result image from "Capture" (call "b")]',gif.source.data,
+  ]);
 });
 
 test('streaming keeps one open block, numbers blocks in order and flushes tools last',()=>{

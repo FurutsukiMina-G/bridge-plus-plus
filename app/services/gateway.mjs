@@ -16,6 +16,7 @@ import {textHistory,historyText} from './history-content.mjs';
 import {stripBillingHeader} from './prompt-filters.mjs';
 import {publicServiceModel} from './model-service-catalog.mjs';
 import {failureDetails,failureText,failureValue} from './failure-details.mjs';
+import {loginFields} from '../../bridges/qoderbridge/src/login-failure.mjs';
 import {WebSearch,searchQuery,anthropicSearchResponse} from './web-search.mjs';
 const equal=(a,b)=>{const x=Buffer.from(a??''),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y);};
 // `x-bridge-effort: none,low` → the first listed level the model supports; only light levels are honoured.
@@ -25,7 +26,7 @@ export const lighterEffort=(header,supported=[])=>String(header??'').split(',').
 export const gatewayAuthorized=(req,key)=>equal(req.headers.authorization,`Bearer ${key}`)&&req.headers.origin===undefined&&/^127\.0\.0\.1:\d+$/.test(req.headers.host??'');
 
 export class Gateway {
-  constructor(store,providers,node,{workerScript=join(ROOT,'app/services/gateway-worker.mjs'),service=null,port=0,key=randomBytes(32).toString('hex'),searchOptions,workerEnv,workerConfigKey,workerIdleMs,canReclaimWorker,workerSweepMs,now}={}){Object.assign(this,{store,providers,node,service,port,key});this.search=new WebSearch(providers,searchOptions);this.variants=new Map();this.bindings=new Map();this.revisions=new Map();this.closed=false;this.controllers=new Set();this.workers=new BridgeWorkers({node,script:workerScript,cwd:ROOT,dataRoot:store.root,metadataOnly:!!service,components:providers.components,catalog:(source,runtimeId)=>this.catalog(source,runtimeId),...(workerEnv?{envFor:workerEnv}:{}),...(workerConfigKey?{configKey:workerConfigKey}:{}),...(workerIdleMs?{idleMs:workerIdleMs}:{}),...(canReclaimWorker?{canReclaim:canReclaimWorker}:{}),...(workerSweepMs?{sweepMs:workerSweepMs}:{}),...(now?{now}:{})});this.children=this.workers.entries;}
+  constructor(store,providers,node,{workerScript=join(ROOT,'app/services/gateway-worker.mjs'),service=null,port=0,key=randomBytes(32).toString('hex'),searchOptions,workerEnv,workerConfigKey,workerIdleMs,canReclaimWorker,workerSweepMs,now}={}){Object.assign(this,{store,providers,node,service,port,key});this.search=new WebSearch(providers,searchOptions);this.variants=new Map();this.bindings=new Map();this.revisions=new Map();this.closed=false;this.controllers=new Set();this.workers=new BridgeWorkers({node,script:workerScript,cwd:ROOT,dataRoot:store.root,loginBackoffDir:providers.loginBackoffDir,metadataOnly:!!service,components:providers.components,catalog:(source,runtimeId)=>this.catalog(source,runtimeId),...(workerEnv?{envFor:workerEnv}:{}),...(workerConfigKey?{configKey:workerConfigKey}:{}),...(workerIdleMs?{idleMs:workerIdleMs}:{}),...(canReclaimWorker?{canReclaim:canReclaimWorker}:{}),...(workerSweepMs?{sweepMs:workerSweepMs}:{}),...(now?{now}:{})});this.children=this.workers.entries;}
   async start(){if(this.closed)throw new Error('Gateway closed');if(this.starting)return this.starting;this.starting=(async()=>{this.server=createServer((req,res)=>{void this.route(req,res).catch(error=>{if(res.destroyed||res.writableEnded)return;const body={error:{code:'gateway_error',message:failureText(error,1200,[this.key])||'模型服务请求失败'}};this.onLocalFailure?.(req,body.error,502);if(!res.headersSent){res.writeHead(502,{'content-type':'application/json'});res.end(JSON.stringify(body));}else{if(String(res.getHeader('content-type')).includes('text/event-stream'))res.write(`data: ${JSON.stringify(body)}\n\n`);res.end();}});});await new Promise((resolve,reject)=>{this.server.once('error',reject);this.server.listen(this.port,'127.0.0.1',resolve);});this.base=`http://127.0.0.1:${this.server.address().port}`;})().catch(error=>{this.starting=null;throw error;});return this.starting;}
   catalog(source,runtimeId){const scope=`${runtimeId}/${source}`;return {models:[...this.variants.values()].filter(x=>x.model.source===source&&x.runtimeId===runtimeId),revision:this.revisions.get(scope)??0};}
   async register(model,variant,selection,runtimeId,sessionId){if(this.closed)throw new Error('Gateway closed');if(!['qoder','workbuddy'].includes(model.source))throw new Error('This source must use its native runtime');bridgePromptConfig(runtimeId);if(sessionId!==undefined&&(typeof sessionId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(sessionId)))throw new Error('Invalid gateway session');const scope=`${runtimeId}/${model.source}`,key=`${scope}/${variant.id}`,value=structuredClone({model,variant,selection,runtimeId});if(JSON.stringify(this.variants.get(key))!==JSON.stringify(value)){this.variants.set(key,value);this.revisions.set(scope,(this.revisions.get(scope)??0)+1);}if(sessionId)this.bindings.set(`${scope}/${sessionId}`,{variantKey:key,...structuredClone(value)});await this.start();return {baseURL:`${this.base}/${scope}${sessionId?`/session/${sessionId}`:''}/v1`,key:this.key,model:variant.id};}
@@ -103,6 +104,7 @@ export class Gateway {
     const [,runtimeId,source,sessionId,route]=match;const routeBase=this.service?`${this.base}/${runtimeId}/v1`:`${this.base}/${runtimeId}/${source}${sessionId?`/session/${sessionId}`:''}/v1`;
     const binding=sessionId?this.bindings.get(`${runtimeId}/${source}/${sessionId}`):null;
     if(sessionId&&(!binding||this.store.deletingSessions?.has(sessionId))){send(404,{error:{message:'Unknown application session'}});return;}
+    if(route==='models'&&req.method==='GET'&&this.service){const error=await this.emptyCatalogLogin?.();if(error){send(503,{error});return;}}
     if(route==='models'&&req.method==='GET'){const rows=this.catalog(source,runtimeId).models.filter(v=>!binding||`${runtimeId}/${source}/${v.variant.id}`===binding.variantKey);send(200,{object:'list',data:this.service?rows.map(row=>publicServiceModel(row,this.service.name)):rows.map(({variant:v})=>({id:v.id,object:'model',owned_by:source,context_window:binding?.selection.contextBudget??v.contextWindow,reasoning_efforts:v.efforts}))});return;}
     if(!['chat/completions','responses'].includes(route)||req.method!=='POST'){send(405,{error:{code:'method_not_allowed',message:'此模型接口不支持该 HTTP 方法'}});return;}
     let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>32*1024*1024){send(413,{error:{message:'Request exceeds 32 MiB'}});return;}chunks.push(chunk);}let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{send(400,{error:{message:'Invalid JSON'}});return;}
@@ -114,7 +116,9 @@ export class Gateway {
     // reviewers use source defaults; sampling overrides still cannot be forwarded.
     if(runtimeId==='dsh'&&body.temperature===0)delete body.temperature;
     try{assertSamplingSupported(body);}catch(error){send(400,{error:{message:error.message,code:'unsupported_parameter'}});return;}
-    let selected=binding??this.variants.get(`${runtimeId}/${source}/${body.model}`);if(!selected){send(404,{error:{message:'Select an exact discovered model for this runtime'}});return;}
+    let selected=binding??this.variants.get(`${runtimeId}/${source}/${body.model}`);
+    if(!selected&&this.service){const error=await this.emptyCatalogLogin?.();if(error){send(503,{error});return;}selected=this.variants.get(`${runtimeId}/${source}/${body.model}`);}
+    if(!selected){send(404,{error:{message:'Select an exact discovered model for this runtime'}});return;}
     if(this.service){
       req.bridgeModel=selected.variant.id;
       const effort=body.reasoning_effort??selected.model.defaultReasoning;
@@ -142,7 +146,8 @@ export class Gateway {
     if(route==='responses'){if(!this.service&&runtimeId==='codex'&&sessionId)void recordCodexBaseInstructionsForSession(this.store.root,sessionId,body).catch(()=>{});await responsesRoute(body,res,(chat,signal)=>this.fetchGeneration(`${routeBase}/chat/completions`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${this.key}`,'x-bridge-auxiliary':auxiliary?'1':'0','x-bridge-tool-count':String(toolsCount),...(req.headers['x-bridge-effort']?{'x-bridge-effort':String(req.headers['x-bridge-effort'])}:{}),...this.service?{'x-bridge-internal':this.internalKey,'x-bridge-parent':req.bridgeRequestId}:{}},body:JSON.stringify(chat),signal}),controller.signal,{images:selected.model.images===true,onFailure:(error,status)=>this.onLocalFailure?.(req,failureValue(error,[this.key]),status)});return;}
     // An application scope owns several independent conversations (main, subagents, compaction).
     // A client key identifies a conversation only within that scope; absent keys use scoped prefix routing.
-    const review=!this.service&&runtimeId==='claude'&&req.headers['x-bridge-review']==='1'&&!body.tools?.length;
+    const reportKind=requestReportKind(runtimeId,auxiliary,this.service?{}:req.headers);
+    const review=reportKind==='bridge_review';
     const reviewLane=req.headers['x-bridge-review-lane'];
     if(sessionId){
       body.bridge_scope=createHash('sha256').update(`${runtimeId}/${source}/${sessionId}`).digest('hex');
@@ -159,21 +164,28 @@ export class Gateway {
     // auxiliary requests, only a level the model supports, taking the first one listed (never a heavier one).
     const lighter=auxiliary?lighterEffort(req.headers['x-bridge-effort'],selected.model.reasoning):null;
     if(lighter)body.reasoning_effort=lighter;
-    const reportKind=requestReportKind(runtimeId,auxiliary,this.service?{}:req.headers);
     const includeUsage=body.stream_options?.include_usage===true;
     if(body.stream)body.stream_options={...body.stream_options,include_usage:true};
     const worker=await this.ensureWorker(source,runtimeId,{retain:true});leasedWorker=worker;controller.signal.throwIfAborted();
     try{validateSelection(this.providers.get(selected.model.key),selected.selection);}catch(error){send(409,{error:{message:error.message}});return;}
     if(runtimeId==='dsh')this.lastDshSource=source;
-    const upstream=await this.fetchGeneration(worker.url+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${worker.key}`,'x-bridge-request-kind':reportKind},body:JSON.stringify(body),signal:controller.signal});res.writeHead(upstream.status,{'content-type':upstream.headers.get('content-type')??'application/json','cache-control':'no-store'});
-    await relayCompletion(upstream,res,{signal:controller.signal,includeUsage,auxiliary,toolsCount,reportKind,model:body.model,contextWindow:selected.selection.contextBudget??selected.variant.contextWindow,started,sanitizeError:error=>failureValue(error,[this.key,worker.key]),onUsage:event=>this.onUsage?.(sessionId,event,turnId),onNotice:event=>this.onUsage?.(sessionId,event,turnId),onSuccess:()=>this.onSuccess?.(sessionId,turnId),onFailure:async raw=>{
+    const upstream=await this.fetchGeneration(worker.url+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${worker.key}`,'x-bridge-request-kind':reportKind},body:JSON.stringify(body),signal:controller.signal});
+    const requestId=upstream.headers.get(source==='qoder'?'x-qoderbridge-request-id':'x-request-id');
+    if(sessionId&&turnId&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId??'')){
+      try{await this.onUsage?.(sessionId,{type:'native-event',source:'gateway',name:'gateway/report-request',requestId},turnId);}
+      catch{/* Without durable attribution the feedback exporter omits the report. */}
+    }
+    res.writeHead(upstream.status,{'content-type':upstream.headers.get('content-type')??'application/json','cache-control':'no-store'});
+    await relayCompletion(upstream,res,{signal:controller.signal,includeUsage,auxiliary,toolsCount,reportKind,model:body.model,contextWindow:selected.selection.contextBudget??selected.variant.contextWindow,started,sanitizeError:error=>failureValue(error,[this.key,worker.key]),onUsage:event=>this.onUsage?.(sessionId,event,turnId),
+      onNotice:event=>this.onUsage?.(sessionId,review&&event.name==='gateway/output-limit'?{...event,name:'gateway/review-output-limit',auxiliary:true}:event,turnId),
+      onSuccess:()=>{if(!review)return this.onSuccess?.(sessionId,turnId);},onFailure:async raw=>{
       const error=failureDetails(raw,upstream.status,[this.key,worker.key]);
       await this.onFailure?.(sessionId,error,turnId);
-      await this.onUsage?.(sessionId,{type:'upstream-error',source:'gateway',provider:source,model:selected.model.name??selected.variant.name??body.model,code:error.code,message:error.message,...error.upstream_status?{status:error.upstream_status}:{},...error.reset_at?{resetAt:error.reset_at}:{},...error.request_id?{requestId:error.request_id}:{},retrying:error.automatic_retry!==false},turnId);
+      await this.onUsage?.(sessionId,{type:'upstream-error',source:'gateway',provider:source,model:selected.model.name??selected.variant.name??body.model,code:error.code,message:error.message,...loginFields(error),...review?{auxiliary:true,requestKind:reportKind}:{},...error.upstream_status?{status:error.upstream_status}:{},...error.reset_at?{resetAt:error.reset_at}:{},...error.request_id?{requestId:error.request_id}:{},retrying:error.automatic_retry!==false},turnId);
       // Native clients may retry SSE errors and Kimi ACP maps provider failure to end_turn.
       // An exhausted decision or a source explicitly forbidding automatic retry is
       // terminal. SDK retries inside the source have already used their own budget.
-      if(error.automatic_retry===false||['unfinished_turn','model_decision_recovery_exhausted','model_decision_error'].includes(error.code))return this.onUsage?.(sessionId,{type:'error',source:'gateway',fatal:true,code:error.code,text:error.message},turnId);
+      if(!review&&(error.automatic_retry===false||['unfinished_turn','model_decision_recovery_exhausted','model_decision_error'].includes(error.code)))return this.onUsage?.(sessionId,{type:'error',source:'gateway',fatal:true,code:error.code,text:error.message},turnId);
     }});
     }finally{this.workers.release(leasedWorker);controller.abort();this.controllers.delete(controller);res.removeListener('close',abort);}
   }

@@ -14,7 +14,7 @@ export class Provider {
   async discover(){
     const credential=await this.auth.get();let models;
     try{models=await this.client.fetchModels(credential,AbortSignal.timeout(20000));}
-    catch{throw new BridgeError(503,'catalog_unavailable','Cannot verify the live WorkBuddy model catalog; retry later');}
+    catch(error){throw await this.auth.noteFailure?.(error,credential)??new BridgeError(503,'catalog_unavailable','Cannot verify the live WorkBuddy model catalog; retry later');}
     const selected=models.find(m=>m.id===this.cfg.upstreamModel);
     if(!selected||!/^deepseek-v[0-9.]+-flash$/.test(selected.id)||!/deepseek.*flash/i.test(selected.name)||selected.supportsToolCall!==true)
       throw new BridgeError(503,'model_unverified','Configured model is not a verified native-tool DeepSeek Flash in the live WorkBuddy catalog');

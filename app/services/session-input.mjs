@@ -7,6 +7,7 @@ export function queuedBatch(session,capabilities){
   const limits=mediaTurnLimits(session.runtimeId),count=Math.min(limits.maxCount,capabilities?.turn?.maxCount??Infinity),bytes=Math.min(limits.maxTotalBytes,capabilities?.turn?.maxTotalBytes??Infinity);
   const rows=[];let size=0,attachments=0,chars=0;
   for(const row of session.queue??[]){
+    if(row.manual)continue;
     const added=(row.attachments??[]).reduce((n,a)=>n+a.size,0);
     if(rows.length&&(attachments+row.attachments.length>count||size+added>bytes||chars+row.text.length+2>500000))break;
     rows.push(row);size+=added;attachments+=row.attachments.length;chars+=row.text.length+2;

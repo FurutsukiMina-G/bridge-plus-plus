@@ -6,15 +6,17 @@ import {WorkerLog} from './worker-log.mjs';
 import {providerEnvironmentPatch} from './provider-environment.mjs';
 import {prepareProviderCompileCache} from './provider-compile-cache.mjs';
 import {sourceDefinition} from './source-packages.mjs';
+import {removeWorkerDirectory,removeOrphanWorkerDirectories} from './worker-directories.mjs';
 
 const appVersion=createRequire(import.meta.url)('../../package.json').version;
 
 /** A persistent worker per source/runtime isolates prompts, SDK sessions and replay caches. */
 export class BridgeWorkers {
-  constructor({node,script,cwd,dataRoot,catalog,metadataOnly=false,components=null,envFor=()=>({}),configKey=()=>'',idleMs=()=>0,canReclaim=()=>true,sweepMs=15000,now=Date.now}){
-    Object.assign(this,{node,script,cwd,dataRoot,catalog,metadataOnly,components,envFor,configKey,idleMs,canReclaim,sweepMs,now});
+  constructor({node,script,cwd,dataRoot,loginBackoffDir,catalog,metadataOnly=false,components=null,envFor=()=>({}),configKey=()=>'',idleMs=()=>0,canReclaim=()=>true,sweepMs=15000,now=Date.now,pidAlive}){
+    Object.assign(this,{node,script,cwd,dataRoot,loginBackoffDir,catalog,metadataOnly,components,envFor,configKey,idleMs,canReclaim,sweepMs,now,pidAlive});
     this.entries=new Map();this.retired=new Set();this.closed=false;this.sweepTimer=null;
   }
+  async sweepOrphanDirectories(){if(this.metadataOnly)await removeOrphanWorkerDirectories(this.dataRoot,this.pidAlive);}
   scheduleSweep(){
     if(this.closed||this.sweepTimer||!this.entries.size)return;
     if(![...this.entries.values()].some(entry=>this.hasReclaimPolicy(entry)))return;
@@ -73,8 +75,12 @@ export class BridgeWorkers {
     const scope=`${runtimeId}/${source}`,previous=this.entries.get(scope),key=this.configKey(source,runtimeId);
     if(previous)return this.readyEntry(previous,retain);
     const extraEnv=this.envFor(source,runtimeId)??{};
-    const config=this.catalog(source,runtimeId),child=launch(this.node.command,[...this.node.args,this.script,source,runtimeId],{cwd:this.cwd,stdio:['pipe','pipe','pipe','ipc'],env:{...this.node.env,...providerEnvironmentPatch(),...extraEnv,...componentEnv,...directory?{NODE_COMPILE_CACHE:directory}:{},AWB_METADATA_ONLY:this.metadataOnly?'1':'0',AWB_PROVIDER_DIR:join(this.dataRoot,'providers',source,runtimeId,...this.metadataOnly?[randomUUID()]:[])}});
+    const providerDir=join(this.dataRoot,'providers',source,runtimeId,...this.metadataOnly?[randomUUID()]:[]);
+    const config=this.catalog(source,runtimeId),child=launch(this.node.command,[...this.node.args,this.script,source,runtimeId],{cwd:this.cwd,stdio:['pipe','pipe','pipe','ipc'],env:{...this.node.env,...providerEnvironmentPatch(process.env,{source}),...extraEnv,...componentEnv,...directory?{NODE_COMPILE_CACHE:directory}:{},AWB_LOGIN_BACKOFF_DIR:this.loginBackoffDir,AWB_METADATA_ONLY:this.metadataOnly?'1':'0',AWB_PROVIDER_DIR:providerDir}});
     const entry={child,source,runtimeId,configKey:key,revision:config.revision,pending:new Map(),failed:null,syncing:null,active:0,lastUsed:this.now(),activity:0};this.entries.set(scope,entry);
+    if(this.metadataOnly)entry.directoryCleanup=new Promise(resolve=>child.once('close',()=>{
+      entry.exited=true;resolve(removeWorkerDirectory(this.dataRoot,providerDir).catch(()=>{}));
+    }));
     const log=this.metadataOnly?{write(){},async close(){}}:new WorkerLog(join(this.dataRoot,'providers',source,runtimeId,'worker.log'));
     const lines=new JsonLines();child.stdout.on('data',b=>lines.push(b));child.stdout.on('end',()=>lines.end());child.stderr.on('data',b=>log.write(b));child.stderr.on('end',()=>{void log.close();});
     entry.ready=new Promise((resolve,reject)=>{
@@ -83,7 +89,8 @@ export class BridgeWorkers {
         if(entry.failed)return;entry.failed=error;clearTimeout(timer);reject(error);
         for(const p of entry.pending.values()){clearTimeout(p.timer);p.reject(error);}entry.pending.clear();
         if(this.entries.get(scope)===entry)this.entries.delete(scope);
-        entry.stopping=stopProcess(child);
+        this.retired.add(entry);
+        entry.stopping=stopProcess(child).then(()=>entry.exited?entry.directoryCleanup:undefined);
         void entry.stopping.then(()=>this.retired.delete(entry));
         this.stopSweepIfEmpty();
       };

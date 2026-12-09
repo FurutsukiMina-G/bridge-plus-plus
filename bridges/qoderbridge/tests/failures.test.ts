@@ -15,7 +15,7 @@ const input: FailureInput = { requestId: 'fixture-id', phase: 'upstream', accept
 const recovery = (outcome: RecoveryTrace['outcome']) => ({ outcome } as RecoveryTrace);
 const quotaText = ['You have reached the daily usage limit. Please try again later.'];
 test('SDK result codes distinguish account limits and override ambiguous quota text without inventing a code', () => {
-  for (const [code, expected] of [[105,'upstream_authentication_failed'],[110,'upstream_daily_limit'],
+  for (const [code, expected] of [[110,'upstream_daily_limit'],
     [113,'upstream_quota_exhausted'],[114,'upstream_free_trial_limit'],[115,'upstream_free_user_limit'],
     [116,'upstream_team_admin_credits'],[117,'upstream_team_member_credits'],[118,'upstream_personal_credits'],
     [119,'upstream_model_free_quota'],[122,'upstream_billing_group_credits']] as const) {
@@ -57,7 +57,10 @@ test('local Bridge guard, model protocol, client request, upstream service and u
 });
 test('SDK exception and process exit namespaces stay separate and terminal metadata survives telemetry', () => {
   const exception = Object.assign(new Error('SECRET'), {name:'QoderCliProcessError',code:'QODER_CLI_PROCESS_ERROR',exitCode:41});
-  assert.equal(bridgeFailure({...input,cause:exception}).code,'upstream_authentication_failed');
+  const login=bridgeFailure({...input,cause:exception});
+  assert.equal(login.code,'login_required');assert.equal(login.login_state,'rejected');assert.doesNotMatch(login.message,/SECRET|已过期/);
+  const denied=bridgeFailure({...input,turn:{sdk_error_code:105}});
+  assert.equal(denied.code,'login_required');assert.equal(denied.login_state,'rejected');assert.equal(denied.sdk_error_code,105);
   const wrongNamespace = bridgeFailure({...input,cause:Object.assign(new Error(),{exitCode:110})});
   assert.equal(wrongNamespace.sdk_error_code,null); assert.equal(wrongNamespace.origin,'unknown');
   assert.equal(bridgeFailure({...input,cause:Object.assign(new Error(),{result:{error_code:115}})}).code,'upstream_free_user_limit');

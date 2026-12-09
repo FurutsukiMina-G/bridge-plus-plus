@@ -25,7 +25,18 @@ export function historyText(content,onOmission=()=>{},images=false){
   return parts.some(p=>typeof p==='object')?parts.map(p=>typeof p==='string'?{type:'text',text:p}:p):parts.join('\n');
 }
 export function textHistory(messages,images=false){
-  const omitted=new Set();if(!Array.isArray(messages))throw new Error('messages must be an array');
-  const result=messages.map(message=>({...message,content:historyText(message.content,type=>omitted.add(type),images&&message.role==='user')}));
+  const omitted=new Set(),toolNames=new Map();
+  if(!Array.isArray(messages))throw new Error('messages must be an array');
+  const result=messages.map(message=>{
+    if(message.role==='assistant'&&Array.isArray(message.tool_calls)){
+      for(const call of message.tool_calls){
+        if(typeof call?.id==='string'&&typeof call.function?.name==='string')toolNames.set(call.id,call.function.name);
+      }
+    }
+    const content=historyText(message.content,type=>omitted.add(type),images&&['user','tool'].includes(message.role));
+    // Replay may send only the result delta, so keep the name with its images.
+    const name=message.role==='tool'&&Array.isArray(content)?toolNames.get(message.tool_call_id):undefined;
+    return {...message,content,...name?{name}:{}};
+  });
   return {messages:result,omitted:[...omitted]};
 }

@@ -412,34 +412,29 @@ function instructions({generatedAt,options,truncated,reportsCount}){
 
 function reportRequestIds(events){
   const ids=new Set();
-  const inspect=value=>{
-    if(!value||typeof value!=='object')return;
-    for(const [key,item]of Object.entries(value)){
-      if(/^(?:requestId|request_id|bridge_request_id)$/.test(key)&&typeof item==='string')ids.add(item);
-      else if(typeof item==='object'&&item!==null)inspect(item);
-    }
-  };
-  for(const event of events)inspect(event);
+  for(const event of events){
+    if(event.source!=='gateway'||!(event.type==='upstream-error'||event.type==='native-event'&&event.name==='gateway/report-request'))continue;
+    for(const id of reportRowIds(event))ids.add(id);
+  }
   return ids;
 }
 function reportRowIds(row){
   return [row?.requestId,row?.request_id,row?.bridge_request_id].filter(value=>typeof value==='string'&&value);
 }
-async function readReports({workspaceRoot,source,runtimeId,events,from,to}){
-  if(!source||!runtimeId)return [];
+async function readReports({workspaceRoot,source,runtimeId,events}){
+  const requestIds=reportRequestIds(events);
+  if(!source||!runtimeId||!requestIds.size)return [];
   const dir=join(workspaceRoot,'providers',source,runtimeId,'reports');
   let names;try{names=(await readdir(dir,{withFileTypes:true})).filter(entry=>entry.isFile()&&entry.name.endsWith('.ndjson')).map(entry=>entry.name);}catch{return [];}
-  const requestIds=reportRequestIds(events),rows=[];
+  const rows=[];
   for(const name of names){
     let text;try{text=await readFile(join(dir,name),'utf8');}catch{continue;}
     for(const line of text.split('\n')){
       if(!line.trim()||rows.length>=MAX_REPORT_ROWS)continue;
       let raw;try{raw=JSON.parse(line);}catch{continue;}
       if(!raw||typeof raw!=='object'||Array.isArray(raw))continue;
+      if(!reportRowIds(raw).some(id=>requestIds.has(id)))continue;
       const at=iso(raw.at??raw.timestamp??raw.startedAt??raw.time);
-      const matched=reportRowIds(raw).some(id=>requestIds.has(id));
-      if(at!==null&&(Date.parse(at)<from||Date.parse(at)>to))continue;
-      if(at===null&&!matched)continue;
       const clean=sanitizeDiagnostic(raw);
       if(!clean||typeof clean!=='object')continue;
       clean.report=name;
@@ -583,10 +578,7 @@ export function feedbackMethods(storeArg,{
     const source=selection.modelSource??model?.source??(modelKey&&modelKey!=='native'?String(modelKey).split(':')[0]:null);
     const project=projectPath?await valueOf(()=>projectPath(session),null):await valueOf(()=>workspace.project(session.projectId).path,null);
     const dataRoot=dataDir?await valueOf(dataDir,dirname(workspace.root)):dirname(workspace.root);
-    let from=Infinity,to=-Infinity;
-    for(const event of events){const at=Date.parse(event?.at??'');if(!Number.isNaN(at)){from=Math.min(from,at);to=Math.max(to,at);}}
-    if(!Number.isFinite(from)){from=Date.parse(session.createdAt??'')||date.getTime();to=from;}
-    const reports=await readReports({workspaceRoot:workspace.root,source,runtimeId:session.runtimeId,events,from:from-60000,to:to+60000});
+    const reports=await readReports({workspaceRoot:workspace.root,source,runtimeId:session.runtimeId,events});
     const appInfo={
       version:app?.getVersion?.()??null,
       packaged:app?.isPackaged??false,

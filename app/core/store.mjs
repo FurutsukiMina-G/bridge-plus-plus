@@ -33,9 +33,17 @@ function updateState(value){
   return {lastCheckDay:typeof source.lastCheckDay==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(source.lastCheckDay)?source.lastCheckDay:null,checkedAt:typeof source.checkedAt==='string'?source.checkedAt:null,latest,downloaded};
 }
 export const validId=id=>typeof id==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id);
+const cleanupStages=new Set(['files','dsh','codex']);
+function cleanupPlans(state){
+  if(!Array.isArray(state.sessionCleanup))return [];
+  const active=new Set(state.sessions.map(row=>process.platform==='win32'?row.id.toLowerCase():row.id));
+  return state.sessionCleanup.filter(row=>validId(row?.id)&&validId(row.runtimeId)&&
+    !active.has(process.platform==='win32'?row.id.toLowerCase():row.id)&&Array.isArray(row.pending)&&row.pending.length&&
+    row.pending.every(stage=>cleanupStages.has(stage)));
+}
 const deletedJournals=(state,journals)=>Array.isArray(state?.deletedSessionJournals)?
   state.deletedSessionJournals.filter(id=>validId(id)&&journals.has(id+'.jsonl')&&!state.sessions.some(row=>row.id===id)):[];
-const accountedJournals=(state,journals)=>new Set(deletedJournals(state,journals)).size===journals.size;
+const accountedJournals=(state,journals)=>new Set([...deletedJournals(state,journals),...cleanupPlans(state).map(row=>row.id).filter(id=>journals.has(id+'.jsonl'))]).size===journals.size;
 function workspaceState(text){
   const value=JSON.parse(text.replace(/^\uFEFF/,''));
   if(!value||typeof value!=='object'||value.version!==1||!Array.isArray(value.projects)||!Array.isArray(value.sessions)||value.sessions.some(s=>!validId(s?.id)))throw new Error('Unsupported workspace state');
@@ -68,6 +76,8 @@ export class Store extends EventEmitter {
     if(value){this.state=value;this.persisted=raw;this.persistedPopulated=value.sessions.length>0;}
     const remaining=deletedJournals(this.state,journals);
     if(remaining.length)this.state.deletedSessionJournals=remaining;else delete this.state.deletedSessionJournals;
+    const cleanup=cleanupPlans(this.state);
+    if(cleanup.length)this.state.sessionCleanup=cleanup;else delete this.state.sessionCleanup;
     this.state.catalog=object(this.state.catalog)?this.state.catalog:{};
     this.state.preferences=object(this.state.preferences)?this.state.preferences:{};
     this.state.preferences.modelDefaults=object(this.state.preferences.modelDefaults)?this.state.preferences.modelDefaults:{};
@@ -75,12 +85,15 @@ export class Store extends EventEmitter {
     this.state.preferences.autoDownloadUpdates=this.state.preferences.autoDownloadUpdates===true;
     if(!object(this.state.preferences.startup)||this.state.preferences.startup.version!==STARTUP_PREFERENCES_VERSION)delete this.state.preferences.startup;
     this.state.updates=updateState(this.state.updates);
-    for(const session of this.state.sessions)if(['running','waiting','starting','stopping'].includes(session.status))session.status='interrupted';
+    for(const session of this.state.sessions){
+      if(['running','waiting','starting','stopping'].includes(session.status))session.status='interrupted';
+      if(session.runtimeId==='kimi'&&session.queueDispatch?.state==='submitted')session.queueDispatch.state='unknown';
+    }
     for(const catalog of Object.values(this.state.catalog))if(catalog?.status==='loading'){catalog.status='error';catalog.error='上次目录查询已中断，请刷新。';}
     await this.save();return this;
   }
   enqueue(task){this.saveBatch=null;if(this.closed)return Promise.reject(new Error('Workspace store closed'));const next=this.queue.then(task);this.queue=next.catch(()=>{});return next;}
-  snapshot(){const snapshot=structuredClone(this.state);delete snapshot.deletedSessionJournals;snapshot.preferences.startup=normalizeStartupPreferences(snapshot.preferences.startup);return snapshot;}
+  snapshot(){const snapshot=structuredClone(this.state);delete snapshot.deletedSessionJournals;delete snapshot.sessionCleanup;snapshot.preferences.startup=normalizeStartupPreferences(snapshot.preferences.startup);return snapshot;}
   async save(){
     if(this.closed)throw new Error('Workspace store closed');
     // A deletion stages its index until both copies are saved. A concurrent save
@@ -127,7 +140,7 @@ export class Store extends EventEmitter {
       this.contexts.delete(id);this.thinkingTotals.delete(id);this.liveSequences.delete(id);
     });
   }
-  async removeSessions(ids){
+  async removeSessions(ids,plans=[]){
     while(this.deletionSave)await this.deletionSave;
     const removed=new Set(ids);
     const write=this.enqueue(async()=>{
@@ -136,6 +149,8 @@ export class Store extends EventEmitter {
       const keep=session=>!removed.has(session.id);
       const next={...this.state,sessions:this.state.sessions.filter(keep)};
       if(acknowledged.length)next.deletedSessionJournals=acknowledged;else delete next.deletedSessionJournals;
+      const cleanup=cleanupPlans({...next,sessionCleanup:[...cleanupPlans(this.state),...plans.filter(plan=>removed.has(plan.id))]});
+      if(cleanup.length)next.sessionCleanup=cleanup;else delete next.sessionCleanup;
       const content=JSON.stringify(next);
       workspaceState(content);
       const priorBackup=await readFile(this.backupFile,'utf8');
@@ -147,12 +162,21 @@ export class Store extends EventEmitter {
       }
       this.state.sessions=this.state.sessions.filter(keep);
       if(acknowledged.length)this.state.deletedSessionJournals=acknowledged;else delete this.state.deletedSessionJournals;
+      if(cleanup.length)this.state.sessionCleanup=cleanup;else delete this.state.sessionCleanup;
       this.persisted=content;this.persistedPopulated=next.sessions.length>0;this.copiesCurrent=true;
     });
     const gate=write.catch(()=>{}).finally(()=>{this.deletionSave=null;});
     this.deletionSave=gate;
     try{await write;}finally{await gate;}
     this.emit('change');
+  }
+  async completeSessionCleanup(id,stages){
+    const previous=this.state.sessionCleanup;
+    if(!previous?.some(row=>row.id===id))return;
+    const cleanup=previous.map(row=>row.id===id?{...row,pending:row.pending.filter(stage=>!stages.includes(stage))}:row).filter(row=>row.pending.length);
+    if(cleanup.length)this.state.sessionCleanup=cleanup;else delete this.state.sessionCleanup;
+    try{await this.save();}
+    catch(error){this.state.sessionCleanup=previous;throw error;}
   }
   project(id){const project=this.state.projects.find(p=>p.id===id);if(!project)throw new Error('Project not found');return project;}
   session(id){if(!validId(id))throw new Error('Session not found');const session=this.state.sessions.find(s=>s.id===id);if(!session)throw new Error('Session not found');return session;}

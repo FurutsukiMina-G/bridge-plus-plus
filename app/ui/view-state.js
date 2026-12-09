@@ -25,5 +25,11 @@ export class WorkspaceViews {
   saved(state,projectId,file){const view=this.projects.get(projectId);if(view?.file?.path===file.path){view.file=file;view.dirty=false;}if(state.projectId===projectId&&state.file?.path===file.path){state.file=file;state.dirty=false;}}
   anyDirty(state){return state.dirty||[...this.projects.entries()].some(([id,view])=>id!==state.projectId&&view.dirty);}
   terminal(projectId){if(!this.terminals.has(projectId))this.terminals.set(projectId,{text:'',running:false});return this.terminals.get(projectId);}
-  terminalEvent(event){const value=this.terminal(event.projectId);value.revision=(value.revision??0)+1;if(event.type==='terminal')value.text=(value.text+event.text).slice(-2*1024*1024);else if(event.type==='terminal-exit'){value.running=false;value.text+='\n[退出代码 '+event.code+']\n';}else if(event.type==='terminal-start')value.running=true;return value;}
+  terminalEvent(event){
+    const value=this.terminal(event.projectId);value.revision=(value.revision??0)+1;
+    if(event.type==='terminal')value.text=(value.text+event.text).slice(-2*1024*1024);
+    else if(event.type==='terminal-exit'){value.running=false;value.text+='\n[退出代码 '+event.code+']\n';}
+    else if(event.type==='terminal-start'){value.running=true;value.text+=`❯ ${event.command}\n`;}
+    return value;
+  }
 }

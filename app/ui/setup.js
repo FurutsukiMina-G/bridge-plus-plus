@@ -148,7 +148,7 @@ export function serviceCardHtml(s,view={}){
   // "接入到" picks the agent this interface is registered in; it is also the contract plain /v1 answers with.
   const target=profiles.find(p=>p.id===s.defaultProfile)??profiles[0],targetName=profileNames[target?.id]??target?.name??target?.id;
   const address=target?.baseURL??s.baseURL??'—';
-  const key=view.key?`<code class="svc-value mono revealed">${esc(view.key)}</code>`:`<code class="svc-value mono">${esc(s.keyPreview??'未生成')}</code>`;
+  const key=`<code class="svc-value mono">${esc(s.keyPreview??'未生成')}</code>`;
   const owner=s.portOwner?`<div class="error-box">端口 ${esc(s.port)} 已被 ${esc(s.portOwner.name??'其他程序')}（pid ${esc(s.portOwner.pid??'?')}）占用${s.portOwner.command?`：<span class="mono">${esc(s.portOwner.command)}</span>`:''}。请先停止占用它的程序，或换一个端口。</div>`:s.error?.message?`<div class="error-box">${esc(s.error.message)}</div>`:'';
   const autostart=s.autostart??{};
   const stale=s.stale?`<div class="env-note">${icon('info')}<span>现在运行的是 ${esc(s.stale.running??'旧版本')}，这个接口空闲后会自动换成 ${esc(s.stale.current)}，也可以现在重启。</span></div>`:'';
@@ -158,7 +158,7 @@ export function serviceCardHtml(s,view={}){
     <div class="svc-rows">
       <div class="svc-row"><span class="svc-label">接入到</span><select class="svc-select" data-svc-profile="${id}" title="底下的「接入」按钮登记到这个 Agent；不带前缀的 /v1 也按它的工具约定回答">${profiles.map(p=>`<option value="${esc(p.id)}" ${p.id===target?.id?'selected':''}>${esc(profileNames[p.id]??p.name??p.id)}</option>`).join('')}</select></div>
       ${copyRow('地址',address,{extra:`<button class="icon-btn xs" data-copy-text="${esc(address)}" title="复制地址">${icon('copy')}</button>`})}
-      <div class="svc-row"><span class="svc-label">密钥</span>${key}<button class="icon-btn xs" data-svc-key="${id}|reveal" title="${view.key?'隐藏':'显示'}">${icon('eye')}</button><button class="icon-btn xs" data-svc-key="${id}|copy" title="复制密钥">${icon('copy')}</button><button class="icon-btn xs" data-svc-key="${id}|regenerate" title="重新生成密钥">${icon('refresh')}</button></div>
+      <div class="svc-row"><span class="svc-label">密钥</span>${key}<button class="btn sm" data-svc-key="${id}|copy" ${s.keyPreview?'':'disabled'}>复制密钥</button><button class="icon-btn xs" data-svc-key="${id}|regenerate" title="重新生成密钥">${icon('refresh')}</button></div>
       <div class="svc-row"><span class="svc-label">端口</span><input class="svc-port" type="number" min="1024" max="65535" value="${esc(s.port??'')}" data-svc-port="${id}"><button class="btn sm" data-svc-apply-port="${id}">应用</button></div>
       <label class="svc-row svc-toggle"><span class="svc-label">开机启动</span><input type="checkbox" data-svc-autostart="${id}" ${autostart.enabled?'checked':''}><span>登录 Windows 时在后台启动</span>${autostart.enabled&&autostart.valid===false?`<span class="svc-issue">${icon('alert')}${esc(autostart.issue??'开机任务需要修复')}</span>`:''}</label>
     </div>
@@ -193,10 +193,13 @@ function guideEnvRow(r,env){
 }
 const sourceTitles={qoder:'Qoder CN',workbuddy:'WorkBuddy',antigravity:'Antigravity · Gemini'};
 /** What a model source still needs: its component first, then a sign-in that lets the catalog load. */
+/** The source's sign-in is missing, expired or rejected, as its catalog or its balance read last found (user 11-23). */
+export const loginProblem=catalog=>[catalog?.errorDetails,catalog?.account?.errorDetails].find(d=>d?.code==='login_required')??null;
 export function sourceState(catalog,component){
   if(running(component?.job))return{key:'working',label:'正在下载组件'};
   if(component?component.status!=='ready':catalog?.status==='needs-component')return{key:'component',label:'需要下载组件'};
   if(catalog?.status==='loading')return{key:'loading',label:'正在读取目录'};
+  if(loginProblem(catalog))return{key:'error',label:'需要重新登录'};
   if(catalog?.status==='ready')return{key:'ready',label:'已连接'};
   if(catalog?.status==='error')return{key:'error',label:'需要处理'};
   return{key:'idle',label:'尚未读取'};
@@ -207,7 +210,7 @@ const sourcePageButton=(id,component)=>component?.page?`<button class="btn sm" d
 const jobShare=job=>job?.state==='downloading'&&job.total?`${Math.round(100*(job.received??0)/job.total)}%`:'处理中';
 function guideSourceRow(id,snap){
   const c=snap.catalog?.[id],component=snap.sourceComponents?.find(x=>x.id===id),now=sourceState(c,component),count=c?.models?.filter(m=>m.enabled).length??0;
-  const sub={working:'',component:component?.signIn??'需要先下载这个来源的组件',loading:'正在读取目录…',ready:`已连接 · ${count} 个可用模型`,error:c?.error??component?.signIn??'需要处理',idle:'组件已就绪，还没有读取目录'}[now.key];
+  const sub={working:'',component:component?.signIn??'需要先下载这个来源的组件',loading:'正在读取目录…',ready:`已连接 · ${count} 个可用模型`,error:loginProblem(c)?.message??c?.error??component?.signIn??'需要处理',idle:'组件已就绪，还没有读取目录'}[now.key];
   const side={working:`<span class="guide-state"><span class="spinner"></span>${jobShare(component?.job)}</span>`,component:`<span class="guide-actions">${sourcePageButton(id,component)}${sourceInstallButton(id)}</span>`,loading:'<span class="guide-state"><span class="spinner"></span>读取中</span>',ready:`<span class="guide-state ok">${icon('check')}已连接</span>`,error:`<span class="guide-actions">${sourcePageButton(id,component)}${sourceRefreshButton(id)}</span>`,idle:`<span class="guide-actions">${sourceRefreshButton(id)}</span>`}[now.key];
   const failed=component?.job?.state==='failed'?component.job.message??'下载失败':component?.status==='error'?component.error:'';
   return`<div class="guide-row"><span class="source-logo ${esc(id)}">${sourceLogos[id]}</span><span class="guide-main"><span class="guide-name">${sourceTitles[id]}</span><span class="guide-sub">${esc(sub)}</span>${failed?`<span class="guide-error">${esc(failed)}</span>`:''}</span>${side}</div>`;
@@ -219,7 +222,7 @@ export function sourceCardHtml(id,description,c,component){
   const count=c?.models?.filter(m=>m.enabled).length;
   const actions=working?`<button class="btn sm" data-source-cancel="${esc(id)}">${icon('close')}取消</button>`:now.key==='component'?`${sourceInstallButton(id)}${sourcePageButton(id,component)}`:`<button class="btn sm" data-refresh-source="${esc(id)}" ${loading?'disabled':''}>${icon('refresh')}${loading?'读取中':'刷新目录'}</button>${now.key==='error'?sourcePageButton(id,component):''}`;
   const detail=component?`<span class="source-package mono" title="下载到本机的组件">${esc(component.package)} ${esc(component.installedVersion??component.version)}</span>`:'';
-  return`<article class="source-card"><div class="card-top"><span class="source-logo ${esc(id)}">${sourceLogos[id]??'G'}</span><span class="card-status ${status}">${working||loading?'<span class="spinner"></span>':'<span class="status-dot"></span>'}${now.label}</span></div><h3>${esc(sourceTitles[id]??id)}</h3><p>${esc(description)}</p>${now.key==='component'||now.key==='error'?`<p class="source-hint">${esc(component?.signIn??'')}</p>`:''}${detail}${component?.status==='error'&&component.error?`<div class="error-box">${esc(component.error)}</div>`:''}${c?.error&&now.key==='error'?`<div class="error-box">${esc(c.error)}</div>`:''}${jobHtml(component?.job)}<div class="card-foot"><span><b>${count??'—'}</b> 个可用模型${c?.checkedAt?` · ${ago(c.checkedAt)}`:''}</span><span class="source-actions">${actions}</span></div></article>`;
+  return`<article class="source-card"><div class="card-top"><span class="source-logo ${esc(id)}">${sourceLogos[id]??'G'}</span><span class="card-status ${status}">${working||loading?'<span class="spinner"></span>':'<span class="status-dot"></span>'}${now.label}</span></div><h3>${esc(sourceTitles[id]??id)}</h3><p>${esc(description)}</p>${now.key==='component'||now.key==='error'?`<p class="source-hint">${esc(component?.signIn??'')}</p>`:''}${detail}${component?.status==='error'&&component.error?`<div class="error-box">${esc(component.error)}</div>`:''}${now.key==='error'&&(loginProblem(c)?.message??c?.error)?`<div class="error-box">${esc(loginProblem(c)?.message??c.error)}</div>`:''}${jobHtml(component?.job)}<div class="card-foot"><span><b>${count??'—'}</b> 个可用模型${c?.checkedAt?` · ${ago(c.checkedAt)}`:''}</span><span class="source-actions">${actions}</span></div></article>`;
 }
 /** The welcome guide: at least one environment, a model source and a folder. */
 export function onboardingHtml(snap){

@@ -60,7 +60,7 @@ test('single and batch deletion close the journal and drain both stream buffers 
   assert.deepEqual(await readCopies(),['two','three']);
   assert.deepEqual(await manager.deleteSessions(['two','two','three']),ok('two','three'));
   assert.equal(changes,2);
-  assert.deepEqual(writes,[store.backupFile,store.file,store.backupFile,store.file]);
+  assert.deepEqual(writes,Array.from({length:5},()=>[store.backupFile,store.file]).flat());
   assert.deepEqual(await readCopies(),[]);
   assert.equal(store.liveStreams.size+store.streamBuffers.size+store.liveSequences.size,0);
   await store.flush();

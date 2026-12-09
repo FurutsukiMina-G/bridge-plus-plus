@@ -8,6 +8,8 @@ import { Interceptor, evaluateGate, type Strategy } from './interceptor.js';
 import { Telemetry, safeError } from './telemetry.js';
 import { sdkExceptionDetails, type SDKExceptionDetails } from './failures.js';
 import { auditHistory } from './history.js';
+import {qoderLogin} from './qoder-login.js';
+import {startupTransport} from './startup-phases.js';
 
 export interface Config extends Selection {
   auth: 'auto' | 'cli' | 'pat'; timeout: number; cliPath?: string; proxy?: string;
@@ -96,13 +98,16 @@ export async function discover(config: Config) {
   const queue = new InputQueue<SDKUserMessage>();
   const timer = setTimeout(() => controller.abort(), config.timeout);
   let warm: Awaited<ReturnType<typeof startup>> | undefined;
+  const options=baseOptions(config,controller),login=qoderLogin(options);
   try {
-    warm = await startup({ options: baseOptions(config, controller), initializeTimeoutMs: config.timeout });
+    await login.beforeStart();startupTransport(options,undefined,login);
+    warm = await startup({ options, initializeTimeoutMs: config.timeout });
     const q = warm.query(queue);
     const init = await q.initializationResult();
     const models = await q.getAvailableModels();
     return { authenticated: Boolean(init.account?.userId), models, account_present: Object.keys(init.account ?? {}).length > 0 };
-  } finally { clearTimeout(timer); queue.close(); warm?.close(); controller.abort(); }
+  } catch(error){throw await login.failure(error)??error;}
+  finally { clearTimeout(timer); queue.close(); warm?.close(); controller.abort(); }
 }
 
 export async function runProbe(config: Config, prompt: string, gatePath?: string, onText: (text: string) => void = () => {}) {
@@ -124,8 +129,10 @@ export async function runProbe(config: Config, prompt: string, gatePath?: string
   let isolation: Awaited<ReturnType<typeof isolateSession>> | null = null;
   let selectedMetadata: unknown = null;
   const timer = setTimeout(() => { timedOut = true; controller.abort(); queue.close(); warm?.close(); }, config.timeout);
+  const options=baseOptions(config,controller),login=qoderLogin(options);
+  let loginFailure:Awaited<ReturnType<typeof login.failure>>;
   try {
-    const options = baseOptions(config, controller);
+    await login.beforeStart();startupTransport(options,undefined,login);
     options.resolveModel = context => {
       if (!selected || !telemetry) throw new Error('Model request before host submitted a prompt');
       telemetry.policyCalls.push({ purpose: context.purpose, turn_index: context.turnIndex, model: selected.model });
@@ -202,7 +209,8 @@ export async function runProbe(config: Config, prompt: string, gatePath?: string
     if (!telemetry.result) error = 'Stream ended without terminal result';
     else if (telemetry.result.subtype !== 'success') error = telemetry.result.subtype;
     else if (telemetry.result.is_error) error = 'SDK returned is_error';
-  } catch (cause) { error = safeError(cause); sdkException = sdkExceptionDetails(cause); }
+    if(error&&!timedOut){const report=telemetry.snapshot();loginFailure=await login.failure(new Error(error),report.sdk_error_code,report.api_error_categories,report.sdk_errors);}
+  } catch (cause) { loginFailure=timedOut?undefined:await login.failure(cause);error = safeError(cause); sdkException = sdkExceptionDetails(loginFailure??cause); }
   finally { clearTimeout(timer); queue.close(); warm?.close(); controller.abort(); }
   // Without an explicit policy window the ratio's denominator is unknown, so tokens stay unmeasured.
   const data = (telemetry ?? new Telemetry()).snapshot(selected?.parameters?.contextWindow ?? null);
@@ -217,13 +225,13 @@ export async function runProbe(config: Config, prompt: string, gatePath?: string
     expectedPath: gatePath!, requests: data.model_requests, policyCalls: data.policy_calls.length,
     retries: data.api_retries, completed: Boolean(telemetry?.result), credits: data.credits, timedOut, error,
   }) : undefined;
-  return { ...data, sdk_exception: sdkException,
+  return { ...data, sdk_exception: sdkException,...loginFailure?{login_failure:{...loginFailure.details(),evidence:loginFailure.evidence}}:{},
     sdk_error_code: data.sdk_error_code ?? sdkException?.result_error_code ?? null,
     wall_ms: telemetry ? data.wall_ms : null,
     mode: interceptor ? 'gate' : 'thin', timestamp: new Date().toISOString(),
     startup_ms: startupMs, total_wall_ms: performance.now() - coldStart,
     reasoning_effort: selected?.parameters?.reasoningEffort ?? null, context_window: selected?.parameters?.contextWindow ?? null,
-    stage, timed_out: timedOut, error: error ?? null, response: telemetry?.text ?? '',
+    stage, timed_out: timedOut, error: loginFailure?.message??error??null, response: telemetry?.text ?? '',
     isolation, model_metadata: selectedMetadata,
     ...(interceptor ? { strategy: config.strategy, captured_calls: interceptor.calls,
       handler_invocations: interceptor.handlerInvocations, pre_tool_calls: interceptor.preToolCalls,

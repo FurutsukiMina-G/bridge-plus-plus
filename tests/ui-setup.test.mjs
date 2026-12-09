@@ -55,7 +55,7 @@ test('install jobs show progress, hide other actions and escape messages',()=>{
   assert.match(job('failed'),/安装失败：&lt;退出码 2&gt;/);
 });
 
-test('an interface card reflects its state, port owner and revealed key',()=>{
+test('an interface card reflects its state, port owner and masked key with copy',()=>{
   const base={id:'qoder',name:'bridge++_qoder',source:'qoder',sourceName:'Qoder CN',port:8646,baseURL:'http://127.0.0.1:8646/v1',defaultProfile:'dsh',keyPreview:'bpp_…a1b2',models:{count:30},autostart:{enabled:true,valid:false,issue:'任务指向旧版本'}};
   const stopped=serviceCardHtml({...base,status:'stopped',portOwner:{pid:11608,name:'node.exe',command:'node dist/src/main.js serve --port 8646'}});
   assert.match(stopped,/端口被占用/);
@@ -66,9 +66,10 @@ test('an interface card reflects its state, port owner and revealed key',()=>{
   const running=serviceCardHtml({...base,status:'running',pid:42,dsh:{providerId:'bridgepp_qoder'}},{key:'secret-key-value'});
   assert.match(running,/data-svc-action="qoder\|stop"/);
   assert.doesNotMatch(running,/data-svc-connect="qoder\|dsh" disabled/);
-  assert.match(running,/secret-key-value/);
+  assert.match(running,/bpp_…a1b2/);
+  assert.match(running,/data-svc-key="qoder\|copy"[^>]*>复制密钥/);
+  assert.doesNotMatch(running,/secret-key-value|qoder\|reveal/);
   assert.match(running,/已接入 DeepSeek Harness · provider/);
-  assert.doesNotMatch(serviceCardHtml({...base,status:'running'}),/secret-key-value/);
 });
 
 test('the connect button shows it is working and cannot be pressed twice',()=>{

@@ -4,7 +4,7 @@ import {mkdir,mkdtemp,readFile} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import {createServer} from 'node:http';
 import {Store} from '../app/core/store.mjs';
-import {normalizeWorkbuddy} from '../app/core/catalog.mjs';
+import {normalizeQoder,normalizeWorkbuddy} from '../app/core/catalog.mjs';
 import {Gateway} from '../app/services/gateway.mjs';
 import {Sessions} from '../app/services/sessions.mjs';
 import {RuntimeLifecycle} from '../app/core/lifecycle.mjs';
@@ -16,12 +16,14 @@ import {kimiStopReason} from '../app/runtimes/kimi-acp.mjs';
 import {antigravityEvent} from '../app/runtimes/antigravity.mjs';
 import {relayCompletion} from '../app/services/gateway-usage.mjs';
 import {RpcProcess,launch} from '../app/core/process.mjs';
+import {ProviderService} from '../app/services/providers.mjs';
+import {LoginFailure} from '../bridges/qoderbridge/src/login-failure.mjs';
 const rateError={code:'upstream_rate_limited',upstream_status:429,message:'您的使用量已超出频率限制，将在 2026-11-05 00:06:15 UTC+8 重置。',reset_at:'2026-11-05T00:06:15+08:00',request_id:'request-123',automatic_retry:false};
 const model=normalizeWorkbuddy({id:'Kimi-K3.1-Pro',name:'Kimi-K3.1-Pro',contextWindow:200000,maxTokens:8000,supportsToolCall:true,reasoning:{supportedEfforts:['low']}}),providers={get:()=>model,close:async()=>{}};
 async function root(){await mkdir('.runtime/tests',{recursive:true});return mkdtemp(resolve('.runtime/tests/upstream-failure-'));}
 async function upstream(t){
- const state={error:rateError};const server=createServer(async(req,res)=>{let text='';for await(const chunk of req)text+=chunk;const body=JSON.parse(text);const payload=state.error?{error:state.error}:{choices:[{message:{role:'assistant',content:'任务已完成。'},finish_reason:'stop'}],usage:{prompt_tokens:5,completion_tokens:2}};
-  if(body.stream){res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify(payload)+'\n\n'+(state.error?'':'data: [DONE]\n\n'));}else{res.writeHead(state.error?429:200,{'content-type':'application/json'});res.end(JSON.stringify(payload));}
+ const state={error:rateError,status:429};const server=createServer(async(req,res)=>{let text='';for await(const chunk of req)text+=chunk;const body=JSON.parse(text);const payload=state.error?{error:state.error}:{choices:[{message:{role:'assistant',content:'任务已完成。'},finish_reason:'stop'}],usage:{prompt_tokens:5,completion_tokens:2}};
+  if(body.stream){res.writeHead(200,{'content-type':'text/event-stream'});res.end('data: '+JSON.stringify(payload)+'\n\n'+(state.error?'':'data: [DONE]\n\n'));}else{res.writeHead(state.error?state.status:200,{'content-type':'application/json'});res.end(JSON.stringify(payload));}
  });await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>{server.closeAllConnections();server.close(r);}));return {state,worker:{url:'http://127.0.0.1:'+server.address().port,key:'fake-worker-key',active:0}};
 }
 async function sessionFixture(t,bridged=true){
@@ -40,6 +42,56 @@ for(const stream of [false,true])for(const automaticRetry of [false,true,undefin
 });
 test('a successful model request resolves a prior retryable error in the same turn',async t=>{
  const f=await sessionFixture(t);await f.sessions.prompt(f.session.id,'hello');const turn=f.sessions.runs.get(f.session.id).id;await f.gateway.onUsage(f.session.id,{type:'upstream-error',provider:'qoder',code:'transient',message:'temporary',retrying:true},turn);await f.gateway.onSuccess(f.session.id,turn);await f.instances[0].emit({type:'text',text:'Hello.'});await f.instances[0].emit({type:'turn-end',status:'completed'});assert.equal(f.session.status,'completed');assert.equal(f.session.lastFailure,undefined);
+});
+test('login failure ends a conversation with the same structured account error in the journal and snapshot',async t=>{
+ const f=await sessionFixture(t),u=await upstream(t),failure=new LoginFailure('workbuddy','expired','fixture');
+ u.state.error=failure.details();u.state.status=503;f.gateway.ensureWorker=async()=>u.worker;
+ await f.sessions.prompt(f.session.id,'读取文件后给我结果');const a=f.instances[0];
+ const response=await fetch(a.endpoint.baseURL+'/chat/completions',{method:'POST',headers:{authorization:'Bearer '+a.endpoint.key,'content-type':'application/json'},body:JSON.stringify({model:a.variant.id,messages:[{role:'user',content:'fixture'}]})});
+ assert.equal(response.status,503);assert.deepEqual((await response.json()).error,failure.details());
+ const events=await f.store.events(f.session.id),error=events.find(e=>e.type==='upstream-error'),end=events.find(e=>e.type==='turn-end');
+ assert.equal(error.retrying,false);assert.equal(end.status,'failed');
+ for(const outlet of [error,end.reason,f.store.snapshot().sessions[0].lastFailure])for(const [key,value] of Object.entries(failure.details()))assert.equal(outlet[key],value);
+});
+
+test('desktop and external model services use the same login backoff directory',()=>{
+ const userData=resolve('fixture-data'),store={root:join(userData,'workspace')};
+ const providers=new ProviderService(store,{},{components:{userData}});
+ const serviceStore=new ModelServiceStore(userData,'qoder');
+ assert.equal(providers.loginBackoffDir,serviceStore.loginBackoffDir);
+ assert.equal(new ProviderService(store,{}).loginBackoffDir,join(store.root,'providers','login-backoff'));
+});
+
+test('catalog and balance snapshots surface login details and drop them after successful discovery',async t=>{
+ const store=await new Store(await root()).open(),service=new ProviderService(store,{}),failure=new LoginFailure('workbuddy','missing','fixture');
+ t.after(async()=>{await service.close();await store.close();});
+ let calls=0;
+ service.runWorker=async()=>{calls++;throw failure;};
+ await assert.rejects(service.refresh('workbuddy'),{code:'login_required',message:failure.message});
+ let row=store.snapshot().catalog.workbuddy;
+ assert.equal(row.error,failure.message);assert.deepEqual(row.errorDetails,failure.details());assert.deepEqual(row.account.errorDetails,failure.details());
+ assert.equal((await service.account('workbuddy',{force:true})).error,failure.message);assert.equal(calls,2);
+ service.runWorker=async()=>({models:[{id:'deepseek-v4.1-flash',name:'DeepSeek Flash',supportsToolCall:true,contextWindow:1000000}],accountError:failure.details()});
+ await service.refresh('workbuddy');row=store.snapshot().catalog.workbuddy;assert.equal(row.status,'ready');assert.deepEqual(row.account.errorDetails,failure.details());
+ service.runWorker=async()=>({models:[{id:'deepseek-v4.1-flash',name:'DeepSeek Flash',supportsToolCall:true,contextWindow:1000000}],account:{checkin:{checkedIn:true}}});
+ await service.refresh('workbuddy');row=store.snapshot().catalog.workbuddy;assert.equal(row.errorDetails,undefined);assert.equal(row.account.errorDetails,undefined);
+});
+
+for(const source of ['qoder','workbuddy'])test(`${source} public model service preserves login JSON and Responses failure frames`,async t=>{
+ const selected=source==='qoder'?normalizeQoder({value:'dfmodel',displayName:'DeepSeek Flash',supportsToolCall:true}):model;
+ const failure=new LoginFailure(source,'rejected','fixture'),store=await new ModelServiceStore(await root(),source,{protect:async()=>{}}).open();
+ await store.write('catalog.json',{models:[selected]});
+ const server=await ModelServiceServer.open(store,{}, {providers:{get:()=>selected,refresh:async()=>{throw failure;}},listenPort:0});
+ await server.run();t.after(()=>server.shutdown());
+ const u=await upstream(t);u.state.error=failure.details();u.state.status=503;server.ensureWorker=async()=>u.worker;
+ const request=(path,body)=>fetch(server.base+path,{method:'POST',headers:{authorization:'Bearer '+store.key,'content-type':'application/json'},body:JSON.stringify(body)});
+ const modelId=server.rows[0].variant.id;
+ for(const [path,body] of [['/_bridge/refresh',{}],['/v1/chat/completions',{model:modelId,messages:[{role:'user',content:'fixture'}]}],['/v1/responses',{model:modelId,input:'fixture'}]]){
+  const response=await request(path,body);assert.equal(response.status,503);assert.deepEqual((await response.json()).error,failure.details());
+ }
+ const raw=await (await request('/v1/responses',{model:modelId,input:'fixture',stream:true})).text();
+ const frame=raw.split('\n').filter(row=>row.startsWith('data: ')).map(row=>JSON.parse(row.slice(6))).find(row=>row.type==='response.failed');
+ assert.deepEqual(frame.response.error,failure.details());
 });
 test('successful SSE resolves the previous error before a native client can see its terminal frames',async()=>{
  const order=[],upstream=new Response('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});await relayCompletion(upstream,{write:text=>{order.push(text);return true;},end:()=>{}},{signal:new AbortController().signal,onSuccess:async()=>order.push('success')});assert.equal(order[0],'success');assert.match(order[1],/finish_reason/);assert.match(order[2],/\[DONE\]/);

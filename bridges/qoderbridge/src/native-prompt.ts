@@ -32,11 +32,9 @@ export function deltaPrompt(delta:ChatRequest['messages'],lastFinal:string|null,
   return media(requirement?`${value}\n\n${requirement}`:value,messages);
 }
 export const receipt=(n:number)=>`[host] The host returned ${n} characters for this call — too long for the function-result channel. The complete output follows in the host's next message; do not repeat the call.`;
-export function followUpPrompt(oversized:Array<{id:string;host:string;text:string}>,trailing:ChatRequest['messages']):{text:string;images:ContentBlock[]}{
+export function followUpPrompt(oversized:Array<{id:string;host:string;text:string}>,trailing:ChatRequest['messages']):string|ContentBlock[]{
   const parts:string[]=[];
   if(oversized.length)parts.push(`[Complete outputs of host calls whose results were too long for the function-result channel]\n${oversized.map(row=>`### ${row.host} (${row.id})\n${row.text}`).join('\n\n')}`);
-  if(trailing.length)parts.push(`[The host added these messages after the function results]\n${trailing.length===1&&trailing[0]!.role==='user'?text(trailing[0]!.content):JSON.stringify(conversationMessages(trailing))}`);
-  const rendered=media(parts.join('\n\n'),trailing);
-  if(typeof rendered==='string')return{text:rendered,images:[]};
-  return{text:rendered.filter(part=>part.type==='text').map(part=>part.text??'').join('\n'),images:rendered.filter(part=>part.type!=='text')};
+  if(trailing.some(message=>message.role!=='user'||text(message.content).trim()))parts.push(`[The host added these messages after the function results]\n${trailing.length===1&&trailing[0]!.role==='user'?text(trailing[0]!.content):JSON.stringify(conversationMessages(trailing))}`);
+  return media(parts.join('\n\n'),trailing);
 }

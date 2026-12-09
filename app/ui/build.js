@@ -3471,7 +3471,11 @@ var WorkspaceViews = class {
     else if (event.type === "terminal-exit") {
       value.running = false;
       value.text += "\n[\u9000\u51FA\u4EE3\u7801 " + event.code + "]\n";
-    } else if (event.type === "terminal-start") value.running = true;
+    } else if (event.type === "terminal-start") {
+      value.running = true;
+      value.text += `\u276F ${event.command}
+`;
+    }
     return value;
   }
 };
@@ -4325,7 +4329,8 @@ var esc4 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&a
 var sources = { qoder: "Qoder", workbuddy: "WorkBuddy" };
 var pad = (n) => String(n).padStart(2, "0");
 var rateLimited = (e) => e?.status === 429 || /rate.?limit|quota/i.test(String(e?.code ?? ""));
-var upstreamTitle = (e) => rateLimited(e) ? "\u4E0A\u6E38\u9650\u901F" : "\u4E0A\u6E38\u62A5\u9519";
+var loginRequired = (e) => String(e?.code ?? "") === "login_required";
+var upstreamTitle = (e) => loginRequired(e) ? "\u9700\u8981\u91CD\u65B0\u767B\u5F55" : rateLimited(e) ? "\u4E0A\u6E38\u9650\u901F" : "\u4E0A\u6E38\u62A5\u9519";
 var upstreamText = (e) => String(e?.message ?? "").replace(/^(?:HTTP\s*)?\d{3}\s+/i, "");
 function resetText(at2, now = Date.now()) {
   const date = new Date(at2), left = date.getTime() - now;
@@ -4340,7 +4345,7 @@ var sameUpstream = (a3, b) => !!a3 && !!b && a3.provider === b.provider && a3.co
 function upstreamHtml(e, count2 = 1, now = Date.now()) {
   const where = [sources[e.provider] ?? e.provider, e.model, Number.isInteger(e.status) ? `HTTP ${e.status}` : null].filter(Boolean).join(" \xB7 ");
   const reset = resetText(e.resetAt, now), diagnosis = [e.code && `\u9519\u8BEF\u7801\uFF1A${e.code}`, e.requestId && `\u8BF7\u6C42 ID\uFF1A${e.requestId}`].filter(Boolean).join("\n");
-  return `<div class="upstream-card${rateLimited(e) ? " limited" : ""}"><div class="upstream-head">${icon("alert")}<b>${upstreamTitle(e)}</b>${where ? `<span class="muted">${esc4(where)}</span>` : ""}${count2 > 1 ? `<span class="upstream-count" title="\u540C\u6837\u7684\u9519\u8BEF\u51FA\u73B0\u4E86 ${count2} \u6B21">\xD7${count2}</span>` : ""}</div>
+  return `<div class="upstream-card${loginRequired(e) ? " login" : rateLimited(e) ? " limited" : ""}"><div class="upstream-head">${icon(loginRequired(e) ? "key" : "alert")}<b>${upstreamTitle(e)}</b>${where ? `<span class="muted">${esc4(where)}</span>` : ""}${count2 > 1 ? `<span class="upstream-count" title="\u540C\u6837\u7684\u9519\u8BEF\u51FA\u73B0\u4E86 ${count2} \u6B21">\xD7${count2}</span>` : ""}</div>
     <div class="upstream-message">${esc4(upstreamText(e) || "\u4E0A\u6E38\u6CA1\u6709\u8BF4\u660E\u539F\u56E0\u3002")}</div>
     ${reset ? `<div class="upstream-meta">${icon("clock")}<span>${esc4(reset)}</span></div>` : ""}
     ${diagnosis ? `<details class="upstream-details" data-expand="upstream-${esc4(e.id)}"><summary>\u8BCA\u65AD\u8BE6\u60C5</summary><pre>${esc4(diagnosis)}</pre></details>` : ""}</div>`;
@@ -18798,7 +18803,7 @@ function serviceCardHtml(s, view = {}) {
   const profiles = s.profiles?.length ? s.profiles : Object.keys(profileNames).map((p) => ({ id: p }));
   const target = profiles.find((p) => p.id === s.defaultProfile) ?? profiles[0], targetName = profileNames[target?.id] ?? target?.name ?? target?.id;
   const address = target?.baseURL ?? s.baseURL ?? "\u2014";
-  const key = view.key ? `<code class="svc-value mono revealed">${esc5(view.key)}</code>` : `<code class="svc-value mono">${esc5(s.keyPreview ?? "\u672A\u751F\u6210")}</code>`;
+  const key = `<code class="svc-value mono">${esc5(s.keyPreview ?? "\u672A\u751F\u6210")}</code>`;
   const owner = s.portOwner ? `<div class="error-box">\u7AEF\u53E3 ${esc5(s.port)} \u5DF2\u88AB ${esc5(s.portOwner.name ?? "\u5176\u4ED6\u7A0B\u5E8F")}\uFF08pid ${esc5(s.portOwner.pid ?? "?")}\uFF09\u5360\u7528${s.portOwner.command ? `\uFF1A<span class="mono">${esc5(s.portOwner.command)}</span>` : ""}\u3002\u8BF7\u5148\u505C\u6B62\u5360\u7528\u5B83\u7684\u7A0B\u5E8F\uFF0C\u6216\u6362\u4E00\u4E2A\u7AEF\u53E3\u3002</div>` : s.error?.message ? `<div class="error-box">${esc5(s.error.message)}</div>` : "";
   const autostart = s.autostart ?? {};
   const stale = s.stale ? `<div class="env-note">${icon("info")}<span>\u73B0\u5728\u8FD0\u884C\u7684\u662F ${esc5(s.stale.running ?? "\u65E7\u7248\u672C")}\uFF0C\u8FD9\u4E2A\u63A5\u53E3\u7A7A\u95F2\u540E\u4F1A\u81EA\u52A8\u6362\u6210 ${esc5(s.stale.current)}\uFF0C\u4E5F\u53EF\u4EE5\u73B0\u5728\u91CD\u542F\u3002</span></div>` : "";
@@ -18808,7 +18813,7 @@ function serviceCardHtml(s, view = {}) {
     <div class="svc-rows">
       <div class="svc-row"><span class="svc-label">\u63A5\u5165\u5230</span><select class="svc-select" data-svc-profile="${id}" title="\u5E95\u4E0B\u7684\u300C\u63A5\u5165\u300D\u6309\u94AE\u767B\u8BB0\u5230\u8FD9\u4E2A Agent\uFF1B\u4E0D\u5E26\u524D\u7F00\u7684 /v1 \u4E5F\u6309\u5B83\u7684\u5DE5\u5177\u7EA6\u5B9A\u56DE\u7B54">${profiles.map((p) => `<option value="${esc5(p.id)}" ${p.id === target?.id ? "selected" : ""}>${esc5(profileNames[p.id] ?? p.name ?? p.id)}</option>`).join("")}</select></div>
       ${copyRow("\u5730\u5740", address, { extra: `<button class="icon-btn xs" data-copy-text="${esc5(address)}" title="\u590D\u5236\u5730\u5740">${icon("copy")}</button>` })}
-      <div class="svc-row"><span class="svc-label">\u5BC6\u94A5</span>${key}<button class="icon-btn xs" data-svc-key="${id}|reveal" title="${view.key ? "\u9690\u85CF" : "\u663E\u793A"}">${icon("eye")}</button><button class="icon-btn xs" data-svc-key="${id}|copy" title="\u590D\u5236\u5BC6\u94A5">${icon("copy")}</button><button class="icon-btn xs" data-svc-key="${id}|regenerate" title="\u91CD\u65B0\u751F\u6210\u5BC6\u94A5">${icon("refresh")}</button></div>
+      <div class="svc-row"><span class="svc-label">\u5BC6\u94A5</span>${key}<button class="btn sm" data-svc-key="${id}|copy" ${s.keyPreview ? "" : "disabled"}>\u590D\u5236\u5BC6\u94A5</button><button class="icon-btn xs" data-svc-key="${id}|regenerate" title="\u91CD\u65B0\u751F\u6210\u5BC6\u94A5">${icon("refresh")}</button></div>
       <div class="svc-row"><span class="svc-label">\u7AEF\u53E3</span><input class="svc-port" type="number" min="1024" max="65535" value="${esc5(s.port ?? "")}" data-svc-port="${id}"><button class="btn sm" data-svc-apply-port="${id}">\u5E94\u7528</button></div>
       <label class="svc-row svc-toggle"><span class="svc-label">\u5F00\u673A\u542F\u52A8</span><input type="checkbox" data-svc-autostart="${id}" ${autostart.enabled ? "checked" : ""}><span>\u767B\u5F55 Windows \u65F6\u5728\u540E\u53F0\u542F\u52A8</span>${autostart.enabled && autostart.valid === false ? `<span class="svc-issue">${icon("alert")}${esc5(autostart.issue ?? "\u5F00\u673A\u4EFB\u52A1\u9700\u8981\u4FEE\u590D")}</span>` : ""}</label>
     </div>
@@ -18840,10 +18845,12 @@ function guideEnvRow(r, env) {
   return `<div class="guide-row">${tile(r)}<span class="guide-main"><span class="guide-name">${esc5(r.name)}${recommended.has(r.id) ? '<span class="mi-tag">\u63A8\u8350</span>' : ""}</span><span class="guide-sub">${esc5(sub2)}</span>${env?.job?.state === "failed" ? `<span class="guide-error">${esc5(env.job.message ?? "\u5931\u8D25")}</span>` : ""}</span>${side}</div>`;
 }
 var sourceTitles = { qoder: "Qoder CN", workbuddy: "WorkBuddy", antigravity: "Antigravity \xB7 Gemini" };
+var loginProblem = (catalog) => [catalog?.errorDetails, catalog?.account?.errorDetails].find((d) => d?.code === "login_required") ?? null;
 function sourceState(catalog, component) {
   if (running(component?.job)) return { key: "working", label: "\u6B63\u5728\u4E0B\u8F7D\u7EC4\u4EF6" };
   if (component ? component.status !== "ready" : catalog?.status === "needs-component") return { key: "component", label: "\u9700\u8981\u4E0B\u8F7D\u7EC4\u4EF6" };
   if (catalog?.status === "loading") return { key: "loading", label: "\u6B63\u5728\u8BFB\u53D6\u76EE\u5F55" };
+  if (loginProblem(catalog)) return { key: "error", label: "\u9700\u8981\u91CD\u65B0\u767B\u5F55" };
   if (catalog?.status === "ready") return { key: "ready", label: "\u5DF2\u8FDE\u63A5" };
   if (catalog?.status === "error") return { key: "error", label: "\u9700\u8981\u5904\u7406" };
   return { key: "idle", label: "\u5C1A\u672A\u8BFB\u53D6" };
@@ -18854,7 +18861,7 @@ var sourcePageButton = (id, component) => component?.page ? `<button class="btn 
 var jobShare = (job) => job?.state === "downloading" && job.total ? `${Math.round(100 * (job.received ?? 0) / job.total)}%` : "\u5904\u7406\u4E2D";
 function guideSourceRow(id, snap) {
   const c = snap.catalog?.[id], component = snap.sourceComponents?.find((x2) => x2.id === id), now = sourceState(c, component), count2 = c?.models?.filter((m) => m.enabled).length ?? 0;
-  const sub2 = { working: "", component: component?.signIn ?? "\u9700\u8981\u5148\u4E0B\u8F7D\u8FD9\u4E2A\u6765\u6E90\u7684\u7EC4\u4EF6", loading: "\u6B63\u5728\u8BFB\u53D6\u76EE\u5F55\u2026", ready: `\u5DF2\u8FDE\u63A5 \xB7 ${count2} \u4E2A\u53EF\u7528\u6A21\u578B`, error: c?.error ?? component?.signIn ?? "\u9700\u8981\u5904\u7406", idle: "\u7EC4\u4EF6\u5DF2\u5C31\u7EEA\uFF0C\u8FD8\u6CA1\u6709\u8BFB\u53D6\u76EE\u5F55" }[now.key];
+  const sub2 = { working: "", component: component?.signIn ?? "\u9700\u8981\u5148\u4E0B\u8F7D\u8FD9\u4E2A\u6765\u6E90\u7684\u7EC4\u4EF6", loading: "\u6B63\u5728\u8BFB\u53D6\u76EE\u5F55\u2026", ready: `\u5DF2\u8FDE\u63A5 \xB7 ${count2} \u4E2A\u53EF\u7528\u6A21\u578B`, error: loginProblem(c)?.message ?? c?.error ?? component?.signIn ?? "\u9700\u8981\u5904\u7406", idle: "\u7EC4\u4EF6\u5DF2\u5C31\u7EEA\uFF0C\u8FD8\u6CA1\u6709\u8BFB\u53D6\u76EE\u5F55" }[now.key];
   const side = { working: `<span class="guide-state"><span class="spinner"></span>${jobShare(component?.job)}</span>`, component: `<span class="guide-actions">${sourcePageButton(id, component)}${sourceInstallButton(id)}</span>`, loading: '<span class="guide-state"><span class="spinner"></span>\u8BFB\u53D6\u4E2D</span>', ready: `<span class="guide-state ok">${icon("check")}\u5DF2\u8FDE\u63A5</span>`, error: `<span class="guide-actions">${sourcePageButton(id, component)}${sourceRefreshButton(id)}</span>`, idle: `<span class="guide-actions">${sourceRefreshButton(id)}</span>` }[now.key];
   const failed = component?.job?.state === "failed" ? component.job.message ?? "\u4E0B\u8F7D\u5931\u8D25" : component?.status === "error" ? component.error : "";
   return `<div class="guide-row"><span class="source-logo ${esc5(id)}">${sourceLogos[id]}</span><span class="guide-main"><span class="guide-name">${sourceTitles[id]}</span><span class="guide-sub">${esc5(sub2)}</span>${failed ? `<span class="guide-error">${esc5(failed)}</span>` : ""}</span>${side}</div>`;
@@ -18865,7 +18872,7 @@ function sourceCardHtml(id, description, c, component) {
   const count2 = c?.models?.filter((m) => m.enabled).length;
   const actions = working ? `<button class="btn sm" data-source-cancel="${esc5(id)}">${icon("close")}\u53D6\u6D88</button>` : now.key === "component" ? `${sourceInstallButton(id)}${sourcePageButton(id, component)}` : `<button class="btn sm" data-refresh-source="${esc5(id)}" ${loading ? "disabled" : ""}>${icon("refresh")}${loading ? "\u8BFB\u53D6\u4E2D" : "\u5237\u65B0\u76EE\u5F55"}</button>${now.key === "error" ? sourcePageButton(id, component) : ""}`;
   const detail = component ? `<span class="source-package mono" title="\u4E0B\u8F7D\u5230\u672C\u673A\u7684\u7EC4\u4EF6">${esc5(component.package)} ${esc5(component.installedVersion ?? component.version)}</span>` : "";
-  return `<article class="source-card"><div class="card-top"><span class="source-logo ${esc5(id)}">${sourceLogos[id] ?? "G"}</span><span class="card-status ${status}">${working || loading ? '<span class="spinner"></span>' : '<span class="status-dot"></span>'}${now.label}</span></div><h3>${esc5(sourceTitles[id] ?? id)}</h3><p>${esc5(description)}</p>${now.key === "component" || now.key === "error" ? `<p class="source-hint">${esc5(component?.signIn ?? "")}</p>` : ""}${detail}${component?.status === "error" && component.error ? `<div class="error-box">${esc5(component.error)}</div>` : ""}${c?.error && now.key === "error" ? `<div class="error-box">${esc5(c.error)}</div>` : ""}${jobHtml(component?.job)}<div class="card-foot"><span><b>${count2 ?? "\u2014"}</b> \u4E2A\u53EF\u7528\u6A21\u578B${c?.checkedAt ? ` \xB7 ${ago(c.checkedAt)}` : ""}</span><span class="source-actions">${actions}</span></div></article>`;
+  return `<article class="source-card"><div class="card-top"><span class="source-logo ${esc5(id)}">${sourceLogos[id] ?? "G"}</span><span class="card-status ${status}">${working || loading ? '<span class="spinner"></span>' : '<span class="status-dot"></span>'}${now.label}</span></div><h3>${esc5(sourceTitles[id] ?? id)}</h3><p>${esc5(description)}</p>${now.key === "component" || now.key === "error" ? `<p class="source-hint">${esc5(component?.signIn ?? "")}</p>` : ""}${detail}${component?.status === "error" && component.error ? `<div class="error-box">${esc5(component.error)}</div>` : ""}${now.key === "error" && (loginProblem(c)?.message ?? c?.error) ? `<div class="error-box">${esc5(loginProblem(c)?.message ?? c.error)}</div>` : ""}${jobHtml(component?.job)}<div class="card-foot"><span><b>${count2 ?? "\u2014"}</b> \u4E2A\u53EF\u7528\u6A21\u578B${c?.checkedAt ? ` \xB7 ${ago(c.checkedAt)}` : ""}</span><span class="source-actions">${actions}</span></div></article>`;
 }
 function onboardingHtml(snap) {
   const envs = new Map((snap.environments ?? []).map((e) => [e.id, e]));
@@ -19671,8 +19678,9 @@ function topBalances() {
     const a3 = state.snapshot?.catalog?.[source]?.account;
     if (!a3 || !Number.isFinite(a3.balance)) return "";
     const n = a3.balance >= 1e3 ? Math.round(a3.balance).toLocaleString("zh-CN") : Number(a3.balance.toFixed(1)).toString();
-    const tip = `${sourceNames[source] ?? source} ${a3.unit ?? "\u79EF\u5206"}\u4F59\u989D${a3.fetchedAt ? `\uFF0C${since(a3.fetchedAt)}\u66F4\u65B0` : ""}${a3.error ? `\uFF1B\u4E0A\u6B21\u8BFB\u53D6\u5931\u8D25\uFF1A${a3.error}` : ""}\u3002\u70B9\u51FB\u91CD\u65B0\u8BFB\u53D6`;
-    return `<button class="top-balance${balanceLoading.has(source) ? " loading" : ""}${a3.error ? " stale" : ""}" data-balance-refresh="${source}" title="${esc8(tip)}"><span class="tb-name">${source === "qoder" ? "Qoder" : "WorkBuddy"}</span>${esc8(n)}</button>`;
+    const login = a3.errorDetails?.code === "login_required";
+    const tip = login ? `${a3.errorDetails.message ?? a3.error}\uFF08\u4F59\u989D\u505C\u5728 ${n}\uFF0C\u662F\u4E0A\u6B21\u8BFB\u53D6\u7684\u7ED3\u679C\uFF09\u3002\u91CD\u65B0\u767B\u5F55\u540E\u70B9\u51FB\u91CD\u65B0\u8BFB\u53D6` : `${sourceNames[source] ?? source} ${a3.unit ?? "\u79EF\u5206"}\u4F59\u989D${a3.fetchedAt ? `\uFF0C${since(a3.fetchedAt)}\u66F4\u65B0` : ""}${a3.error ? `\uFF1B\u4E0A\u6B21\u8BFB\u53D6\u5931\u8D25\uFF1A${a3.error}` : ""}\u3002\u70B9\u51FB\u91CD\u65B0\u8BFB\u53D6`;
+    return `<button class="top-balance${balanceLoading.has(source) ? " loading" : ""}${login ? " login" : a3.error ? " stale" : ""}" data-balance-refresh="${source}" title="${esc8(tip)}"><span class="tb-name">${source === "qoder" ? "Qoder" : "WorkBuddy"}</span>${login ? "\u9700\u91CD\u65B0\u767B\u5F55" : esc8(n)}</button>`;
   }).filter(Boolean);
   return chips.length ? `<span class="top-balances"><span class="tb-label">\u4F59\u989D</span>${chips.join("")}</span>` : "";
 }
@@ -20692,16 +20700,17 @@ function openEditMenu(e) {
   const field = textField(e.target), block = field ? null : e.target.closest?.(SELECTABLE);
   const selected2 = field ? field.selectionEnd > field.selectionStart && field.type !== "password" : !!selectedText();
   if (!field && !block) return false;
-  e.preventDefault();
   closeMenu();
-  menu = { kind: "edit", at: { x: e.clientX, y: e.clientY }, field, block, selected: selected2, editable: !!field && !field.readOnly && !field.disabled };
+  if (field && !field.readOnly && !field.disabled) return true;
+  e.preventDefault();
+  menu = { kind: "edit", at: { x: e.clientX, y: e.clientY }, field, block, selected: selected2 };
   paintMenu();
   return true;
 }
 function editMenuHtml() {
-  const { selected: selected2, editable } = menu;
+  const { selected: selected2 } = menu;
   const item = (cmd, label, keys, enabled) => `<button class="menu-item" data-edit-cmd="${cmd}"${enabled ? "" : " disabled"}>${icon(cmd, "mi-icon")}<span class="mi-main"><span class="mi-name">${label}</span></span><span class="mi-key">${keys}</span></button>`;
-  return (editable ? item("cut", "\u526A\u5207", "Ctrl+X", selected2) : "") + item("copy", "\u590D\u5236", "Ctrl+C", selected2) + (editable ? item("paste", "\u7C98\u8D34", "Ctrl+V", true) : "") + item("selectAll", "\u5168\u9009", "Ctrl+A", true);
+  return item("copy", "\u590D\u5236", "Ctrl+C", selected2) + item("selectAll", "\u5168\u9009", "Ctrl+A", true);
 }
 async function runEdit(cmd, m) {
   if (cmd === "selectAll" && !m?.field) {
@@ -20956,7 +20965,9 @@ async function loadNativeModels() {
     const rows = await call("native:models", { runtimeId, projectId });
     if (!Array.isArray(rows)) throw new Error("\u539F\u751F\u540E\u7AEF\u8FD4\u56DE\u4E86\u65E0\u6548\u76EE\u5F55");
     nativeCatalog.set(runtimeId, rows);
-    if (!state.nativeModel) state.nativeModel = (rows.find((r) => r.isDefault) ?? rows.find((r) => !r.hidden) ?? rows[0])?.id ?? "";
+    if (state.runtimeId === runtimeId && state.modelKey === "native" && !state.nativeModel) {
+      state.nativeModel = (rows.find((r) => r.isDefault) ?? rows.find((r) => !r.hidden) ?? rows[0])?.id ?? "";
+    }
   } catch (error) {
     toast(error.message, true);
   } finally {
@@ -21210,26 +21221,30 @@ function renderTerminal() {
   state.terminalBusy = t.running;
   if (!el) return;
   const p = project();
-  el.innerHTML = `<h4>${icon("terminal")}\u7EC8\u7AEF<span class="muted">PowerShell \xB7 ${esc8(p?.name ?? "\u672A\u9009\u62E9\u6587\u4EF6\u5939")}</span><span class="spacer"></span>${state.terminalBusy ? '<button class="btn sm danger" id="stop-terminal">\u505C\u6B62</button>' : ""}<button class="ghost-btn" id="clear-terminal" title="\u6E05\u7A7A\u8F93\u51FA">\u6E05\u7A7A</button></h4><pre class="terminal-output" id="terminal-output"></pre><form class="terminal-input" id="terminal-form"><span class="prompt-sign">\u276F</span><input id="terminal-command" placeholder="${p ? "\u5728\u5F53\u524D\u6587\u4EF6\u5939\u8FD0\u884C\u547D\u4EE4" : "\u5148\u6253\u5F00\u4E00\u4E2A\u6587\u4EF6\u5939"}" autocomplete="off" spellcheck="false" ${state.terminalBusy ? "disabled" : ""}><button class="btn sm" ${state.terminalBusy || !p ? "disabled" : ""}>\u8FD0\u884C</button></form>`;
+  const busy2 = t.running || t.confirming;
+  el.innerHTML = `<h4>${icon("terminal")}\u7EC8\u7AEF<span class="muted">PowerShell \xB7 ${esc8(p?.name ?? "\u672A\u9009\u62E9\u6587\u4EF6\u5939")}</span><span class="spacer"></span>${state.terminalBusy ? '<button class="btn sm danger" id="stop-terminal">\u505C\u6B62</button>' : ""}<button class="ghost-btn" id="clear-terminal" title="\u6E05\u7A7A\u8F93\u51FA">\u6E05\u7A7A</button></h4><pre class="terminal-output" id="terminal-output"></pre><form class="terminal-input" id="terminal-form"><span class="prompt-sign">\u276F</span><input id="terminal-command" placeholder="${p ? "\u5728\u5F53\u524D\u6587\u4EF6\u5939\u8FD0\u884C\u547D\u4EE4" : "\u5148\u6253\u5F00\u4E00\u4E2A\u6587\u4EF6\u5939"}" value="${esc8(t.command ?? "")}" autocomplete="off" spellcheck="false" ${busy2 ? "disabled" : ""}><button class="btn sm" title="\u5728\u4E3B\u7A97\u53E3\u786E\u8BA4\u540E\u8FD0\u884C" ${busy2 || !p ? "disabled" : ""}>${t.confirming ? "\u7B49\u5F85\u786E\u8BA4\u2026" : "\u8FD0\u884C"}</button></form>`;
   const out = $2("#terminal-output");
   out.textContent = state.terminalText || "";
   out.scrollTop = out.scrollHeight;
+  bind("#terminal-command", "input", (e) => {
+    t.command = e.target.value;
+  });
   bind("#terminal-form", "submit", (e) => {
     e.preventDefault();
     void action(async () => {
       const command = $2("#terminal-command").value;
-      if (!command.trim()) return;
+      if (!p || busy2 || !command.trim()) return;
       const projectId = state.projectId, terminal = views.terminal(projectId);
-      terminal.text += `\u276F ${command}
-`;
-      terminal.running = true;
+      terminal.command = command;
+      terminal.confirming = true;
       renderTerminal();
       try {
-        await call("terminal:run", { projectId, command });
-      } catch (error) {
-        terminal.running = false;
+        const result = await call("terminal:run", { projectId, command });
+        if (result.status === "denied") toast(result.message);
+        else terminal.command = "";
+      } finally {
+        terminal.confirming = false;
         if (state.projectId === projectId) renderTerminal();
-        throw error;
       }
     });
   });
@@ -21548,25 +21563,17 @@ $2("#modal").addEventListener("close", () => {
   }
 });
 async function serviceKey(id, verb) {
-  const view = serviceView(id), reveal = async () => {
-    const r = await call("bridgeService:key", { id, action: "reveal" });
-    return typeof r === "string" ? r : r?.key ?? null;
-  };
-  if (verb === "reveal") {
-    view.key = view.key ? null : await reveal();
-    refreshSettingsLive();
-    return;
-  }
   if (verb === "copy") {
-    const key = view.key ?? await reveal();
-    if (!key) throw new Error("\u8FD9\u4E2A\u63A5\u53E3\u8FD8\u6CA1\u6709\u5BC6\u94A5");
-    await call("clipboard:write", { text: key });
-    toast("\u5BC6\u94A5\u5DF2\u590D\u5236");
+    const result = await call("bridgeService:key", { id, action: "copy" });
+    const service = state.snapshot?.modelServices?.find((s) => s.id === id);
+    if (service) service.keyPreview = result.keyPreview;
+    refreshSettingsLive();
+    if (result.copied) toast("\u5BC6\u94A5\u5DF2\u590D\u5236");
     return;
   }
+  if (verb !== "regenerate") return;
   modal("\u91CD\u65B0\u751F\u6210\u5BC6\u94A5", '<p class="modal-text">\u65E7\u5BC6\u94A5\u4F1A\u7ACB\u5373\u5931\u6548\uFF0C\u5DF2\u7ECF\u63A5\u5165\u7684\u5BA2\u6237\u7AEF\u9700\u8981\u6362\u6210\u65B0\u5BC6\u94A5\u3002\u63A5\u5165\u8FC7 DSH \u7684\u8BDD\uFF0C\u751F\u6210\u540E\u518D\u70B9\u4E00\u6B21\u300C\u63A5\u5165 DSH\u300D\u5373\u53EF\u3002</p>', async () => {
     await call("bridgeService:key", { id, action: "regenerate" });
-    view.key = null;
     await snapshot();
     refreshSettingsLive();
     toast("\u5DF2\u751F\u6210\u65B0\u5BC6\u94A5");
@@ -21761,7 +21768,11 @@ async function addProject() {
 }
 async function openNative() {
   if (!project()) throw new Error("\u8BF7\u5148\u9009\u62E9\u5DE5\u4F5C\u6587\u4EF6\u5939");
-  await action(() => call("native:open", { runtimeId: session()?.runtimeId ?? state.runtimeId, projectId: state.projectId, sessionId: state.sessionId }));
+  await action(() => openNativeRuntime({ runtimeId: session()?.runtimeId ?? state.runtimeId, projectId: state.projectId, sessionId: state.sessionId }));
+}
+async function openNativeRuntime(args) {
+  const result = await call("native:open", args);
+  if (result?.status === "denied") toast(result.message);
 }
 function renameSession() {
   const s = session();
@@ -22336,7 +22347,7 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (el = hit("[data-open-runtime]")) {
-    void action(() => call("native:open", { runtimeId: el.dataset.openRuntime, projectId: state.projectId }));
+    void action(() => openNativeRuntime({ runtimeId: el.dataset.openRuntime, projectId: state.projectId }));
     return;
   }
   if (el = hit("[data-file-path]")) {

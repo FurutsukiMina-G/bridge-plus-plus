@@ -2,6 +2,8 @@ import {mkdir,readFile,writeFile,rename,rm,stat} from 'node:fs/promises';
 import {join,dirname,resolve} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {variantFor,validateSelection} from '../core/catalog.mjs';
+import {failureDetails} from './failure-details.mjs';
+import {loginFields} from '../../bridges/qoderbridge/src/login-failure.mjs';
 
 // The default detector is DeepSeek Flash: cheap and plentiful on both sources (Qwen3.8-Flash
 // bills and Hy4 is only free for a limited time). A session on a model source asks that
@@ -84,7 +86,7 @@ export class AgentRules {
     const keys=preferred==='session'?this.store.state.sessions.map(session=>session.selection?.modelKey):preferred===RULE_DETECTOR_DEFAULT?[]:[preferred];
     return [...keys,...DETECTOR_SOURCES.map(source=>this.deepseekFlash(source))].some(key=>!!this.model(key));
   }
-  async read(){const {text,items:raw,selected,updatedAt}=await readRulesDocument(this.path),items=raw.map(row=>({...row,sessionTitle:this.store.state.sessions.find(s=>s.id===row.sessionId)?.title??null}));return {path:this.path,text,items,injected:selected.items.map(r=>r.id),overflow:selected.overflow,autoRecord:this.store.state.preferences.autoRecordRules!==false,detector:{model:this.detectorModel(),deepseek:Object.fromEntries(DETECTOR_SOURCES.map(source=>[source,this.deepseekFlash(source)])),available:this.detectorAvailable()},updatedAt};}
+  async read(){const {text,items:raw,selected,updatedAt}=await readRulesDocument(this.path),items=raw.map(row=>({...row,sessionTitle:this.store.state.sessions.find(s=>s.id===row.sessionId)?.title??null}));return {path:this.path,text,items,injected:selected.items.map(r=>r.id),overflow:selected.overflow,autoRecord:this.store.state.preferences.autoRecordRules!==false,detector:{model:this.detectorModel(),deepseek:Object.fromEntries(DETECTOR_SOURCES.map(source=>[source,this.deepseekFlash(source)])),available:this.detectorAvailable()&&!this.detectorError,...this.detectorError?{error:this.detectorError}:{}},updatedAt};}
   async injection(){const view=await this.read();return selectRules(view.items);}
   changed(){this.store.emit('event',{type:'rules-change'});this.store.emit('change');}
   async save(text){if(typeof text!=='string'||Buffer.byteLength(text)>1024*1024)throw new Error('无效规则文件');await rulesLock(this.path,()=>atomicText(this.path,text));this.changed();return this.read();}
@@ -95,7 +97,7 @@ export class AgentRules {
   }
   async remove(id,{undo=false}={}){let removed=null;await rulesLock(this.path,async()=>{const view=await this.read();removed=view.items.find(r=>r.id===id);if(!removed)return;const text=view.text.split(/\r?\n/).filter(line=>!parseRules(line).some(r=>r.id===id||normalizeRule(r.text)===normalizeRule(removed.text))).join('\n');await atomicText(this.path,text);});if(removed){if(undo&&removed.sessionId&&this.store.state.sessions.some(s=>s.id===removed.sessionId))await this.store.event(removed.sessionId,{type:'notice',source:'long-term-rule',ruleId:id,undone:true,text:'已撤销长期要求：'+removed.text});this.changed();}return this.read();}
   async auto(enabled){if(typeof enabled!=='boolean')throw new Error('无效自动记录选项');await this.store.mutate(s=>{s.preferences.autoRecordRules=enabled;});this.changed();return this.read();}
-  async detector(model){if(model!==RULE_DETECTOR_DEFAULT&&model!=='session'&&!this.knownModel(model))throw new Error('请选择 deepseek、session 或已知的 Qoder / WorkBuddy 模型 key');await this.store.mutate(s=>{s.preferences.rulesDetectorModel=model;});this.changed();return this.read();}
+  async detector(model){if(model!==RULE_DETECTOR_DEFAULT&&model!=='session'&&!this.knownModel(model))throw new Error('请选择 deepseek、session 或已知的 Qoder / WorkBuddy 模型 key');await this.store.mutate(s=>{s.preferences.rulesDetectorModel=model;});this.detectorError=null;this.changed();return this.read();}
   observe(session,text){
     if(this.closed||session.recordRules===false||this.store.state.preferences.autoRecordRules===false||typeof text!=='string'||text.trim().startsWith('/')||[...text.replace(/\s/gu,'')].length<4){this.stats.skipped++;return;}
     const existing=this.jobs.get(session.id);if(existing){existing.latest=text;return;}
@@ -115,8 +117,19 @@ export class AgentRules {
           const selection=validateSelection(model,{modelKey:key,identity:followSession?session.selection.identity:model.identity,...followSession?{contextTokens:session.selection.contextTokens}:{}}),variant=variantFor(model,selection),endpoint=await abortable(this.gateway.register(model,variant,selection,'codex',auxId),controller.signal);
           controller.signal.throwIfAborted();
           const response=await abortable(this.fetchImpl(endpoint.baseURL+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+endpoint.key,'x-bridge-auxiliary':'1','x-bridge-rules':'1','x-bridge-effort':'none,low,minimal,medium'},body:JSON.stringify({model:variant.id,stream:false,max_tokens:400,messages:[{role:'system',content:RULE_DETECTOR_PROMPT},{role:'user',content:JSON.stringify({existingRules:existing,message:text})}]}),signal:controller.signal}),controller.signal);
-          if(!response.ok)throw new Error('规则分类器不可用');const body=await abortable(response.json(),controller.signal);content=body.choices?.[0]?.message?.content;if(typeof content!=='string')throw new Error('规则分类器未返回文本');break;
-        }catch(error){if(controller.signal.aborted)throw error;}
+          const body=await abortable(response.json(),controller.signal);
+          if(!response.ok)throw Object.assign(new Error('规则分类器不可用'),body?.error);
+          content=body.choices?.[0]?.message?.content;if(typeof content!=='string')throw new Error('规则分类器未返回文本');
+          if(this.detectorError){this.detectorError=null;this.changed();}break;
+        }catch(error){
+          if(controller.signal.aborted)throw error;
+          if(loginFields(error).login_state){
+            const previous=this.detectorError;this.detectorError=failureDetails(error);this.stats.failed++;
+            if(previous?.message!==this.detectorError.message)this.changed();
+            await this.store.event(session.id,{type:'notice',source:'long-term-rule',...this.detectorError,text:`长期要求识别暂时不可用：${this.detectorError.message}`});
+            return;
+          }
+        }
       }
       if(content===null){this.stats[available?'failed':'skipped']++;return;}
       const rules=parseDetectedRules(content);if(this.closed||session.recordRules===false||this.store.state.preferences.autoRecordRules===false)return;

@@ -35,22 +35,27 @@ try{
   // process is started just to read quota.
   const qoderSession=async withModels=>{
     const client=await import(pathToFileURL(join(root,'bridges/qoderbridge/dist/src/client.js')));
+    const {qoderLogin}=await import(pathToFileURL(join(root,'bridges/qoderbridge/dist/src/qoder-login.js')));
+    const {startupTransport}=await import(pathToFileURL(join(root,'bridges/qoderbridge/dist/src/startup-phases.js')));
     const {startup}=await import('@qodercn-ai/qodercn-agent-sdk');
     const {findQoderCli}=await import('../services/runtime-paths.mjs');
     const cli=await findQoderCli(),controller=new AbortController(),queue=new InputQueue(),timer=setTimeout(()=>controller.abort(),80000);
-    let warm;
+    let warm,login;
     try{
       // baseOptions resolves its cwd against this worker directory.
       await mkdir('.runtime',{recursive:true});
       const options=client.baseOptions({auth:'auto',timeout:80000,strategy:'permission',system:'Discover model capabilities. Do not infer.',cliPath:cli??undefined,sessionSettings:await readFile(join(root,'bridges/qoderbridge/config/thin-cn.json'),'utf8')},controller);
+      login=qoderLogin(options);await login.beforeStart();startupTransport(options,undefined,login);
       warm=await startup({options,initializeTimeoutMs:80000});
       const q=warm.query(queue);await q.initializationResult();
       const models=withModels?await q.getAvailableModels():null;
       let usage=null,error=null;
       // A balance failure must never discard a catalog that was already listed.
-      try{usage=await q.getUsageInfo()??null;}catch(e){error=failureText(e)||'积分查询失败';}
+      try{usage=await q.getUsageInfo()??null;if(!usage)error=(await login.failure(null))?.details()??null;}
+      catch(e){error=(await login.failure(e))?.details()??(failureText(e)||'积分查询失败');}
       return {models,usage,error};
-    }finally{clearTimeout(timer);queue.close();warm?.close();controller.abort();}
+    }catch(e){throw await login?.failure(e)??e;}
+    finally{clearTimeout(timer);queue.close();warm?.close();controller.abort();}
   };
   let models=null,account=null,accountError=null;
   if(source==='qoder'){
@@ -65,11 +70,15 @@ try{
     // then store a Chinese reason instead of the opaque Node text.
     const withNetworkRetry=async fn=>{for(let attempt=0;;attempt++){try{return await fn();}catch(e){if(attempt<2&&isTransientAccountNetworkError(e)){await new Promise(resolve=>setTimeout(resolve,1200));continue;}throw e;}}};
     const cfg=config(workbuddyEnvironment(dir)),client=new Client();const auth=new AuthManager({...cfg,refresh:c=>client.refreshToken(c)}),credential=await withNetworkRetry(()=>auth.get());
-    if(action==='catalog')models=await withNetworkRetry(()=>client.fetchModels(credential,AbortSignal.timeout(25000),{allModels:true}));
+    if(action==='catalog')try{models=await withNetworkRetry(()=>client.fetchModels(credential,AbortSignal.timeout(25000),{allModels:true}));}
+    catch(e){throw await auth.noteFailure?.(e,credential)??e;}
     let credits=null,checkin=null;
-    try{credits=await withNetworkRetry(()=>client.fetchCredits(credential));}catch(e){accountError=workbuddyAccountError(e);}
+    try{credits=await withNetworkRetry(()=>client.fetchCredits(credential));}catch(e){accountError=(await auth.noteFailure?.(e,credential))?.details()??workbuddyAccountError(e);}
     // Check-in is optional; a failure there leaves only that field null.
-    try{checkin=await client.fetchCheckinStatus(credential);}catch{}
+    if(!accountError?.login_state)try{checkin=await client.fetchCheckinStatus(credential);}catch(e){
+      const failure=await auth.noteFailure?.(e,credential);
+      if(!credits)accountError=failure?.details()??accountError;
+    }
     account=credits||checkin?{credits,checkin}:null;
   }else throw new Error('Unknown source');
   process.stdout.write(JSON.stringify({type:'result',ok:true,value:{models,account,accountError}})+'\n');

@@ -10,7 +10,9 @@ export function config(env=process.env) {
   const prewarmMs=number('WORKBUDDY_PREWARM_MS',600000,0,2147483647);
   const prunedHistoryReuseRatio=Number(env.WORKBUDDY_PRUNED_HISTORY_REUSE_RATIO??0.6);if(!Number.isFinite(prunedHistoryReuseRatio)||prunedHistoryReuseRatio<0||prunedHistoryReuseRatio>1)throw new Error('Invalid WORKBUDDY_PRUNED_HISTORY_REUSE_RATIO');
   return {version:'0.3.2',toolMode,prunedHistoryReuseRatio,root:ROOT,runtime:resolve(env.WORKBUDDY_RUNTIME_DIR??join(ROOT,'.runtime')),reports:resolve(env.WORKBUDDY_REPORTS_DIR??join(ROOT,'reports')),cliPath:env.WORKBUDDY_CLI,
+    installEnv:{LOCALAPPDATA:env.LOCALAPPDATA,ProgramFiles:env.ProgramFiles,'ProgramFiles(x86)':env['ProgramFiles(x86)']},
     authFile:env.WORKBUDDY_AUTH_FILE??candidates.find(existsSync)??candidates[0],
+    authFiles:env.WORKBUDDY_AUTH_FILE?[env.WORKBUDDY_AUTH_FILE]:[...new Set(candidates)],
     upstreamModel:env.WORKBUDDY_MODEL??'deepseek-v4.1-flash',
     port:number('WORKBUDDY_PORT',8647,1024,65535),timeoutMs:number('WORKBUDDY_TIMEOUT_MS',1200000,1000,1800000),
     // Silence while the model request is in flight; the total deadline stays the hard cap.

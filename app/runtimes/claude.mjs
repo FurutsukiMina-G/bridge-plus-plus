@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {launch,JsonLines,stopProcess} from '../core/process.mjs';
 import {RuntimeLifecycle} from '../core/lifecycle.mjs';
 import {failureText,failureValue,runtimeReason} from '../services/failure-details.mjs';
-import {createClaudeReviewer} from './claude-review.mjs';
+import {createClaudeReviewer,reviewAuthority} from './claude-review.mjs';
 import {CLAUDE_AUTO_REVIEW_NATIVES} from '../services/runtime-permissions.mjs';
 import {rulesDocument,writeRulesFile} from '../services/agent-rules.mjs';
 import {commandView} from '../services/slash-commands.mjs';
@@ -41,11 +41,14 @@ const CLAUDE_DROPPED_NAMES=new Set(CLAUDE_DROPPED_ENV),CLAUDE_DROPPED_PREFIXES=[
 const claudeDropped=key=>{const upper=key.toUpperCase();return CLAUDE_DROPPED_NAMES.has(upper)||CLAUDE_DROPPED_PREFIXES.some(prefix=>upper.startsWith(prefix))||/^(ANTHROPIC_|CLAUDE|MCP_|OTEL_)/i.test(key);};
 const CLAUDE_OPTIONAL_OUTPUT_ENV={CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION:'0',CLAUDE_CODE_ENABLE_AWAY_SUMMARY:'0'};
 
-export function claudeLaunchSettings(options){
+export function claudeLaunchSettings(options,{platform=process.platform}={}){
   const {session,variant,endpoint,permissionMode,configDir,resume}=options,selection=options.selection??session.selection??{},model=options.model??{};
   const env={...process.env};for(const key of Object.keys(env))if(claudeDropped(key))delete env[key];
+  // Native shell tool selection: ask for the PowerShell tool on Windows; every
+  // version keeps its native Bash registration as the fallback.
+  const shellEnv=platform==='win32'?{CLAUDE_CODE_USE_POWERSHELL_TOOL:'1'}:{};
   Object.assign(env,{CLAUDE_CONFIG_DIR:configDir,ANTHROPIC_BASE_URL:String(endpoint.baseURL).replace(/\/v1\/?$/,''),ANTHROPIC_AUTH_TOKEN:endpoint.key,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',DISABLE_TELEMETRY:'1',DISABLE_ERROR_REPORTING:'1',DISABLE_AUTOUPDATER:'1',DISABLE_LOGIN_COMMAND:'1',CLAUDE_CODE_DISABLE_LAUNCHER_SIGN_IN:'1',CLAUDE_CODE_ATTRIBUTION_HEADER:'0',CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:'1',CLAUDE_CODE_DISABLE_CRON:'1'});
-  Object.assign(env,CLAUDE_OPTIONAL_OUTPUT_ENV);
+  Object.assign(env,CLAUDE_OPTIONAL_OUTPUT_ENV,shellEnv);
   // Loopback must never go through a user proxy: the gateway is always local.
   const mergeNoProxy=value=>{const items=String(value??'').split(',').map(item=>item.trim()).filter(Boolean);for(const item of ['127.0.0.1','localhost','::1'])if(!items.includes(item))items.push(item);return items.join(',');};
   env.NO_PROXY=mergeNoProxy(env.NO_PROXY??env.no_proxy);env.no_proxy=env.NO_PROXY;
@@ -62,7 +65,7 @@ export function claudeLaunchSettings(options){
   if(permissionMode!=null){const mode=claudePermissionNative(permissionMode,options.runtime);args.push('--permission-mode',mode);if(mode==='bypassPermissions')args.push('--allow-dangerously-skip-permissions');}
   // A tool executor keeps no memory of its own between sessions: the model would otherwise spend requests
   // (and permission prompts outside the project) writing memory files into Bridge++'s private config.
-  args.push('--settings',JSON.stringify({skipWebFetchPreflight:true,autoMemoryEnabled:false,model:variant.id,env:{...controlled,...CLAUDE_OPTIONAL_OUTPUT_ENV}}));
+  args.push('--settings',JSON.stringify({skipWebFetchPreflight:true,autoMemoryEnabled:false,model:variant.id,env:{...controlled,...CLAUDE_OPTIONAL_OUTPUT_ENV,...shellEnv}}));
   return {args,env};
 }
 
@@ -185,11 +188,12 @@ export class ClaudeAdapter extends RuntimeLifecycle {
     await this.emit({type:'approval',approvalId:id,name:request.display_name??request.tool_name,data:request,choices});
   }
   // The reviewer sees what the user would: the tool input, this round's request and the agent's latest words.
-  reviewContext(request){return {project:this.project?.path??'',cwd:request?.cwd??this.project?.path??'',userRequest:(this.lastUserRequest??'').slice(-2000),agentText:(this.roundText??'').slice(-800)};}
+  reviewContext(request){return {project:this.project?.path??'',cwd:request?.cwd??this.project?.path??'',userRequest:this.lastUserRequest??'',taskRevision:this.reviewTask,permissionPolicy:[this.permissionMode,this.reviewPolicy??0],agentText:(this.roundText??'').slice(-800)};}
   async reviewRequest(id,m,request,choices){
     const entry={id,message:m,request,choices,controller:new AbortController(),settled:false};this.reviews.set(m.request_id,entry);
+    const context=this.reviewContext(request);
     let verdict;
-    try{verdict=await this.reviewer.review(request,this.reviewContext(request),entry.controller.signal);}
+    try{verdict=await this.reviewer.review(request,context,entry.controller.signal);}
     catch(error){
       if(entry.settled)return;
       if(entry.controller.signal.aborted){this.cancelReview(entry);return;}
@@ -200,6 +204,7 @@ export class ClaudeAdapter extends RuntimeLifecycle {
     // slow reviewer ignored the abort and returned a verdict anyway.
     if(entry.controller.signal.aborted){this.cancelReview(entry);return;}
     if(this.requests.get(id)!==m||this.permissionMode!=='auto-review')return;
+    if(reviewAuthority(context)!==reviewAuthority(this.reviewContext(request)))verdict={decision:'ask',risk:'medium',reason:'审查期间授权上下文已更新，请人工确认'};
     if(verdict.decision==='allow'){
       this.requests.delete(id);this.toolResponse(m.request_id,{behavior:'allow',updatedInput:request.input??{}});
       await this.emit({type:'notice',source:'auto-review',text:`自动审查已允许：${request.tool_name??''} · ${reviewTarget(request)} — ${verdict.reason}`});return;
@@ -208,7 +213,7 @@ export class ClaudeAdapter extends RuntimeLifecycle {
       this.requests.delete(id);this.toolResponse(m.request_id,{behavior:'deny',message:`Bridge++ 自动审查拒绝了这个操作：${verdict.reason}。如果确实需要，请先向用户说明理由，由用户决定。`});
       await this.emit({type:'notice',source:'auto-review',text:`自动审查已拒绝：${request.tool_name??''} · ${reviewTarget(request)} — ${verdict.reason}`});return;
     }
-    await this.emit({type:'approval',approvalId:id,name:request.display_name??request.tool_name,data:{...request,review:{decision:verdict.decision,risk:verdict.risk,reason:verdict.reason}},choices});
+    await this.emit({type:'approval',approvalId:id,name:request.display_name??request.tool_name,data:{...request,review:{decision:verdict.decision,risk:verdict.risk,reason:verdict.reason,...verdict.login_state?{code:verdict.code,origin:verdict.origin,login_state:verdict.login_state,automatic_retry:false}:{}}},choices});
   }
   cancelReview(entry){
     entry.settled=true;if(this.requests.get(entry.id)!==entry.message)return;this.requests.delete(entry.id);
@@ -238,11 +243,12 @@ export class ClaudeAdapter extends RuntimeLifecycle {
       if(choice!=='approve')throw new Error('Claude Code 提问只支持回答或拒绝');const input=request.input??{};this.toolResponse(message.request_id,{behavior:'allow',updatedInput:{...input,answers:answer?.answers??{},...(answer?.annotations?{annotations:answer.annotations}:{})}});this.requests.delete(id);return;
     }
     if(!['approve','approve-session'].includes(choice))throw new Error('未知 Claude Code 授权选择');if(choice==='approve-session'&&!request.permission_suggestions?.length)throw new Error('此工具没有会话级授权建议');
+    if(choice==='approve-session')this.reviewPolicy=(this.reviewPolicy??0)+1;
     this.toolResponse(message.request_id,{behavior:'allow',updatedInput:request.input??{},...(choice==='approve-session'?{updatedPermissions:request.permission_suggestions.map(item=>({...item,destination:'session'}))}:{})});this.requests.delete(id);
   }
-  async prompt(text,attachments=[]){await this.ensureStarted();this.checkOpen();if(this.running)throw new Error('Claude Code 当前仍在执行');if(this.commandDiscovery&&this.commandInput!==true){const rules=await this.agentRules?.injection();await writeRulesFile(join(this.configDir,'CLAUDE.md'),rulesDocument(rules?.text??''));if(rules?.version)await this.saveNative(this.session.nativeId,{rulesVersion:rules.version});this.commandDiscovery=false;}const content=await claudeContent(text,attachments);this.localCommandText=false;this.cancelled=false;this.running=true;this.lastUserRequest=typeof text==='string'?text.slice(-2000):'';this.roundText='';this.send({type:'user',session_id:'',message:{role:'user',content},parent_tool_use_id:null,uuid:randomUUID()});}
+  async prompt(text,attachments=[]){await this.ensureStarted();this.checkOpen();if(this.running)throw new Error('Claude Code 当前仍在执行');if(this.commandDiscovery&&this.commandInput!==true){const rules=await this.agentRules?.injection();await writeRulesFile(join(this.configDir,'CLAUDE.md'),rulesDocument(rules?.text??''));if(rules?.version)await this.saveNative(this.session.nativeId,{rulesVersion:rules.version});this.commandDiscovery=false;}const content=await claudeContent(text,attachments);this.localCommandText=false;this.cancelled=false;this.running=true;this.reviewTask=(this.reviewTask??0)+1;this.lastUserRequest=typeof text==='string'?text:'';this.roundText='';this.send({type:'user',session_id:'',message:{role:'user',content},parent_tool_use_id:null,uuid:randomUUID()});}
   async steer(text,attachments=[],id=randomUUID()){
-    this.checkOpen();if(!this.running)throw new Error('原生轮次尚未开始或已经结束');this.lastUserRequest=typeof text==='string'?text.slice(-2000):'';const content=await claudeContent(text,attachments);this.checkOpen();if(!this.running)throw new Error('原生轮次尚未开始或已经结束');
+    this.checkOpen();if(!this.running)throw new Error('原生轮次尚未开始或已经结束');this.reviewTask=(this.reviewTask??0)+1;this.lastUserRequest=typeof text==='string'?text:'';const content=await claudeContent(text,attachments);this.checkOpen();if(!this.running)throw new Error('原生轮次尚未开始或已经结束');
     const admitted=new Promise((resolve,reject)=>{const timer=setTimeout(()=>{const error=new Error('等待 Claude Code 确认插话超时');error.nativeAdmissionUnknown=true;reject(error);},5000);this.steers.set(id,{id,state:'pending',resolve,reject,timer});});
     try{this.send({type:'user',session_id:'',message:{role:'user',content},parent_tool_use_id:null,uuid:id});}catch(error){const row=this.steers.get(id);if(row){clearTimeout(row.timer);this.steers.delete(id);}throw error;}return admitted;
   }
@@ -254,7 +260,7 @@ export class ClaudeAdapter extends RuntimeLifecycle {
     for(const id of removed)this.steers.delete(id);
     return removed;
   }
-  async setPermissionMode(mode){const native=claudePermissionNative(mode,this.runtime);if(!native)throw new Error('未知 Claude Code 权限模式');await this.ensureStarted();await this.control('set_permission_mode',{mode:native});this.permissionMode=mode;await this.settleReviews(mode);}
+  async setPermissionMode(mode){const native=claudePermissionNative(mode,this.runtime);if(!native)throw new Error('未知 Claude Code 权限模式');await this.ensureStarted();await this.control('set_permission_mode',{mode:native});this.permissionMode=mode;this.reviewPolicy=(this.reviewPolicy??0)+1;await this.settleReviews(mode);}
   async close(){
     if(this.closing)return this.closing;this.closed=true;this.running=false;this.ready=false;for(const entry of this.reviews.values()){entry.settled=true;entry.controller.abort(new Error('Claude Code 原生连接已关闭'));}this.reviews.clear();this.requests.clear();this.rejectControls(new Error('Claude Code 原生连接已关闭'));for(const row of this.steers.values()){clearTimeout(row.timer);row.reject(new Error('Claude Code 原生连接已关闭'));}this.steers.clear();
     this.closing=(async()=>{const child=this.child;if(!child)return;if(child.exitCode!==null||child.signalCode)return;try{child.stdin.end();}catch{}await new Promise(resolve=>{let done=false;const finish=()=>{if(done)return;done=true;clearTimeout(timer);child.off('close',finish);resolve();};const timer=setTimeout(finish,3000);child.once('close',finish);});if(child.exitCode===null&&!child.signalCode)await stopProcess(child);})();return this.closing;

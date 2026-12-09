@@ -1,6 +1,7 @@
 import {randomUUID,createHash} from 'node:crypto';
 import {assertSamplingSupported} from './request-settings.mjs';
 import {historyText} from './history-content.mjs';
+import {failureDetails} from './failure-details.mjs';
 const aliasFor=(namespace,name)=>{const value=namespace?`${namespace}__${name}`:name;return value.length<=64?value:`tool_${createHash('sha256').update(value).digest('hex').slice(0,24)}`;};
 export function responseTools(items){const tools=[],mapping={};const walk=(items,namespace)=>{for(const t of items){if(t.type==='namespace'){walk(t.tools??[],namespace?`${namespace}.${t.name}`:t.name);continue;}const serverOnly=!['function','custom'].includes(t.type),originalName=t.name??t.type;const name=aliasFor(namespace,serverOnly?`awb_native_${originalName}`:originalName);if(mapping[name])throw new Error('Ambiguous tool namespace');mapping[name]={type:serverOnly?'server-only':t.type,name:originalName,...namespace?{namespace}:{}};if(serverOnly)continue;const parameters=serverOnly?{type:'object',properties:{query:{type:'string'}},additionalProperties:true}:t.type==='custom'?{type:'object',properties:{input:{type:'string',description:'Exact native tool input. Preserve the complete original text.'}},required:['input'],additionalProperties:false}:t.parameters??{type:'object',properties:{}};tools.push({type:'function',function:{name,description:serverOnly?`Native Codex service capability ${originalName}. This first-party server tool requires the original Codex model connection. If the user needs it, explain the native-connection requirement rather than calling this capability through the bridge.`:(t.description??'')+(t.type==='custom'&&t.format?.definition?`\nNative input grammar:\n${t.format.definition}`:''),parameters,...t.strict!==undefined?{strict:t.strict}:{}}});}};walk(items??[]);return {tools,mapping};}
 
@@ -12,19 +13,11 @@ export function responseToChat(body,{images=false}={}){
   const unavailable=Object.values(mapping).filter(t=>t.type==='server-only').map(t=>t.name).sort();if(unavailable.length)messages.push({role:'system',content:'These native service capabilities require the original model connection and are unavailable through this bridge: '+unavailable.join(', ')+'. Explain this boundary if needed; do not claim they were executed.'});
   const input=typeof body.input==='string'?[{role:'user',content:body.input}]:body.input;
   if(!Array.isArray(input))throw new Error('Responses input must be a string or item array');
-  const pictures=[];
-  const flushPictures=()=>{if(pictures.length)messages.push({role:'user',content:pictures.splice(0)});};
   for(const item of input){
     const toolOutput=item.type==='function_call_output'||item.type==='custom_tool_call_output';
-    if(!toolOutput&&item.type!=='reasoning')flushPictures();
     if(item.type==='function_call'||item.type==='custom_tool_call'){const last=messages.at(-1),call={id:item.call_id,type:'function',function:{name:aliasFor(item.namespace,item.name),arguments:item.type==='custom_tool_call'?JSON.stringify({input:item.input??''}):item.arguments??'{}'}};if(last?.role==='assistant'&&last.content===null)last.tool_calls.push(call);else messages.push({role:'assistant',content:null,tool_calls:[call]});}
     else if(toolOutput){
-      const content=textParts(item.output,images);
-      if(Array.isArray(content)){
-        const returnedImages=content.filter(part=>part.type==='image_url'),text=content.filter(part=>part.type==='text').map(part=>part.text).join('\n');
-        messages.push({role:'tool',tool_call_id:item.call_id,content:text.trim()?text:'Images returned in the next user message.'});
-        pictures.push({type:'text',text:`Images returned by tool call ${item.call_id}:`},...returnedImages);
-      }else messages.push({role:'tool',tool_call_id:item.call_id,content});
+      messages.push({role:'tool',tool_call_id:item.call_id,content:textParts(item.output,images)});
     }
     else if(item.type==='reasoning'){/* Provider-specific encrypted thinking cannot be replayed to a different provider. */}
     else if(['compaction','compacted'].includes(item.type)){
@@ -41,7 +34,6 @@ export function responseToChat(body,{images=false}={}){
     else if(item.type==='message'||item.role){if(!['user','assistant','system','developer'].includes(item.role))throw new Error('Unknown Responses message role');messages.push({role:item.role,content:textParts(item.content,images&&item.role==='user')});}
     else throw new Error(`Unsupported Responses input item: ${item.type}`);
   }
-  flushPictures();
   let choice=body.tool_choice;if(['function','custom'].includes(choice?.type))choice={type:'function',function:{name:aliasFor(choice.namespace,choice.name)}};
   return {model:body.model,messages,stream:true,stream_options:{include_usage:true},bridge_tool_mapping:mapping,...omitted.size?{bridge_omitted_media:[...omitted]}:{},...(body.prompt_cache_key?{prompt_cache_key:body.prompt_cache_key}:{}),...(tools.length?{tools}:{}),...choice?{tool_choice:choice}:{},...body.max_output_tokens?{max_tokens:body.max_output_tokens}:{},...body.reasoning?.effort?{reasoning_effort:body.reasoning.effort}:{},...body.parallel_tool_calls!==undefined?{parallel_tool_calls:body.parallel_tool_calls}:{}};
 }
@@ -52,7 +44,7 @@ export class ResponseProjection {
   envelope(status='in_progress'){return {id:this.id,object:'response',created_at:this.created,status,model:this.model,output:this.output,...this.usage?{usage:this.usage}:{},error:null,incomplete_details:null};}
   start(){this.event('response.created',{response:this.envelope()});this.event('response.in_progress',{response:this.envelope()});}
   add(item){const index=this.output.length;this.output.push(item);this.event('response.output_item.added',{output_index:index,item:structuredClone(item)});return index;}
-  accept(chunk){if(chunk.error)throw new Error(chunk.error.message??'Upstream model error');if(chunk.usage){const u=chunk.usage;this.usage={input_tokens:u.prompt_tokens??null,output_tokens:u.completion_tokens??null,total_tokens:u.total_tokens??null,...Number.isFinite(u.prompt_tokens_details?.cached_tokens)?{input_tokens_details:{cached_tokens:u.prompt_tokens_details.cached_tokens}}:{},...Number.isFinite(u.completion_tokens_details?.reasoning_tokens)?{output_tokens_details:{reasoning_tokens:u.completion_tokens_details.reasoning_tokens}}:{}};}
+  accept(chunk){if(chunk.error)throw Object.assign(new Error(chunk.error.message??'Upstream model error'),{details:chunk.error});if(chunk.usage){const u=chunk.usage;this.usage={input_tokens:u.prompt_tokens??null,output_tokens:u.completion_tokens??null,total_tokens:u.total_tokens??null,...Number.isFinite(u.prompt_tokens_details?.cached_tokens)?{input_tokens_details:{cached_tokens:u.prompt_tokens_details.cached_tokens}}:{},...Number.isFinite(u.completion_tokens_details?.reasoning_tokens)?{output_tokens_details:{reasoning_tokens:u.completion_tokens_details.reasoning_tokens}}:{}};}
     for(const choice of chunk.choices??[]){const d=choice.delta??{};
       if(d.reasoning_content){if(this.reasoning===null){this.reasoning=this.add({id:`rs_${randomUUID()}`,type:'reasoning',summary:[{type:'summary_text',text:''}]});this.event('response.reasoning_summary_part.added',{item_id:this.output[this.reasoning].id,output_index:this.reasoning,summary_index:0,part:{type:'summary_text',text:''}});}const item=this.output[this.reasoning];item.summary[0].text+=d.reasoning_content;this.event('response.reasoning_summary_text.delta',{item_id:item.id,output_index:this.reasoning,summary_index:0,delta:d.reasoning_content});}
       if(d.content){if(this.text===null){this.text=this.add({id:`msg_${randomUUID()}`,type:'message',status:'in_progress',role:'assistant',content:[{type:'output_text',text:'',annotations:[]}]});this.event('response.content_part.added',{item_id:this.output[this.text].id,output_index:this.text,content_index:0,part:{type:'output_text',text:'',annotations:[]}});}const item=this.output[this.text];item.content[0].text+=d.content;this.event('response.output_text.delta',{item_id:item.id,output_index:this.text,content_index:0,delta:d.content});}
@@ -77,12 +69,16 @@ export class ResponseProjection {
     this.completed=true;const result={...this.envelope(limited?'incomplete':'completed'),incomplete_details:limited?{reason:'max_output_tokens'}:null};
     this.event(limited?'response.incomplete':'response.completed',{response:result});return result;
   }
-  fail(error){this.event('response.failed',{response:{...this.envelope('failed'),error:{code:'upstream_error',message:error.message}}});}
+  fail(error){this.event('response.failed',{response:{...this.envelope('failed'),error:error.login_state?error:{code:'upstream_error',message:error.message}}});}
 }
 export async function responsesRoute(body,res,upstream,signal,options={}){
   let chat;try{chat=responseToChat(body,options);}catch(e){const error={message:e.message,type:'invalid_request_error'};options.onFailure?.(error,400);res.writeHead(400,{'content-type':'application/json'});res.end(JSON.stringify({error}));return;}
   const response=await upstream(chat,signal);if(!response.ok){const text=await response.text();let error;try{error=JSON.parse(text).error;}catch{}if(error)options.onFailure?.(error,response.status);res.writeHead(response.status,{'content-type':'application/json'});res.end(text);return;}
   const streaming=body.stream===true,events=[];if(streaming)res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-store'});
   const project=new ResponseProjection(body.model,event=>{if(streaming&&!res.destroyed)res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);},chat.bridge_tool_mapping);
-  try{project.start();let done=false;for await(const data of sse(response.body)){if(data==='[DONE]'){done=true;break;}project.accept(JSON.parse(data));}if(!done)throw new Error('Upstream SSE missing [DONE]');const result=project.finish();if(!streaming){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(result));}else res.end();}catch(e){if(!res.destroyed)options.onFailure?.({code:'response_projection_failed',message:e.message},502);if(streaming){project.fail(e);res.end();}else{res.writeHead(502,{'content-type':'application/json'});res.end(JSON.stringify({error:{message:e.message}}));}}
+  try{project.start();let done=false;for await(const data of sse(response.body)){if(data==='[DONE]'){done=true;break;}project.accept(JSON.parse(data));}if(!done)throw new Error('Upstream SSE missing [DONE]');const result=project.finish();if(!streaming){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(result));}else res.end();}catch(e){
+    const details=failureDetails(e.details??e),login=!!details.login_state,status=login?503:502;
+    if(!res.destroyed)options.onFailure?.(login?details:{code:'response_projection_failed',message:e.message},status);
+    if(streaming){project.fail(login?details:e);res.end();}else{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify({error:login?details:{message:e.message}}));}
+  }
 }

@@ -25,6 +25,38 @@ const controlAdapter=(permissionMode='ask',running=true)=>{const events=[],write
 // Windows env names are case-insensitive; assert on the effective value.
 const envOf=(map,key)=>map[Object.keys(map).find(name=>name.toUpperCase()===key.toUpperCase())??key];
 
+test('Claude requests native PowerShell on Windows and preserves Bash',()=>{
+  const polluted={CLAUDE_CODE_USE_POWERSHELL_TOOL:'0',claude_code_use_powershell_tool:'0',Claude_Code_Use_PowerShell_Tool:'0'};
+  const saved=Object.fromEntries(Object.keys(polluted).map(key=>[key,process.env[key]]));
+  Object.assign(process.env,polluted);
+  try{
+    for(const runtimeVersion of ['2.1.322','2.1.335','2.0.9',undefined]){
+      const base=options();base.runtime={executable:'claude.exe',...(runtimeVersion?{version:runtimeVersion}:{})};
+      for(const platform of ['win32','linux','darwin']){
+        const {args,env}=claudeLaunchSettings(base,{platform}),settings=JSON.parse(args[args.indexOf('--settings')+1]);
+        if(platform==='win32'){
+          assert.equal(env.CLAUDE_CODE_USE_POWERSHELL_TOOL,'1',`${runtimeVersion} env`);
+          assert.equal(settings.env.CLAUDE_CODE_USE_POWERSHELL_TOOL,'1',`${runtimeVersion} settings`);
+          for(const key of Object.keys(env))if(key!=='CLAUDE_CODE_USE_POWERSHELL_TOOL'&&key.toUpperCase()==='CLAUDE_CODE_USE_POWERSHELL_TOOL')assert.fail(`inherited ${key} survived`);
+        }else{
+          assert.equal(envOf(env,'CLAUDE_CODE_USE_POWERSHELL_TOOL'),undefined);
+          assert.equal(envOf(settings.env,'CLAUDE_CODE_USE_POWERSHELL_TOOL'),undefined);
+        }
+        // Bash stays natively registered: the only deny is the existing ScheduleWakeup.
+        assert.equal(args[args.indexOf('--disallowedTools')+1],'ScheduleWakeup');
+        assert.equal(args[args.indexOf('--session-id')+1],base.session.id);
+      }
+    }
+    const resumed=options();resumed.session.nativeId='native-existing';resumed.resume=true;
+    const resumedLaunch=claudeLaunchSettings(resumed,{platform:'win32'}),resumedFlags=JSON.parse(resumedLaunch.args[resumedLaunch.args.indexOf('--settings')+1]);
+    assert.equal(resumedFlags.env.CLAUDE_CODE_USE_POWERSHELL_TOOL,'1');
+    assert.equal(resumedLaunch.env.CLAUDE_CODE_USE_POWERSHELL_TOOL,'1');
+    assert.equal(resumedLaunch.args[resumedLaunch.args.indexOf('--resume')+1],'native-existing');
+  }finally{
+    for(const [key,value]of Object.entries(saved)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
+  }
+});
+
 test('Claude launch settings isolate credentials, force the gateway and map every permission mode',async t=>{
   const polluted={ANTHROPIC_API_KEY:'inherited-secret',ANTHROPIC_BASE_URL:'https://api.anthropic.com',CLAUDECODE:'1',CLAUDE_CODE_OAUTH_SCOPES:'synthetic',MCP_TOKEN:'synthetic',OTEL_EXPORTER:'synthetic',CLAUDE_SYNTHETIC:'synthetic',CLAUDE_CODE_MESSAGING_SOCKET:'synthetic-socket',claude_code_session_id:'synthetic-session',USE_LOCAL_OAUTH:'1',AWS_BEARER_TOKEN_BEDROCK:'synthetic-bedrock',DISABLE_PROMPT_CACHING_SONNET:'1',ENABLE_CLAUDEAI_MCP_SERVERS:'1',USER_TYPE:'synthetic-user',VERTEX_REGION_CLAUDE_X:'synthetic-region',MAX_THINKING_TOKENS:'32768'};
   const kept={PATH:'synthetic-path-entry',JAVA_HOME:'synthetic-java-home',DISABLE_ESLINT_PLUGIN:'synthetic-eslint',HTTP_PROXY:'http://127.0.0.1:9',NO_PROXY:'synthetic.internal'};

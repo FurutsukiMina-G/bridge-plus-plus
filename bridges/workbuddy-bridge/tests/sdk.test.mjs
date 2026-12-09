@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,mkdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {SdkTransport,sdkOptions,LEAN_RUNTIME_ENV} from '../src/sdk-transport.mjs';
+import {config} from '../src/config.mjs';
+import {MANIFEST_NAME} from '../src/windows-install.mjs';
 const model='deepseek-v4.1-flash';const credential={accessToken:'fake-access',refreshToken:'fake-refresh',uid:'fake',domain:'www.workbuddy.cn'};
 async function fixture(t,run){const runtime=await mkdtemp(join(tmpdir(),'wb-sdk-'));t.after(()=>rm(runtime,{recursive:true,force:true}));return new SdkTransport({runtime,cliPath:process.execPath},{get:async()=>credential},{run});}
 const body={model,messages:[{role:'system',content:'You are an AI agent powered by DeepSeek Harness.'},{role:'user',content:'test'}],max_tokens:100,reasoning_effort:'low'};
@@ -65,4 +67,33 @@ test('invalid second DSML call dispatches nothing; reported usage and private re
   assert.match(wire,/invalid_tool_arguments/);assert.match(wire,/"prompt_tokens":7892/);assert.ok(!wire.includes('"tool_calls":['));assert.ok(!wire.includes('[DONE]'));
   assert.ok(!wire.includes("I'll start by reading"));
   const file=transport.metrics.lastFailure.evidenceFile;const evidence=JSON.parse(await readFile(file,'utf8'));assert.equal(evidence.requestId,'local-regression');assert.equal(evidence.result,dsml);assert.ok(!JSON.stringify(evidence).includes(credential.accessToken));
+});
+const putFile=async(file,text='fixture')=>{await mkdir(dirname(file),{recursive:true});await writeFile(file,text);};
+async function layoutFixture(t){
+  const base=await mkdtemp(join(tmpdir(),'wb-sdk-layout-'));t.after(()=>rm(base,{recursive:true,force:true}));
+  const local=join(base,'local'),programFiles=join(base,'pf'),root=join(local,'Programs','WorkBuddy');
+  const version=async name=>{
+    const directory=join(root,'versions',name),cli=join(directory,'resources','app.asar.unpacked','cli','dist','codebuddy-lite-wb.mjs');
+    await putFile(join(directory,MANIFEST_NAME),JSON.stringify({version:name,executable:'WorkBuddy-app.exe'}));
+    await putFile(join(directory,'WorkBuddy-app.exe'));await putFile(cli);return {directory,cli};
+  };
+  return {base,root,env:{LOCALAPPDATA:local,ProgramFiles:programFiles,'ProgramFiles(x86)':join(programFiles,'x86')},version};
+}
+test('SDK points at the selected versioned CLI and honors explicit CLI',{skip:process.platform!=='win32'},async t=>{
+  const f=await layoutFixture(t),older=await f.version('5.12.3'),newer=await f.version('5.13.0');
+  const options=env=>sdkOptions(config(env),credential,body,tmpdir(),new AbortController(),()=>{});
+  assert.equal(options(f.env).env.WORKBUDDY_BRIDGE_ACTUAL_CLI,newer.cli);
+  // A healthy record wins even though a newer completed version exists.
+  await putFile(join(f.root,'activation.record'),'WB-ACTIVATION-1\n1\nhealthy\n5.12.3\n-\n0');
+  assert.equal(options(f.env).env.WORKBUDDY_BRIDGE_ACTUAL_CLI,older.cli);
+  // An explicit CLI overrides the discovered layout.
+  assert.equal(options({...f.env,WORKBUDDY_CLI:newer.cli}).env.WORKBUDDY_BRIDGE_ACTUAL_CLI,newer.cli);
+  const missing=()=>options({...f.env,WORKBUDDY_CLI:join(f.base,'missing-cli.mjs')});
+  assert.throws(missing,error=>error.code==='runtime_missing');
+  // A directory is not a runnable CLI.
+  const directoryCli=join(f.base,'cli-dir');await mkdir(directoryCli,{recursive:true});
+  assert.throws(()=>options({...f.env,WORKBUDDY_CLI:directoryCli}),error=>error.code==='runtime_missing');
+  // The active layout lost its CLI resources: report that, never borrow another version.
+  await rm(older.cli);
+  assert.throws(()=>options(f.env),error=>error.code==='runtime_missing');
 });

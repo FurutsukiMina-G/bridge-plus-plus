@@ -40,6 +40,29 @@ test('serial handler entry still binds by name and input',async()=>{
   }finally{pool.closeAll();}
 });
 
+for(const change of ['required','pinned','parallel','reasoning','max_tokens','max_completion_tokens'])test(`Qoder regenerates an identical history after changing ${change}`,async()=>{
+  const runtimes:FakeRuntime[]=[];const pool=new QoderPool(nativeConfig(),fakeStarter(runtimes));
+  const request=toolRequest(twoTools);
+  try{
+    const {pending}=await started(pool,request,runtimes);
+    runtimes[0]!.final('first');
+    assert.equal((await pending).reply.content,'first');
+    assert.equal((await pool.infer(request)).report.stage,'native_replay');
+    const changed={...request,
+      ...(change==='required'?{tool_choice:'required'}:change==='pinned'?{tool_choice:{type:'function',function:{name:'Read'}}}:change==='parallel'?{parallel_tool_calls:false}:{}),
+      ...(change==='max_tokens'?{max_tokens:300}:change==='max_completion_tokens'?{max_completion_tokens:300}:{})};
+    const next=pool.infer(changed,change==='reasoning'?{reasoningEffort:'high'}:{});
+    await Promise.race([next.then(value=>assert.notEqual(value.report.stage,'native_replay')),waitFor(()=>runtimes[1]?.prompts.length===1)]);
+    const runtime=runtimes[1]!;
+    if(change==='required'||change==='pinned')await runtime.toolStep([{id:'new-call',name:'Read',input:{path:'fixture.txt'}}]);
+    else runtime.final('second');
+    const result=await next;
+    assert.equal(result.report.native.rebuild_reason,'request_contract_changed');
+    assert.equal(result.reply.kind,['required','pinned'].includes(change)?'tool_calls':'final');
+    if(change.startsWith('max_'))assert.equal(runtime.options.extraArgs['max-output-tokens'],'300');
+  }finally{pool.closeAll();}
+});
+
 test('oversized results return receipts, stop after the last PostToolUse and push full output',async()=>{
   const runtimes:FakeRuntime[]=[];const pool=new QoderPool(nativeConfig({nativeResultCharLimit:20}),fakeStarter(runtimes));const request=toolRequest();
   try{

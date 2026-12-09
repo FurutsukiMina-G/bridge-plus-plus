@@ -56,14 +56,50 @@ export class DshAdapter extends RuntimeLifecycle {
   }
   async content(text,attachments=[]){return [...(text?[{type:'text',text}]:[]),...await Promise.all(attachments.map(async a=>{if(a.kind!=='image')throw new Error('DSH 未核实支持此附件');return {type:'image',mediaType:a.mime,data:(await readFile(a.path)).toString('base64'),name:a.name};}))];}
   async steer(text,attachments=[],requestId=randomUUID()){
-    this.checkOpen();if(!this.running)throw new Error('DSH 原生轮次已经结束');
-    const content=await this.content(text,attachments);this.steers??=new Map();this.steers.set(requestId,{requestId,itemId:null});
+    this.checkOpen();if(!this.running||this.ending)throw new Error('DSH 原生轮次已经结束');
+    const content=await this.content(text,attachments);this.checkOpen();
+    if(!this.running||this.ending)throw new Error('DSH 原生轮次已经结束');
+    this.steers??=new Map();this.steers.set(requestId,{requestId,itemId:null});
     try{await this.host.rpc('session/prompt',{request:{sessionId:this.nativeId,requestId,mode:'steer',clientTimeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,content}});}
-    catch(error){if(!this.steers.has(requestId)||this.steers.get(requestId)?.itemId)return {};if(error.rpcRejected){this.steers.delete(requestId);throw error;}error.nativeAdmissionUnknown=true;throw error;}
+    catch(error){if(!this.steers.has(requestId)||this.steers.get(requestId)?.admitted)return {};if(error.rpcRejected){this.steers.delete(requestId);throw error;}error.nativeAdmissionUnknown=true;throw error;}
     return {};
   }
   async connectApprovals(){
     if(!this.approvalStream&&this.host.followApprovals){try{this.approvalStream=await this.host.followApprovals(this.nativeId,event=>this.enqueue(()=>this.emit(event)),(id,choice)=>this.enqueue(()=>this.emit({type:'approval-resolved',approvalId:id,...choice?{choice}:{}})),error=>this.enqueue(async()=>{this.approvalStream?.stop();this.approvalStream=null;await this.emit({type:'notice',text:'DSH 审批连接中断，请在完整工具界面处理：'+error.message});}));}catch(error){await this.emit({type:'notice',text:'DSH 审批接口不可用，请在完整工具界面处理：'+error.message});}this.checkOpen();}
+  }
+  async reconcileSteers(afterSeq){
+    const pending=[...(this.steers?.values()??[])].filter(row=>!row.admitted);
+    if(!pending.length)return;
+    const controller=new AbortController();
+    let timer;
+    const deadline=new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve();},1000);});
+    const reconcile=async()=>{
+      const options={signal:controller.signal,existingOnly:true};
+      const list=await this.host.rpc('session/list',{_request:{}},options);
+      controller.signal.throwIfAborted();
+      const projection=list.items?.find(row=>row.sessionId===this.nativeId)?.projections;
+      const inbox=projection?.values?.inbox;
+      const items=[...(inbox?.['next-step']??[]),...(inbox?.['next-turn']??[])];
+      const record=(requestId,itemId)=>{
+        const row=pending.find(entry=>entry.requestId===requestId);
+        if(row){row.admitted=true;if(itemId)row.itemId=itemId;}
+      };
+      for(const item of items)if(item.id)record(item.source?.rpcId,item.id);
+      const throughSeq=projection?.asOfSeq;
+      if(throughSeq>afterSeq&&pending.some(row=>!row.admitted)){
+        const page=await this.host.rpc('session/page',{request:{address:{kind:'session',sessionId:this.nativeId},throughSeq,maxMessages:120}},options);
+        controller.signal.throwIfAborted();
+        for(const entry of page.records??[]){
+          const event=entry.event??entry;
+          if(event.seq>afterSeq&&event.type==='user/message')record(event.data?.source?.rpcId);
+        }
+      }
+    };
+    try{await Promise.race([deadline,reconcile()]);}catch{/* Native admission has no positive evidence. */}
+    finally{clearTimeout(timer);}
+    for(const row of pending)if(!row.admitted&&this.steers.delete(row.requestId)){
+      await this.emit({type:'steer-state',steerId:row.requestId,state:'failed',manual:true,reason:'本轮已经结束，无法核实 DSH 是否接收插话。已保留，核对后可取回。'});
+    }
   }
   async prompt(text,attachments=[]){await this.ensureStarted();this.checkOpen();
     this.steers??=new Map((this.session.pendingSteers??[]).map(row=>[row.id,{requestId:row.id,itemId:null}]));
@@ -74,7 +110,7 @@ export class DshAdapter extends RuntimeLifecycle {
   async handleEvent(event){
     if(event.seq<=this.lastSeq)return;this.lastSeq=event.seq;if(!this.running)return;
     if(event.type==='agent/inbox/spliced')for(const item of event.data?.inserted??[]){
-      const id=item.source?.rpcId,row=this.steers?.get(id);if(!row)continue;row.itemId=item.id;
+      const id=item.source?.rpcId,row=this.steers?.get(id);if(!row||!item.id)continue;row.itemId=item.id;row.admitted=true;
       await this.emit({type:'steer-state',steerId:id,state:event.data.target==='next-turn'?'carried':'delivered',...(event.data.target==='next-turn'?{reason:'由 DSH 原生 inbox 携带到下一轮，Bridge++ 不重复发送。'}:{})});
     }
     if(event.type==='user/message'){
@@ -100,10 +136,15 @@ export class DshAdapter extends RuntimeLifecycle {
       this.streamedText='';this.streamedThinking='';if(projected.data.usage)await this.emit({type:'usage',data:projected.data.usage});
     }else{
       if(projected.type==='turn-end'){
-        if(projected.status==='completed'&&this.steers?.size){
-          projected.nativeCarry=[...this.steers.keys()];
-          for(const id of this.steers.keys())await this.emit({type:'steer-state',steerId:id,state:'carried',reason:'本轮结束前尚未使用，由 DSH 原生 inbox 在下一轮接续；Bridge++ 不重复发送。'});
-        }else this.running=false;
+        this.ending=true;
+        try{
+          if(projected.status==='completed')await this.reconcileSteers(event.seq);
+          const carried=projected.status==='completed'?[...(this.steers?.values()??[])].filter(row=>row.admitted).map(row=>row.requestId):[];
+          if(carried.length){
+            projected.nativeCarry=carried;
+            for(const id of carried)await this.emit({type:'steer-state',steerId:id,state:'carried',reason:'本轮结束前尚未使用，由 DSH 原生 inbox 在下一轮接续；Bridge++ 不重复发送。'});
+          }else this.running=false;
+        }finally{this.ending=false;}
       }
       await this.emit(projected);
     }

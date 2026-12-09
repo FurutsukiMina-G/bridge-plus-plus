@@ -6,7 +6,8 @@ import {normalizeQoder,normalizeWorkbuddy,normalizeQoderAccount,normalizeWorkbud
 import {WorkerLog} from './worker-log.mjs';
 import {providerEnvironmentPatch} from './provider-environment.mjs';
 import {componentRequired,SOURCE_DEFINITIONS} from './source-packages.mjs';
-import {failureText} from './failure-details.mjs';
+import {failureDetails,failureText} from './failure-details.mjs';
+import {LOGIN_FAILURE} from '../../bridges/qoderbridge/src/login-failure.mjs';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {removeManaged} from './environment-utils.mjs';
@@ -50,7 +51,7 @@ export function workbuddyAccountError(error){
 }
 
 export class ProviderService extends EventEmitter {
-  constructor(store,node,{components=null,workerScript=join(ROOT,'app/services/provider-worker.mjs'),cwd=ROOT}={}){super();this.store=store;this.node=node;Object.assign(this,{components,workerScript,cwd});this.workers=new Map();this.refreshing=new Map();this.accounting=new Map();this.searchActive=0;this.searchWaiting=[];this.closed=false;}
+  constructor(store,node,{components=null,workerScript=join(ROOT,'app/services/provider-worker.mjs'),cwd=ROOT,loginBackoffDir=join(components?.userData??store.root,'providers','login-backoff')}={}){super();this.store=store;this.node=node;Object.assign(this,{components,workerScript,cwd,loginBackoffDir});this.workers=new Map();this.refreshing=new Map();this.accounting=new Map();this.searchActive=0;this.searchWaiting=[];this.closed=false;}
   searchSlot(signal){
     signal?.throwIfAborted();return new Promise((resolve,reject)=>{const entry={cancel:error=>{this.searchWaiting=this.searchWaiting.filter(item=>item!==entry);signal?.removeEventListener('abort',abort);reject(error);},take:()=>{signal?.removeEventListener('abort',abort);if(this.closed||signal?.aborted){reject(signal?.reason??new Error('模型来源已关闭'));return;}this.searchActive++;let released=false;resolve(()=>{if(released)return;released=true;this.searchActive--;this.searchWaiting.shift()?.take();});}},abort=()=>entry.cancel(signal.reason);if(this.searchActive<2)entry.take();else{this.searchWaiting.push(entry);signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();}});
   }
@@ -72,7 +73,12 @@ export class ProviderService extends EventEmitter {
       await this.store.mutate(s=>{s.catalog[source]={status:'ready',checkedAt:new Date().toISOString(),models,...account?{account}:{}};});
       const diff=catalogDiff(entry.models,models);if(diff)this.emit('catalog-diff',{source,...diff});
       return models;
-    }catch(e){const error=new Error(failureText(e)||'模型来源刷新失败，未提供具体原因');if(!background)await this.store.mutate(s=>{s.catalog[source]={...entry,status:'error',error:error.message};});throw error;}
+    }catch(e){
+      const details=e.code===LOGIN_FAILURE?failureDetails(e):null,error=Object.assign(new Error(details?.message??(failureText(e)||'模型来源刷新失败，未提供具体原因')),details);
+      const account=details?this.settleAccount(source,{accountError:details},new Date().toISOString()):null;
+      if(!background||details)await this.store.mutate(s=>{s.catalog[source]={...entry,status:'error',error:error.message,...details?{errorDetails:details,account}:{}};});
+      throw error;
+    }
   }
   settleAccount(source,result,fetchedAt){
     const normalized=source==='qoder'?normalizeQoderAccount(result?.account,fetchedAt):normalizeWorkbuddyAccount(result?.account,fetchedAt);
@@ -80,7 +86,8 @@ export class ProviderService extends EventEmitter {
     if(!reason)return normalized??prior;
     // A failed read keeps the last known numbers and only records why; because the
     // stored timestamp stays old, the next non-forced read tries again.
-    return {...(prior??{balance:null,unit:'积分',parts:[],exceeded:null,checkin:null,fetchedAt}),...(normalized?.checkin?{checkin:normalized.checkin}:{}),unit:'积分',error:reason};
+    const {errorDetails:oldDetails,...lastAccount}=prior??{balance:null,unit:'积分',parts:[],exceeded:null,checkin:null,fetchedAt};
+    return {...lastAccount,...(normalized?.checkin?{checkin:normalized.checkin}:{}),unit:'积分',error:failureText(reason),...reason.code===LOGIN_FAILURE?{errorDetails:failureDetails(reason)}:{}};
   }
   async storeAccount(source,account){
     await this.store.mutate(s=>{s.catalog[source]={...(s.catalog[source]??{status:'ready',models:[]}),account};});
@@ -105,7 +112,7 @@ export class ProviderService extends EventEmitter {
     const listed=this.store.state.catalog?.[source];
     if(listed?.models?.length&&['ready','error'].includes(listed.status)){
       try{await this.refresh(source,{background:true});return this.store.state.catalog?.[source]?.account??null;}
-      catch{/* The listed catalog stays as it was; read the balance alone. */}
+      catch(error){if(error.code===LOGIN_FAILURE)return this.store.state.catalog?.[source]?.account??null;}
     }
     return this.queryAccount(source);
   }
@@ -114,12 +121,12 @@ export class ProviderService extends EventEmitter {
     const fetchedAt=new Date().toISOString();
     let result;
     try{result=await this.runWorker(source,'account',{},150000);}
-    catch(e){const account=this.settleAccount(source,{accountError:source==='workbuddy'?workbuddyAccountError(e):failureText(e)||'积分查询失败'},fetchedAt);return account?this.storeAccount(source,account):null;}
+    catch(e){const account=this.settleAccount(source,{accountError:e.code===LOGIN_FAILURE?failureDetails(e):source==='workbuddy'?workbuddyAccountError(e):failureText(e)||'积分查询失败'},fetchedAt);return account?this.storeAccount(source,account):null;}
     const account=this.settleAccount(source,result,fetchedAt);
     return account?this.storeAccount(source,account):null;
   }
   async runWorker(source,action,payload={},timeout=90000,{signal}={}){if(this.closed)throw new Error('Model source service closed');if(!['qoder','workbuddy'].includes(source)||!['catalog','search','account'].includes(action))throw new Error('未知模型来源操作');signal?.throwIfAborted();const componentEnv=this.components?await this.components.environment(source):{AWB_SOURCE_PACKAGE_DIR:undefined};signal?.throwIfAborted();const release=action==='search'?await this.searchSlot(signal):()=>{};let owned=false;try{signal?.throwIfAborted();if(this.closed)throw new Error('模型来源已关闭');return await new Promise((resolve,reject)=>{
-    const dir=action==='search'?join(this.store.root,'providers',source,'search',randomUUID()):join(this.store.root,'providers',source),child=launch(this.node.command,[...this.node.args,this.workerScript,source,action],{cwd:this.cwd,env:{...this.node.env,...providerEnvironmentPatch(),...componentEnv,AWB_PROVIDER_DIR:dir}});owned=true;this.workers.set(child.pid,child);
+    const dir=action==='search'?join(this.store.root,'providers',source,'search',randomUUID()):join(this.store.root,'providers',source),child=launch(this.node.command,[...this.node.args,this.workerScript,source,action],{cwd:this.cwd,env:{...this.node.env,...providerEnvironmentPatch(process.env,{source}),...componentEnv,AWB_LOGIN_BACKOFF_DIR:this.loginBackoffDir,AWB_PROVIDER_DIR:dir}});owned=true;this.workers.set(child.pid,child);
     let result,settled=false;const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);error?reject(error):resolve(value);},abort=()=>{void stopProcess(child);finish(signal.reason??new Error('搜索已取消'));};
     const timer=setTimeout(()=>{void stopProcess(child);finish(new Error(action==='search'?'原生搜索超时':action==='account'?'积分查询超时，请检查登录和网络':'模型目录查询超时，请检查登录和网络'));},timeout);
     const lines=new JsonLines();child.stdout.on('data',b=>lines.push(b));child.stdout.on('end',()=>lines.end());lines.on('message',m=>{if(m.type==='result')result=m;});lines.on('fault',e=>{void stopProcess(child);finish(e);});child.stdin.on('error',e=>finish(e));

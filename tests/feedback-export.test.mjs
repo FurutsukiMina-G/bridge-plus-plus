@@ -122,7 +122,8 @@ test('bridge reports keep timing, usage, error and native diagnostics but no con
     {at:at(600),requestId:'req-outside',wallMs:99,prompt:'SECRET_OUTSIDE'},
     {requestId:'req-2',model:'demo',wallMs:44,prompt:'SECRET_NO_TIMESTAMP'}
   ];
-  const events=[...basicEvents.slice(0,-1),{type:'upstream-error',source:'gateway',provider:'qoder',code:'transient',message:'temporary',requestId:'req-2',at:at(3),turnId:'turn-1'},basicEvents.at(-1)];
+  const events=[...basicEvents.slice(0,-1),{type:'native-event',source:'gateway',name:'gateway/report-request',requestId:'req-1',at:at(2),turnId:'turn-1'},
+    {type:'upstream-error',source:'gateway',provider:'qoder',code:'transient',message:'temporary',requestId:'req-2',at:at(3),turnId:'turn-1'},basicEvents.at(-1)];
   const f=await fixture(t,{events,reports}),preview=await f.methods['feedback:preview']({sessionId:SESSION_ID}),result=await f.methods['feedback:export']({sessionId:SESSION_ID}),files=unzip(await readFile(result.path));
   const lines=textFile(files)('bridge-reports.jsonl').trim().split('\n').map(line=>JSON.parse(line));
   assert.equal(lines.length,2);assert.deepEqual(lines.map(row=>row.requestId).sort(),['req-1','req-2']);

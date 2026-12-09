@@ -46,7 +46,7 @@ test('each runtime selects its own system contract and preserves provider-specif
   }
   const claude=bridgePromptConfig('claude');assert.equal(runtimeProfile('claude').name,'Claude Code');
   for(const text of [claude.qoder.system,claude.qoder.decisionContract.full,...Object.values(claude.workbuddy.hostPrompts)]){
-    assert.match(text,/Read, Edit, Write, Glob, Grep, PowerShell, Agent, Skill, ToolSearch and AskUserQuestion/);assert.match(text,/there is no Bash tool/i);assert.match(text,/ToolSearch/);assert.match(text,/DeferredToolPlaceholder/);assert.match(text,/Preserve every tool_use id/);
+    assert.match(text,/Read, Edit, Write, Glob, Grep, PowerShell, Agent, Skill, ToolSearch and AskUserQuestion/);assert.match(text,/prefer PowerShell if it is declared/i);assert.match(text,/If Bash is the only declared shell tool on Windows, use Bash/);assert.doesNotMatch(text,/there is no Bash tool/i);assert.match(text,/ToolSearch/);assert.match(text,/DeferredToolPlaceholder/);assert.match(text,/Preserve every tool_use id/);
   }
   assert.ok(runtimeProfile('antigravity').nativeOnly);
   for(const id of [undefined,'unknown','__proto__','antigravity'])assert.throws(()=>bridgePromptConfig(id));

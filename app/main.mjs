@@ -1,7 +1,7 @@
 import {app,BrowserWindow,ipcMain,dialog,shell,Menu,clipboard,nativeTheme,screen,protocol,net} from 'electron';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {join,dirname,basename,resolve} from 'node:path';
-import {mkdir,writeFile,stat,copyFile} from 'node:fs/promises';
+import {join,dirname,basename,isAbsolute,relative,resolve,sep} from 'node:path';
+import {mkdir,writeFile,stat,copyFile,readdir} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import diagnostics from 'node:diagnostics_channel';
 import {Store} from './core/store.mjs';
@@ -14,7 +14,7 @@ import {Sessions} from './services/sessions.mjs';
 import {agentRulesMethods} from './services/agent-rules.mjs';
 import {nativeModels} from './services/native-models.mjs';
 import {refreshAntigravitySource,applyAntigravityMediaEvidence} from './services/antigravity-source.mjs';
-import {Terminals} from './services/terminals.mjs';
+import {Terminals,validateTerminalCommand} from './services/terminals.mjs';
 import {codexLaunchSettings} from './runtimes/codex.mjs';
 import {writeNativeLauncher,cleanupNativeLaunchers,quotePowerShell} from './services/native-launch.mjs';
 import {usageForDisplay} from './services/usage-view.mjs';
@@ -33,14 +33,16 @@ import {fileOperationMethods} from './services/file-operations.mjs';
 import {feedbackMethods} from './services/feedback-export.mjs';
 import {allowMainWindowFullscreen} from './services/window-permissions.mjs';
 import {AppUpdates} from './services/app-update.mjs';
+import {defaultUserDataPath,markFreshUserData} from './service-control.mjs';
 import {mergeStartupPreferences,normalizeStartupPreferences,workerBridgeEnv,workerConfigKey,workerIdleMsFor} from './services/startup-preferences.mjs';
 import {spawn as spawnProcess} from 'node:child_process';
 import {homedir} from 'node:os';
 
 const here=dirname(fileURLToPath(import.meta.url)),entry=join(here,'ui/index.html');
+const sourceQA=process.env.AWB_QA==='1'&&!app.isPackaged&&process.defaultApp===true;
 protocol.registerSchemesAsPrivileged([{scheme:'bridge-media',privileges:{standard:true,secure:true,supportFetchAPI:true,stream:true}}]);
 // Renamed to Bridge++; keep the original AgentWorkbench data directory so projects and sessions stay in place.
-app.setPath('userData',process.env.AWB_DATA_DIR?resolve(process.env.AWB_DATA_DIR):join(app.getPath('appData'),'AgentWorkbench'));
+app.setPath('userData',process.env.AWB_DATA_DIR?resolve(process.env.AWB_DATA_DIR):defaultUserDataPath(app.getPath('appData')));
 app.setName('Bridge++');app.setAppUserModelId('com.furutsukimina.bridgepp');
 // Startup timing, off by default. AWB_STARTUP_TIMING=1 writes <userData>/startup-timing.json:
 // each awaited main() step, and every child process with the step it started in.
@@ -50,6 +52,7 @@ if(timing)diagnostics.subscribe('child_process',({process:child})=>{const row={s
 async function step(name,task){if(!timing)return task();const start=ms();timing.current=name;try{return await task();}finally{timing.steps.push({step:name,start,ms:ms()-start});}}
 async function writeTiming(label){if(timing)await writeFile(join(app.getPath('userData'),'startup-timing.json'),JSON.stringify({label,version:app.getVersion(),at:new Date().toISOString(),...timing},null,1)).catch(error=>console.error('写入启动计时失败：'+error.message));}
 let window,store,providers,gateway,sessions,runtimes,media,modelServices,environments,sourceComponents,appUpdates,closing=false,dirtyEditors=false,exitCode=0;const terminals=new Terminals(),nativeWindows=new Set(),nativeMediaCatalog=new NativeMediaCatalog(),boot=new BootState();
+let commandPromptOpen=false,qaCommandResponse=null,qaClipboardWrite=null;
 const environmentMethods=new Set(['session:create','session:commands','runtime:commands','session:prompt','session:rebind','session:rebind-cancel','session:permission','runtime:refresh','runtime:permission','runtime:configure','native:models','native:open','environment:check','environment:install','environment:update','environment:configure','provider:refresh']);
 const attachmentCapabilityService=new AttachmentCapabilities({runtimes:()=>runtimes,sessions:()=>sessions,providers:()=>providers,cwd:()=>store.root,catalog:nativeMediaCatalog});
 const attachmentCapabilities=(runtimeId,selection)=>attachmentCapabilityService.forSelection(runtimeId,selection);
@@ -61,6 +64,20 @@ function applyChrome(){if(!window||window.isDestroyed())return;const colors=chro
 function verifyCaller(event){if(event.sender!==window?.webContents||event.senderFrame!==window.webContents.mainFrame||event.senderFrame.url!==pathToFileURL(entry).href)throw new Error('Untrusted application caller');}
 function id(value){if(typeof value!=='string'||value.length>200)throw new Error('Invalid identifier');return value;}
 function argsObject(args){if(!args||typeof args!=='object'||Array.isArray(args)||Buffer.byteLength(JSON.stringify(args))>3*1024*1024)throw new Error('Invalid request');return args;}
+const commandDenied=()=>({status:'denied',message:'用户已拒绝运行命令'});
+function writeClipboard(text){if(qaClipboardWrite)qaClipboardWrite(text);else clipboard.writeText(text);}
+async function confirmCommand(command,cwd){
+  const owner=window;
+  if(closing||!owner||owner.isDestroyed())return false;
+  if(commandPromptOpen)throw new Error('已有命令等待确认');
+  commandPromptOpen=true;
+  try{
+    const options={type:'question',title:'确认运行命令',message:'允许在此工作目录运行以下命令？',
+      detail:`工作目录\n${cwd}\n\n命令\n${command}`,buttons:['运行','取消'],defaultId:1,cancelId:1,noLink:true};
+    const {response}=await (qaCommandResponse?qaCommandResponse({command,cwd}):dialog.showMessageBox(owner,options));
+    return response===0&&!closing&&window===owner&&!owner.isDestroyed();
+  }finally{commandPromptOpen=false;}
+}
 const methods={
   ...agentRulesMethods(()=>sessions.agentRules),
   async snapshot(){return workbenchSnapshot({store,sourceComponents,modelServices,environments,runtimes,attachmentCapabilityService,boot,appVersion:app.getVersion(),appUpdates});},
@@ -88,7 +105,11 @@ const methods={
   async 'bridgeService:restart'({id}){return modelServices.restart(id);},
   async 'bridgeService:retry'({id}){return modelServices.retry(id);},
   async 'bridgeService:autostart'({id,enabled}){return modelServices.autostart(id,enabled);},
-  async 'bridgeService:key'({id,action}){return modelServices.key(id,action);},
+  async 'bridgeService:key'({id,action}){
+    if(action==='regenerate')return modelServices.key(id,'regenerate');
+    if(action!=='copy')throw new Error('未知密钥操作');
+    return modelServices.copyKey(id,writeClipboard);
+  },
   async 'bridgeService:models'({id}){return modelServices.models(id);},
   async 'bridgeService:refreshModels'({id}){return modelServices.refreshModels(id);},
   async 'bridgeService:connect'({id,target,replace=[]}){return modelServices.connect(id,target,replace);},
@@ -150,7 +171,7 @@ const methods={
   async 'session:delete'({sessionIds}){return sessions.deleteSessions(sessionIds);},
   async 'native:open'({runtimeId,projectId,sessionId}){
     if(runtimeId==='claude')throw new Error('Claude Code 在 Bridge++ 里只作为工具执行器运行，不提供原生界面。');
-    const runtime=runtimes.find(r=>r.id===runtimeId);if(!runtime?.installed)throw new Error('运行程序未安装');const project=store.project(id(projectId));const session=sessionId?store.sessionForRequest(id(sessionId)):null;if(session&&(session.projectId!==projectId||session.runtimeId!==runtimeId))throw new Error('Session runtime/project mismatch');
+    const runtime=runtimes.find(r=>r.id===runtimeId);if(!runtime?.installed)throw new Error('运行程序未安装');const {path:cwd}=store.project(id(projectId));const session=sessionId?store.sessionForRequest(id(sessionId)):null;if(session&&(session.projectId!==projectId||session.runtimeId!==runtimeId))throw new Error('Session runtime/project mismatch');
     if(session)await sessions.refreshNative(session.id);
     if(session&&sessions.runs.has(session.id)&&runtimeId!=='dsh')throw new Error('请先停止当前任务，再在完整工具界面中继续');
     if(session&&runtimeId==='codex'&&session.selection.modelKey==='native'&&!session.nativeId)throw new Error('请先在 Bridge++ 发送一轮以建立原生 Codex 线程，再打开同一会话的完整界面。也可从运行环境页面直接打开独立的原生客户端。');
@@ -169,15 +190,18 @@ const methods={
     }
     // Opening a project in the desktop does not prove that an existing native
     // conversation was resumed. Session handoff uses the CLI's conversation ID.
-    if(runtimeId==='antigravity'&&runtime.desktop&&!session){launch(runtime.desktop,[project.path],{cwd:project.path,stdio:'ignore',detached:true}).unref();return;}
-    if(runtimeId==='dsh'){launch(runtime.executable,[],{cwd:project.path,stdio:'ignore',detached:true}).unref();return;}
+    if((runtimeId==='antigravity'&&runtime.desktop&&!session)||runtimeId==='dsh'){
+      const executable=runtimeId==='dsh'?runtime.executable:runtime.desktop,args=runtimeId==='dsh'?[]:[cwd];
+      if(!await confirmCommand('& '+[executable,...args].map(quotePowerShell).join(' '),cwd))return commandDenied();
+      launch(executable,args,{cwd,stdio:'ignore',detached:true}).unref();return;
+    }
     // Explicit native terminal action: keep the complete native client and its interaction model.
     const claim=session?sessions.claimNative(session.id):null;
     try{
     const quote=quotePowerShell;
     let adapter=session?sessions.adapters.get(session.id):null;
     if(session&&['codex','kimi'].includes(runtimeId)){
-      adapter=await sessions.adapter(session);await adapter.ensureStarted();await adapter.close();sessions.adapters.delete(session.id);
+      adapter=await sessions.adapter(session);await adapter.ensureStarted();
     }
     const permissionMode=validatePermissionMode(runtime,session?.permissionMode??null);
     const args=[];if(session?.nativeId){if(runtimeId==='codex')args.push('resume',session.nativeId);if(runtimeId==='kimi')args.push('--session',session.nativeId);if(runtimeId==='antigravity')args.push('--conversation',session.nativeId);}
@@ -186,40 +210,77 @@ const methods={
     let executable=runtime.executable,setup='';if(/\.[cm]?js$/i.test(executable)){const node=nativeNode();args.unshift(executable);executable=node.command;if(node.env.ELECTRON_RUN_AS_NODE)setup="$env:ELECTRON_RUN_AS_NODE='1'\n";}
     if(runtimeId==='codex'&&adapter){const config=codexLaunchSettings(adapter);args.push(...config.args);for(const [key,value]of Object.entries(config.env))setup+=`$env:${key}=${quote(value)}\n`;}
     if(runtimeId==='kimi'&&adapter?.endpoint){setup+=`$env:KIMI_CODE_HOME=${quote(join(adapter.dir,'kimi-home'))}\n$env:AWB_GATEWAY_KEY=${quote(adapter.endpoint.key)}\n`;}
-    const launchFile=await writeNativeLauncher(store.root,{projectPath:project.path,setup,executable,args});const child=launch('powershell.exe',['-NoProfile',...(session?[]:['-NoExit']),'-File',launchFile],{cwd:project.path,windowsHide:false,stdio:'ignore',detached:true});if(session)await sessions.trackNative(session.id,claim,child);child.unref();
-    }catch(error){if(session&&sessions.external.get(session.id)===claim&&!claim.child)sessions.external.delete(session.id);throw error;}
+    // The command is the executable and its full arguments. The launcher sets
+    // runtime environment variables separately, including private gateway credentials.
+    if(!await confirmCommand('& '+[executable,...args].map(quote).join(' '),cwd))return commandDenied();
+    if(session&&['codex','kimi'].includes(runtimeId)){await adapter.close();sessions.adapters.delete(session.id);}
+    const launchFile=await writeNativeLauncher(store.root,{projectPath:cwd,setup,executable,args});const child=launch('powershell.exe',['-NoProfile',...(session?[]:['-NoExit']),'-File',launchFile],{cwd,windowsHide:false,stdio:'ignore',detached:true});if(session)await sessions.trackNative(session.id,claim,child);child.unref();
+    }finally{if(session&&sessions.external.get(session.id)===claim&&!claim.child)sessions.external.delete(session.id);}
   },
-  async 'terminal:run'({projectId,command}){return terminals.run(store.project(id(projectId)),command);},
+  async 'terminal:run'({projectId,command}){
+    const {id:projectKey,path}=store.project(id(projectId));
+    validateTerminalCommand(command);
+    if(terminals.state(projectKey).running)throw new Error('终端命令仍在运行');
+    if(!await confirmCommand(command,path))return commandDenied();
+    terminals.run({id:projectKey,path},command);
+    return {status:'started'};
+  },
   async 'terminal:state'({projectId}){store.project(id(projectId));return terminals.state(projectId);},
   async 'terminal:stop'({projectId}){store.project(id(projectId));await terminals.stop(projectId);},
-  async 'clipboard:write'({text}){if(typeof text!=='string'||text.length>2*1024*1024)throw new Error('Invalid text');clipboard.writeText(text);},
-  // The right-click menu's cut/copy/paste/select all: the window's own editing commands on the focused element.
-  async 'edit:command'({command}){if(!['cut','copy','paste','selectAll'].includes(command))throw new Error('Invalid edit command');window.webContents[command]();},
+  async 'clipboard:write'({text}){if(typeof text!=='string'||text.length>2*1024*1024)throw new Error('Invalid text');writeClipboard(text);},
+  // Clipboard reads require a trusted keyboard or native menu action.
+  async 'edit:command'({command}){
+    if(!['cut','copy','selectAll'].includes(command))throw new Error('Invalid edit command');
+    window.webContents[command]();
+  },
   async 'editor:dirty'({dirty}){if(typeof dirty!=='boolean')throw new Error('Invalid editor state');dirtyEditors=dirty;},
   async 'window:minimize'(){window.minimize();},
   async 'window:maximize'(){window.isMaximized()?window.unmaximize():window.maximize();},
   async 'window:close'(){window.close();}
 };
-async function main(){if(!app.requestSingleInstanceLock()){app.exit(0);return;}app.on('second-instance',()=>{if(window&&!window.isDestroyed()){window.restore();window.show();window.focus();}});await step('app.whenReady',()=>app.whenReady());Menu.setApplicationMenu(null);store=await step('Store.open',()=>new Store(join(app.getPath('userData'),'workspace'),{publishStreamMs:32}).open());await step('applyAntigravityMediaEvidence',()=>applyAntigravityMediaEvidence(store).catch(()=>{}));const userData=app.getPath('userData'),node=nativeNode();sourceComponents=new SourceComponents({userData,node,isPackaged:app.isPackaged,fetchImpl:(url,init)=>net.fetch(url,init),onInstalled:source=>providers.refresh(source)});sourceComponents.on('event',event=>send('workbench:event',event));sourceComponents.on('change',()=>send('workbench:change'));await step('sourceComponents.init',()=>sourceComponents.init());const runtimeCache=new RuntimeCache({userData,appVersion:app.getVersion()});environments=new Environments({store,userData,node,isPackaged:app.isPackaged,fetchImpl:(url,init)=>net.fetch(url,init),canUpdate:environmentBusy,runtimeCache,onRefresh:()=>refreshEnvironmentRuntimes({scan:false})});environments.on('event',event=>send('workbench:event',event));environments.on('change',()=>send('workbench:change'));runtimes=await step('environments.restore',()=>environments.restore());
+async function main(){
+  if(sourceQA){
+    const fromDefault=relative(defaultUserDataPath(app.getPath('appData')),app.getPath('userData'));
+    const insideDefault=!isAbsolute(fromDefault)&&fromDefault!=='..'&&!fromDefault.startsWith(`..${sep}`);
+    if(!process.env.AWB_DATA_DIR||insideDefault){
+      throw new Error('Desktop QA requires an isolated AWB_DATA_DIR outside the default workspace');
+    }
+    const entries=await readdir(app.getPath('userData')).catch(error=>{if(error.code!=='ENOENT')throw error;return [];});
+    if(entries.length)throw new Error('Desktop QA requires a fresh AWB_DATA_DIR');
+  }
+  await markFreshUserData(process.env.AWB_DATA_DIR||app.getPath('userData'),{appData:app.getPath('appData'),installDir:app.isPackaged?dirname(process.execPath):null}).catch(()=>{});if(!app.requestSingleInstanceLock()){app.exit(0);return;}app.on('second-instance',()=>{if(window&&!window.isDestroyed()){window.restore();window.show();window.focus();}});await step('app.whenReady',()=>app.whenReady());Menu.setApplicationMenu(null);store=await step('Store.open',()=>new Store(join(app.getPath('userData'),'workspace'),{publishStreamMs:32}).open());await step('applyAntigravityMediaEvidence',()=>applyAntigravityMediaEvidence(store).catch(()=>{}));const userData=app.getPath('userData'),node=nativeNode();sourceComponents=new SourceComponents({userData,node,isPackaged:app.isPackaged,fetchImpl:(url,init)=>net.fetch(url,init),onInstalled:source=>providers.refresh(source)});sourceComponents.on('event',event=>send('workbench:event',event));sourceComponents.on('change',()=>send('workbench:change'));await step('sourceComponents.init',()=>sourceComponents.init());const runtimeCache=new RuntimeCache({userData,appVersion:app.getVersion()});environments=new Environments({store,userData,node,isPackaged:app.isPackaged,fetchImpl:(url,init)=>net.fetch(url,init),canUpdate:environmentBusy,runtimeCache,onRefresh:()=>refreshEnvironmentRuntimes({scan:false})});environments.on('event',event=>send('workbench:event',event));environments.on('change',()=>send('workbench:change'));runtimes=await step('environments.restore',()=>environments.restore());
   const startupPrefs=()=>normalizeStartupPreferences(store.state.preferences.startup);
   providers=await step('ProviderService.init',()=>new ProviderService(store,node,{components:sourceComponents}).init());gateway=new Gateway(store,providers,node,{workerEnv:source=>workerBridgeEnv(startupPrefs(),source),workerConfigKey:source=>workerConfigKey(startupPrefs(),source),workerIdleMs:source=>workerIdleMsFor(startupPrefs(),source),canReclaimWorker:(source,runtimeId)=>!sessions?.isWorkerBusy(source,runtimeId)});media=await step('MediaService.init',()=>new MediaService(store).init());protocol.handle('bridge-media',request=>media.response(request));sessions=new Sessions(store,providers,gateway,runtimes,{media,capabilities:attachmentCapabilities,runtimeReady:id=>environments.busyReason(id)??environments.checkingReason(id),startupPolicy:startupPrefs});
+  const cleanupWarnings=await step('Sessions.resumeSessionCleanup',()=>sessions.resumeSessionCleanup()).catch(()=>[{warning:'无法读取待清理的会话'}]);
+  for(const {warning} of cleanupWarnings)console.warn('会话清理尚未完成：'+warning);
   modelServices=new ModelServices({userData,node,components:sourceComponents,runtimeFor:id=>runtimes.find(r=>r.id===id),appVersion:app.getVersion()});modelServices.on('change',()=>send('workbench:change'));
   appUpdates=new AppUpdates({store,userData,currentVersion:app.getVersion(),fetch:(url,init)=>net.fetch(url,init),spawn:spawnProcess,isPackaged:app.isPackaged,sessionsRunning:()=>!!sessions&&[...new Set([...sessions.runs.keys(),...sessions.external.keys()])].some(key=>sessions.runs.has(key)||sessions.nativeBusy(key))});
   appUpdates.on('change',()=>send('workbench:change'));appUpdates.on('progress',progress=>send('workbench:event',{type:'update-progress',...progress}));
   await step('appUpdates.init',()=>appUpdates.init());
   providers.on('catalog-diff',diff=>send('workbench:event',{type:'catalog-diff',...diff}));timing&&(timing.current='BrowserWindow');
   const colors=chrome(store.state.preferences.theme);
-  window=new BrowserWindow({title:'Bridge++',width:1460,height:940,minWidth:1080,minHeight:720,backgroundColor:colors.color,titleBarStyle:'hidden',titleBarOverlay:{...colors,height:44},show:false,webPreferences:{preload:join(here,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,spellcheck:false}});
+  window=new BrowserWindow({title:'Bridge++',width:1460,height:940,minWidth:1080,minHeight:720,backgroundColor:colors.color,titleBarStyle:'hidden',titleBarOverlay:{...colors,height:44},show:false,webPreferences:{preload:join(here,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,spellcheck:false,backgroundThrottling:!sourceQA}});
   window.webContents.setWindowOpenHandler(()=>({action:'deny'}));window.webContents.on('will-navigate',e=>e.preventDefault());window.webContents.on('will-attach-webview',e=>e.preventDefault());window.webContents.session.setPermissionRequestHandler((webContents,permission,callback,details)=>callback(allowMainWindowFullscreen({permission,requestingUrl:details.requestingUrl,isMainWindow:webContents===window.webContents,entryUrl:pathToFileURL(entry).href})));
+  window.webContents.session.setPermissionCheckHandler((_contents,permission)=>!['clipboard-read','deprecated-sync-clipboard-read'].includes(permission));
+  window.webContents.on('context-menu',(_event,{frame,isEditable,editFlags,x,y})=>{
+    if(frame!==window.webContents.mainFrame||frame?.url!==pathToFileURL(entry).href||!isEditable)return;
+    Menu.buildFromTemplate([
+      {role:'cut',label:'剪切',enabled:editFlags.canCut},
+      {role:'copy',label:'复制',enabled:editFlags.canCopy},
+      {role:'paste',label:'粘贴',enabled:editFlags.canPaste},
+      {role:'selectAll',label:'全选',enabled:editFlags.canSelectAll},
+    ]).popup({window,x,y});
+  });
   ipcMain.handle('workbench:call',async(event,method,args)=>{try{verifyCaller(event);if(!Object.hasOwn(methods,method))throw new Error('Unknown operation');if(environmentMethods.has(method))await boot.ready('environments');else if(method.startsWith('bridgeService:'))await boot.ready('services');if(method==='attachment:stage'){if(!args||!(args.data instanceof Uint8Array)||args.data.byteLength>100*1024*1024)throw new Error('无效或超限的附件请求');argsObject({projectId:args.projectId,name:args.name});return {ok:true,value:await methods[method](args)};}return {ok:true,value:await methods[method](argsObject(args))};}catch(e){return {ok:false,error:e.message,...e?.code?{code:e.code}:{}};}});
   terminals.on('event',event=>send('workbench:event',event));window.on('close',event=>{if(!closing&&!canDiscardEditors())event.preventDefault();});
   window.on('focus',()=>{store.publishStreamMs=32;void modelServices.changed().catch(()=>{});});
   window.on('blur',()=>{store.publishStreamMs=120;});
   window.on('minimize',()=>{store.publishStreamMs=120;});
   window.on('restore',()=>{store.publishStreamMs=32;});
-  const quietQA=process.env.AWB_QA==='1'&&process.env.AWB_QA_INACTIVE==='1'&&!app.isPackaged;
+  const minimizedQA=sourceQA&&process.env.AWB_QA_MINIMIZED==='1';
+  const quietQA=sourceQA&&(minimizedQA||process.env.AWB_QA_INACTIVE==='1');
   if(quietQA)window.setFocusable(false);
-  const show=()=>{if(quietQA){const area=screen.getPrimaryDisplay().workArea;window.setBounds({x:area.x+Math.max(0,area.width-1100),y:area.y+Math.max(0,area.height-740),width:1100,height:740});window.showInactive();}else window.show();};
+  const show=()=>{if(quietQA){const area=screen.getPrimaryDisplay().workArea;window.setBounds({x:area.x+Math.max(0,area.width-1100),y:area.y+Math.max(0,area.height-740),width:1100,height:740});window.showInactive();if(minimizedQA)window.minimize();}else window.show();};
   store.on('change',()=>send('workbench:change'));nativeTheme.on('updated',applyChrome);store.on('event',e=>send('workbench:event',e.type==='usage'?usageForDisplay(e,store.session(e.sessionId).selection?.modelKey?.split(':')[0]):e));window.once('ready-to-show',()=>{timing?.steps.push({step:'ready-to-show',start:ms(),ms:0});show();});await step('window.loadFile',()=>window.loadFile(entry));show();
   if(timing){timing.current='after-window';await writeTiming('window-loaded');setTimeout(()=>void writeTiming('after-60s'),60000);}
   const environmentBoot=step('boot-environments',async()=>{try{const prefs=startupPrefs(),canReuse=!prefs.checkEnvironmentsOnStart&&await environments.canReuseCache(runtimes);if(!canReuse)await environments.init();await refreshEnvironmentRuntimes({scan:false});if(!canReuse||environments.cacheNeedsSave)await environments.saveCache(runtimes);runtimes=environments.finishCheck(runtimes);await sessions.updateRuntimes(runtimes);}catch(error){console.error('启动环境检测失败：'+error.message);runtimes=environments.failCheck('环境检测失败，请到设置 → 开发环境重新检测');await sessions.updateRuntimes(runtimes).catch(updateError=>console.error('更新环境状态失败：'+updateError.message));}finally{boot.done('environments');send('workbench:change');}});
@@ -228,7 +289,20 @@ async function main(){if(!app.requestSingleInstanceLock()){app.exit(0);return;}a
   void environmentBoot.then(()=>cleanupNativeLaunchers(store.root).catch(error=>console.error('清理旧启动文件失败：'+error.message)));
   if(process.env.AWB_SMOKE_PROJECT){const path=await projectDirectory(process.env.AWB_SMOKE_PROJECT);await store.mutate(s=>{if(!s.projects.some(p=>p.path===path))s.projects.push({id:randomUUID(),name:basename(path),path,createdAt:new Date().toISOString()});});}
   if(process.env.AWB_SMOKE_EXIT_MS)setTimeout(()=>app.quit(),Number(process.env.AWB_SMOKE_EXIT_MS));
-  if(process.env.AWB_QA==='1'&&!app.isPackaged){await bootReady;const {run}=await import('../scripts/desktop-qa.mjs');await run({window,methods,store});app.quit();return;}
+  if(sourceQA){
+    await bootReady;
+    const {run}=await import('../scripts/desktop-qa.mjs');
+    // Both hooks are scoped to the source QA fixture and are inaccessible through IPC.
+    await run({window,methods,store,withCommandResponses:async(respond,exercise)=>{
+      qaCommandResponse=respond;
+      try{return await exercise();}finally{qaCommandResponse=null;}
+    },withServiceClipboard:async(id,exercise)=>{
+      const {key}=modelServices.store(id),writes=[];
+      qaClipboardWrite=text=>writes.push(text);
+      try{return await exercise({key,writes});}finally{qaClipboardWrite=null;}
+    }});
+    app.quit();return;
+  }
   await environmentBoot;
   // Startup refreshes are controlled by user startup preferences (cold-start by default).
   // A source with an empty local catalog still bootstraps once so first launch works.
@@ -246,4 +320,4 @@ async function main(){if(!app.requestSingleInstanceLock()){app.exit(0);return;}a
 }
 function canDiscardEditors(){if(!dirtyEditors)return true;const choice=dialog.showMessageBoxSync(window,{type:'question',title:'未保存的文件',message:'有项目文件尚未保存。',detail:'返回编辑器保存，或放弃未保存内容并退出。',buttons:['返回编辑','放弃并退出'],defaultId:0,cancelId:0});if(choice!==1)return false;dirtyEditors=false;return true;}
 app.on('window-all-closed',()=>app.quit());app.on('before-quit',e=>{if(closing)return;e.preventDefault();if(!canDiscardEditors())return;closing=true;void(async()=>{for(const service of [providers,sourceComponents,environments,modelServices,terminals,sessions,gateway,store])try{await service?.close();}catch(error){exitCode=1;console.error('关闭服务失败：'+error.message);}if(exitCode)app.exit(exitCode);else app.quit();})();});
-main().catch(async e=>{exitCode=1;const log=join(app.getPath('userData'),'startup-error.log');await mkdir(app.getPath('userData'),{recursive:true});await writeFile(log,e.stack??String(e));dialog.showErrorBox('Bridge++ 无法启动',(e.message??String(e))+'\n\n详细日志：'+log);console.error(e);app.quit();});
+main().catch(async e=>{exitCode=1;if(sourceQA){console.error('Desktop QA failed:',e.stack??String(e));app.quit();return;}const log=join(app.getPath('userData'),'startup-error.log');await mkdir(app.getPath('userData'),{recursive:true});await writeFile(log,e.stack??String(e));dialog.showErrorBox('Bridge++ 无法启动',(e.message??String(e))+'\n\n详细日志：'+log);console.error(e);app.quit();});

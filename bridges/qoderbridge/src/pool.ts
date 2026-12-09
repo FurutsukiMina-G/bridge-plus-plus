@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { startup, type Query, type SDKUserMessage } from '@qodercn-ai/qodercn-agent-sdk';
 import { baseOptions, isolateSession, type Config } from './client.js';
+import {qoderLogin} from './qoder-login.js';
 import { InputQueue } from './queue.js';
 import { selectModel } from './model.js';
 import { Telemetry, safeError } from './telemetry.js';
@@ -34,6 +35,7 @@ export type InferHooks = { signal?: AbortSignal; onText?: (text: string) => void
 type Warm = Awaited<ReturnType<typeof startup>>;
 type RecordSession = {
   id: string; warm: Warm; q: Query; queue: InputQueue<SDKUserMessage>; controller: AbortController;
+  login:ReturnType<typeof qoderLogin>;
   bridgeScope?:string;clientKey?:string;
   messages: ChatRequest['messages']; replayMessages?:ChatRequest['messages']; touched: number; locked: Promise<void>;
   lastCredits: number | null; model: string; busy: number; toolSignature: string | null;
@@ -152,13 +154,14 @@ export class QoderPool {
     const controller = new AbortController();
     this.openingControllers.add(controller);
     const queue = new InputQueue<SDKUserMessage>();
+    const options=baseOptions(this.config,controller),login=qoderLogin(options);
     let warm: Warm | undefined;
     const policyCalls: RecordSession['policyCalls'] = [];
     const policy: RecordSession['policy'] = { reasoning: null };
     const phase:StartupAttempt={attempt:attempt+1,transport_kind:'unobserved',transport_initialize_ms:null,sdk_startup_ms:0,sdk_initialize_ms:null,initialization_result_ms:0,isolate_ms:0,get_available_models_ms:0,total_ms:0,isolation_retry:false,memory:{...DISABLED_RUNTIME_MEMORY}};
     attempts.push(phase);const phaseAt=performance.now();
     try {
-      const options = baseOptions(this.config, controller);
+      await login.beforeStart();
       const raw: unknown = this.config.sessionSettings;
       let settings: Record<string, unknown>;
       try { settings = typeof raw === 'string' ? JSON.parse(raw) : structuredClone(raw ?? {}); }
@@ -180,7 +183,7 @@ export class QoderPool {
         options.hooks={PreToolUse:[{hooks:[(input:any)=>Promise.resolve(this.native.preToolUse(native.binding,input))]}],PostToolUse:[{hooks:[(input:any)=>Promise.resolve(this.native.postToolUse(native.binding,input))]}]};
         options.canUseTool=(name,input)=>Promise.resolve(this.native.canUseTool(native.binding,name,input));
       }
-      const appliedPlugins=new Set(this.disabledPlugins),appliedSkills=new Set(this.disabledSkills),pid=startupTransport(options,phase);
+      const appliedPlugins=new Set(this.disabledPlugins),appliedSkills=new Set(this.disabledSkills),pid=startupTransport(options,phase,login);
       options.resolveModel = context => {
         const selected = selectModel(context.availableModels,
           policy.reasoning ? { ...this.config, reasoning: policy.reasoning } : this.config);
@@ -212,13 +215,13 @@ export class QoderPool {
       }
       controller.signal.throwIfAborted();mark=performance.now();const selected = selectModel(await q.getAvailableModels(), this.config);phase.get_available_models_ms=performance.now()-mark;
       phase.memory=await runtimeMemory(pid());phase.total_ms=performance.now()-phaseAt;
-      return { id: randomUUID(), warm, q, queue, controller, messages: [],
+      return { id: randomUUID(), warm, q, queue, controller, login, messages: [],
         startupPhases:{attempts,total_ms:performance.now()-openingAt,isolation_cache:{...this.cacheInfo}},
         touched: Date.now(), locked: Promise.resolve(), lastCredits: null, model: selected.model, busy: 0,
         toolSignature: null, retryHint: null, retryMessageHash: null, policyCalls,
         closed: false, lastSuccessHash: null, lastDecision: null, sdkSessionId: null, lastPromptTokens: null,
         lastFailedDecision:null,lastCompletionId:null, policy };
-    } catch (error) { queue.close(); warm?.close(); controller.abort(); throw error; }
+    } catch (error) {const failure=controller.signal.aborted?undefined:await login.failure(error);queue.close();warm?.close();controller.abort();throw failure??error;}
     finally{phase.total_ms=performance.now()-phaseAt;this.openingControllers.delete(controller);}
     }
     throw new Error('Thin session isolation failed: Qoder 隔离重试已用尽');
@@ -298,9 +301,14 @@ export class QoderPool {
     const pending = this.nextWarm,ready=!!pending&&this.warmReady.has(pending);
     // Refill immediately, including while the claimed runtime is still initializing.
     if(pending){this.dropWarm(pending);this.replenish();}const waitAt=performance.now();
-    const record = pending ? await pending : await this.open();
+    let record = pending ? await pending : await this.open(),warmStart=ready;
+    if(pending&&record.login){
+      let sameLogin:boolean;
+      try{sameLogin=await record.login.check();}catch(error){this.close(record);throw error;}
+      if(!sameLogin){this.close(record);record=await this.open();warmStart=false;}
+    }
     (record as RecordSession&{startupWaitMs?:number;warmStart?:boolean}).startupWaitMs=performance.now()-waitAt;
-    (record as RecordSession&{warmStart?:boolean}).warmStart=ready;
+    (record as RecordSession&{warmStart?:boolean}).warmStart=warmStart;
     this.sessions.set(record.id, record);
     if(typeof request.bridge_scope==='string'){record.bridgeScope=request.bridge_scope;record.clientKey=request.prompt_cache_key;}
     const key = request.prompt_cache_key;
@@ -370,6 +378,11 @@ export class QoderPool {
       ownsTurn = true;
       signal.throwIfAborted();
       if (record.closed) throw new Error('Qoder session closed before this queued request');
+      if(record.login&&!await record.login.check()){
+        release();this.close(record);acquired=await acquireWithSignal();({record,reused}=acquired);lock(record);
+        await abortable(previous,signal);ownsTurn=true;signal.throwIfAborted();
+        if(record.closed)throw new Error('Qoder session closed before this queued request');
+      }
       // An exhausted identical request must not restart another paid retry loop
       // just because an HTTP client retries the same body. A changed request
       // (including an explicit new user message) can start a new decision.
@@ -463,6 +476,7 @@ export class QoderPool {
           };
           const idleMs=qoderUpstreamIdleTimeout(this.config.idleTimeoutMs);
           const idle=upstreamSilence(signal,idleMs,new Error(`Qoder produced no upstream event for ${Math.round(idleMs/1000)} s; the upstream stalled.`));
+          let loginFailure:Awaited<ReturnType<typeof record.login.failure>>;
           try {
             signal.throwIfAborted();
             record.queue.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: sdkMediaPrompt(attemptPrompt,delta) } });
@@ -479,8 +493,10 @@ export class QoderPool {
           } catch (error) {
             stalled=idle.stalled()&&!signal.aborted;
             idle.close();
-            inferenceError = safeError(error);
-            telemetry.captureException(error);
+            const observed=telemetry.snapshot();
+            if(!signal.aborted&&!stalled)loginFailure=await record.login?.failure(error,observed.sdk_error_code,observed.api_error_categories,observed.sdk_errors);
+            inferenceError = loginFailure?.message??safeError(error);
+            telemetry.captureException(loginFailure??error);
             let drained=false;
             if((signal.aborted||stalled)&&!record.closed){
               abort();
@@ -532,7 +548,7 @@ export class QoderPool {
           // The Qoder session appends every completed request, including one whose decision is later rejected.
           if (!inferenceError && measured) record.lastPromptTokens = measured.prompt_tokens;
           else if (!inferenceError && !reasoningGuardStopped) record.lastPromptTokens = report.normalized_usage?.prompt_tokens ?? null;
-          const attemptReport={...report,response:telemetry.text,error:inferenceError,
+          const attemptReport={...report,response:telemetry.text,error:inferenceError,...loginFailure?{login_failure:{...loginFailure.details(),evidence:loginFailure.evidence}}:{},
             stage:stalled?'upstream_stalled':signal.aborted?'cancelled_or_timeout':reasoningGuardStopped?'reasoning_guard':'inference',
             requested_reasoning:reasoning??this.config.reasoning??null,
             reasoning_guard:guardTripped?{limit:guard,reasoning_tokens:telemetry.thinkingDeltaCount,stopped:reasoningGuardStopped}:null,

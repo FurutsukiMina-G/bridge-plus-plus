@@ -1,7 +1,7 @@
 {
   "name": "bridge-plus-plus",
   "productName": "Bridge++",
-  "version": "0.1.25-r2",
+  "version": "0.1.25-r3",
   "description": "Windows agent development workspace with independent model sources and native agent runtimes",
   "private": true,
   "type": "module",
@@ -72,6 +72,7 @@
       "!node_modules/@tencent-ai/**",
       "package.json",
       "bridges/qoderbridge/dist/src/**/*",
+      "bridges/qoderbridge/src/login-failure.mjs",
       "bridges/qoderbridge/config/**/*",
       "bridges/qoderbridge/package.json",
       "bridges/workbuddy-bridge/src/**/*",

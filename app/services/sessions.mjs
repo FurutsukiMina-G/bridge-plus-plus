@@ -195,16 +195,17 @@ export class Sessions {
         }catch{errors.set(id,'无法关闭会话或保存日志，请稍后重试');}
       }
       if(!ready.length)return {deleted,warnings};
-      try{await this.store.removeSessions(ready.map(row=>row.id));}
+      const plans=ready.map(session=>this.deletionPlan(session));
+      try{await this.store.removeSessions(ready.map(row=>row.id),plans);}
       catch{
         for(const {id} of ready)errors.set(id,'无法保存会话索引，请稍后重试');
         return {deleted,warnings};
       }
-      for(const session of ready){
-        const {id}=session;
+      for(const plan of plans){
+        const {id}=plan;
         deleted.push(id);
         this.media?.forgetSession?.(id);
-        const problems=await this.cleanDeletedSession(session,dshHost,codexDeletion);
+        const problems=await this.cleanDeletedSession(plan,dshHost,codexDeletion);
         if(problems.length)warnings.push({id,warning:problems.join('，')});
       }
       return {deleted,warnings};
@@ -248,18 +249,63 @@ export class Sessions {
     const home=await sessionFilePath(this.store.root,['engines','codex','home']);
     return connectCodexDeletion({executable,home,createClient:this.createCodexDeletionClient});
   }
-  async cleanDeletedSession(session,dshHost,codexDeletion){
-    const {runtimeId,nativeId}=session,problems=[];
+  deletionPlan(session){
+    const {id,runtimeId,nativeId,projectId,nativeHome}=session;
     const project=this.store.state.projects.find(row=>row.id===session.projectId);
-    const useDshApi=runtimeId==='dsh'&&isDshSessionId(nativeId)&&Boolean(dshHost);
-    if(useDshApi){
-      try{await dshHost.deleteSession(nativeId);}catch{problems.push('DSH 原生会话删除失败');}
-    }
     const source=String(session.selection?.modelKey??'').split(':')[0];
+    const pending=['files'];
+    if(runtimeId==='dsh'&&isDshSessionId(nativeId))pending.push('dsh');
     if(runtimeId==='codex'&&nativeId&&['qoder','workbuddy'].includes(source)&&codexSessionHome(session,this.store.root)){
-      try{await (await codexDeletion()).deleteThread(nativeId);}catch{problems.push('Codex 网关线程删除失败');}
+      pending.push('codex');
     }
-    problems.push(...await removeSessionFiles(this.store.root,session,project?.path,{dshDeleted:useDshApi}));
+    return {id,runtimeId,nativeId:pending.length>1?nativeId:null,projectId,projectPath:project?.path??null,
+      nativeHome:nativeHome==='bridge'?'bridge':null,source:['qoder','workbuddy'].includes(source)?source:null,pending};
+  }
+  async resumeSessionCleanup(){
+    const task=this.deletionQueue.then(async()=>{
+      const plans=[...(this.store.state.sessionCleanup??[])],errors=new Map(),warnings=[];
+      const dshPlans=plans.filter(row=>row.pending.includes('dsh')&&row.runtimeId==='dsh'&&isDshSessionId(row.nativeId));
+      this.dshDeleting=dshPlans.length>0;
+      let codexClient;
+      try{
+        const dshHost=dshPlans.length?await this.prepareDshDeletion(dshPlans,errors):null;
+        for(const plan of plans){
+          const problems=errors.has(plan.id)?[errors.get(plan.id)]:
+            await this.cleanDeletedSession(plan,dshHost,()=>codexClient??=this.connectCodexDeletion());
+          if(problems.length)warnings.push({id:plan.id,warning:problems.join('，')});
+        }
+        return warnings;
+      }finally{
+        this.dshDeleting=false;
+        await codexClient?.then(client=>client.close()).catch(()=>{});
+      }
+    });
+    this.deletionQueue=task.catch(()=>{});
+    return task;
+  }
+  async cleanDeletedSession(plan,dshHost,codexDeletion){
+    const {id,runtimeId,nativeId,projectPath,pending}=plan,problems=[];
+    const sameId=(left,right)=>typeof left==='string'&&typeof right==='string'&&(process.platform==='win32'?left.toLowerCase()===right.toLowerCase():left===right);
+    if(this.store.state.sessions.some(row=>sameId(row.id,id)||nativeId&&row.runtimeId===runtimeId&&sameId(row.nativeId,nativeId))){
+      return ['清理归属与仍存在的会话冲突，已保留计划'];
+    }
+    const complete=async stages=>{
+      try{await this.store.completeSessionCleanup(id,stages);}catch{problems.push('无法保存清理进度');}
+    };
+    const dsh=pending.includes('dsh')&&runtimeId==='dsh'&&isDshSessionId(nativeId);
+    if(dsh&&dshHost){
+      try{await dshHost.deleteSession(nativeId);await complete(['dsh']);}catch{problems.push('DSH 原生会话删除失败');}
+    }
+    if(pending.includes('codex')){
+      if(runtimeId!=='codex'||!validId(nativeId)||plan.nativeHome!=='bridge'||!['qoder','workbuddy'].includes(plan.source)){
+        problems.push('无法核实 Codex 网关线程归属');
+      }else try{await (await codexDeletion()).deleteThread(nativeId);await complete(['codex']);}catch{problems.push('Codex 网关线程删除失败');}
+    }
+    if(pending.includes('files')||dsh&&!dshHost){
+      const errors=await removeSessionFiles(this.store.root,plan,projectPath,{dshDeleted:!dsh||!!dshHost});
+      problems.push(...errors);
+      if(!errors.length)await complete(['files',...dsh&&!dshHost?['dsh']:[]]);
+    }
     return problems;
   }
   ensureReady(runtimeId){return assertRuntimeReady(this.runtimes.find(r=>r.id===runtimeId),this.runtimeReady?.(runtimeId));}
@@ -354,15 +400,19 @@ export class Sessions {
     if(!run||run.terminal||run.adapter!==adapter||this.adapters.get(session.id)!==adapter)return Promise.resolve();
     const task=run.events.then(async()=>{
       if(run.terminal||run.cancelled)return;
-      if(run.fromQueue&&!run.queueDispatched&&['thinking','text','tool-start','usage','plan','approval','question','turn-end'].includes(event.type)){
-        run.queueDispatched=true;await this.store.mutate(()=>{session.queue=(session.queue??[]).filter(row=>!run.fromQueue.includes(row.id));delete session.queueDispatch;});
+      if(run.fromQueue&&!run.queueDispatched){
+        if(adapter.reportsPromptAdmission&&event.type==='turn-end')await this.settleQueueAdmission(session,run,event.promptAdmission??'unknown');
+        else if(!adapter.reportsPromptAdmission&&['thinking','text','tool-start','usage','plan','approval','question','turn-end'].includes(event.type))await this.settleQueueAdmission(session,run,'accepted');
       }
       if(event.type==='steer-consumed'){
         await this.store.mutate(()=>{session.pendingSteers=(session.pendingSteers??[]).filter(row=>row.id!==event.steerId);});return;
       }
       if(event.type==='steer-state'){
         const row=session.pendingSteers?.find(row=>row.id===event.steerId);
-        if(row&&event.state==='failed')await this.returnSteer(session,row,event.reason);
+        if(row&&event.state==='failed'){
+          try{await this.returnSteer(session,row,event.manual===true);}
+          catch{await this.store.event(session.id,{type:'notice',source:'queue',turnId:run.id,text:'插话附件未能回到待发目录，原记录已保留。'});}
+        }
         else if(row)await this.store.mutate(()=>{row.state=event.state;});
       }
       if(event.type==='media-output'){
@@ -376,7 +426,7 @@ export class Sessions {
       if(event.type==='upstream-error')run.stats.failedRequests++;
       if(event.name==='llm/retry-started')run.stats.corrections++;
       if(event.type==='error'||event.type==='turn-end'&&event.status!=='completed')event=failureValue(event,[adapter?.endpoint?.key]);
-      if(event.type==='upstream-error')run.upstreamFailure={kind:'upstream',code:event.code,message:failureText(event.message),...(event.resetAt?{resetAt:event.resetAt}:{}),source:event.provider==='workbuddy'?'WorkBuddy':'Qoder'};
+      if(event.type==='upstream-error'&&!event.auxiliary)run.upstreamFailure={kind:'upstream',code:event.code,message:failureText(event.message),...(event.origin==='account'?{origin:event.origin,login_state:event.login_state,automatic_retry:false}:{}),...(event.resetAt?{resetAt:event.resetAt}:{}),source:event.provider==='workbuddy'?'WorkBuddy':'Qoder'};
       if(event.source==='gateway'&&event.name==='gateway/request-completed')run.upstreamFailure=null;
       if(event.type==='error'){event={...event,text:failureText(event.text)};if(event.data?.willRetry!==true)run.runtimeFailure=runtimeReason(event.text);}
       if(event.type==='turn-end'){
@@ -471,8 +521,11 @@ export class Sessions {
       reason={...reason,kind:['upstream','cancelled','runtime','unfinished'].includes(reason?.kind)?reason.kind:'runtime',message:failureText(reason.message??reason)||'原生后端未完成本轮任务，未提供具体原因。',...(reason.code?{code:failureText(reason.code,100)}:{})};
     }
     for(const approvalId of run.approvals)await this.store.event(session.id,{type:'approval-resolved',approvalId,choice:'expired',turnId:run.id});run.approvals.clear();
+    if(run.adapter?.reportsPromptAdmission&&session.queueDispatch?.turnId===run.id&&session.queueDispatch.state==='submitted'){
+      await this.settleQueueAdmission(session,run,'unknown');
+    }
     await this.store.event(session.id,{...event,type:'turn-end',status,...reason?{reason}:{},turnId:run.id,stats:{...run.stats,continuations:run.continuations}});
-    await this.store.mutate(()=>{session.status=status;session.updatedAt=new Date().toISOString();if(reason&&status!=='paused')session.lastFailure={kind:reason.kind,...reason.code?{code:reason.code}:{},message:reason.message,...reason.resetAt?{resetAt:reason.resetAt}:{},...reason.source?{source:reason.source}:{},at:session.updatedAt};else delete session.lastFailure;});
+    await this.store.mutate(()=>{session.status=status;session.updatedAt=new Date().toISOString();if(reason&&status!=='paused')session.lastFailure={kind:reason.kind,...reason.code?{code:reason.code}:{},message:reason.message,...reason.origin==='account'?{origin:reason.origin,login_state:reason.login_state,automatic_retry:false}:{},...reason.resetAt?{resetAt:reason.resetAt}:{},...reason.source?{source:reason.source}:{},at:session.updatedAt};else delete session.lastFailure;});
     }catch(error){
       status='failed';session.status=status;
       this.store.emit('event',{type:'error',sessionId:session.id,turnId:run.id,id:randomUUID(),at:new Date().toISOString(),text:'会话记录无法保存：'+error.message});throw error;
@@ -512,19 +565,40 @@ export class Sessions {
   scheduleQueue(id){
     if(this.draining.has(id))return;this.draining.add(id);
     void Promise.resolve().then(()=>this.inputLocks.get(id)).then(async()=>{
-      const session=this.store.session(id);if(this.closed||this.runs.has(id)||session.queueDispatch||!['completed','paused'].includes(session.status)||!session.queue?.length)return;
+      const session=this.store.session(id);if(this.closed||this.runs.has(id)||session.queueDispatch||!['completed','paused'].includes(session.status)||!session.queue?.some(row=>!row.manual))return;
       const capabilities=await this.capabilities?.(session.runtimeId,session.selection),rows=queuedBatch(session,capabilities);
+      if(!rows.length)return;
       // Reserve before the first asynchronous dispatch so dequeue cannot race a claim.
       for(const row of rows)this.sendingQueue.add(row.id);
       try{await this.prompt(id,rows.map(row=>row.text).join('\n\n'),rows.flatMap(row=>row.attachments.map(a=>a.id)),{fromQueue:rows.map(row=>row.id)});}
       catch(error){if(!this.runs.has(id))await this.store.mutate(()=>{session.status='failed';});await this.store.event(id,{type:'notice',source:'queue',text:'排队消息发送失败，已保留尚未送出的消息：'+failureText(error)});}
       finally{for(const row of rows)this.sendingQueue.delete(row.id);}
-    }).catch(error=>{this.store.emit('event',{type:'notice',source:'queue',sessionId:id,text:'排队消息未发送：'+failureText(error)});}).finally(()=>{this.draining.delete(id);const s=this.store.session(id);if(!this.runs.has(id)&&!s.queueDispatch&&s.queue?.length&&['completed','paused'].includes(s.status)&&!this.closed)this.scheduleQueue(id);});
+    }).catch(error=>{this.store.emit('event',{type:'notice',source:'queue',sessionId:id,text:'排队消息未发送：'+failureText(error)});}).finally(()=>{this.draining.delete(id);const s=this.store.session(id);if(!this.runs.has(id)&&!s.queueDispatch&&s.queue?.some(row=>!row.manual)&&['completed','paused'].includes(s.status)&&!this.closed)this.scheduleQueue(id);});
   }
-  async returnSteer(session,row,reason){
+  async returnSteer(session,row,manual=false){
     const attachments=(row.attachments??[]).map(a=>this.media?.entries.get(a.id)).filter(Boolean);
     if(attachments.length)await this.media.restage(attachments);
-    await this.store.mutate(()=>{session.pendingSteers=(session.pendingSteers??[]).filter(r=>r.id!==row.id);session.mediaAttachments=(session.mediaAttachments??[]).filter(a=>!attachments.some(e=>e.id===a.id));session.queue??=[];if(!session.queue.some(r=>r.id===row.id))session.queue.push({id:row.id,text:row.text,attachments:row.attachments,at:row.at});});
+    await this.store.mutate(()=>{session.pendingSteers=(session.pendingSteers??[]).filter(r=>r.id!==row.id);session.mediaAttachments=(session.mediaAttachments??[]).filter(a=>!attachments.some(e=>e.id===a.id));session.queue??=[];if(!session.queue.some(r=>r.id===row.id))session.queue.push({id:row.id,text:row.text,attachments:row.attachments,at:row.at,...manual?{manual:true}:{}});});
+  }
+  async settleQueueAdmission(session,run,state){
+    if(run.queueDispatched||session.queueDispatch?.turnId!==run.id)return;
+    if(state==='accepted'){
+      run.queueDispatched=true;
+      await this.store.mutate(()=>{session.queue=(session.queue??[]).filter(row=>!run.fromQueue.includes(row.id));delete session.queueDispatch;});
+    }else if(state==='rejected'){
+      const attachments=run.queueAttachments??[];
+      if(attachments.length)try{await this.media.restage(attachments);}catch{
+        await this.store.mutate(()=>{session.queueDispatch.state='rejected';});
+        await this.store.event(session.id,{type:'notice',source:'queue',turnId:run.id,text:'Kimi 已拒绝发送，但附件未能回到待发目录，原记录已保留。'});
+        return;
+      }
+      await this.store.mutate(()=>{
+        session.mediaAttachments=(session.mediaAttachments??[]).filter(row=>!attachments.some(a=>a.id===row.id));
+        delete session.queueDispatch;
+      });
+    }else{
+      await this.store.mutate(()=>{session.queueDispatch.state='unknown';});
+    }
   }
   async interject(session,text,ids,delivery){return this.inputLock(session.id,async()=>{
     if(this.closed)throw new Error('工作区正在关闭');
@@ -540,12 +614,13 @@ export class Sessions {
       this.agentRules.observe(session,text);
       if(run.terminal||run.cancelled||!run.adapter.running)throw new Error('原生轮次已经结束，插话未发送');
       const result=await run.adapter.steer(text,attachments,row.id);
+      if(session.queue?.some(entry=>entry.id===row.id))return {delivery:'queue',id:row.id,note:'原生接收未确认，消息已保留，可取回。'};
       if(result?.delivered){await this.store.event(session.id,{type:'steer-state',steerId:row.id,state:'delivered',turnId:run.id});await this.store.mutate(()=>{session.pendingSteers=session.pendingSteers.filter(r=>r.id!==row.id);});}
       return {delivery:'steer',id:row.id};
     }catch(error){
       // A transport failure after admission is ambiguous; DSH retains the RPC identity for reconciliation.
       if(error.nativeAdmissionUnknown){await this.store.event(session.id,{type:'notice',source:'queue',turnId:run.id,text:'插话送达状态暂未确认，已保留原生请求标识，未重复发送：'+failureText(error)});return {delivery:'steer',id:row.id,note:'原生接收状态待确认，消息已保留。'};}
-      await this.returnSteer(session,row,error.message);await this.store.event(session.id,{type:'steer-state',steerId:row.id,state:'failed',reason:failureText(error),turnId:run.id});return {delivery:'queue',id:row.id,note:'插话未送达，消息已转回队列。'};
+      await this.returnSteer(session,row);await this.store.event(session.id,{type:'steer-state',steerId:row.id,state:'failed',reason:failureText(error),turnId:run.id});return {delivery:'queue',id:row.id,note:'插话未送达，消息已转回队列。'};
     }
   });}
   async prompt(id,text,attachmentIds=[],{delivery,fromQueue}={}){
@@ -600,13 +675,13 @@ export class Sessions {
       if(run.cancelled)throw new CancelledError();
       await this.store.mutate(()=>{session.status='running';});
       if(run.cancelled)throw new CancelledError();
-      if(fromQueue){await this.store.mutate(()=>{session.queueDispatch={ids:fromQueue,turnId:run.id,at:new Date().toISOString()};});run.submitted=true;}
+      if(fromQueue){run.queueAttachments=attachments;await this.store.mutate(()=>{session.queueDispatch={ids:fromQueue,turnId:run.id,state:'submitted',at:new Date().toISOString()};});run.submitted=true;}
       if(command&&run.adapter.executeCommand){const result=await run.adapter.executeCommand(command,slash.args,text,attachments);if(!result?.pending){await run.events;if(!run.terminal)await this.finish(session,run,result?.status??'completed');}}
       else await run.adapter.prompt(runtimeText,attachments);
-      if(fromQueue&&!run.queueDispatched){run.queueDispatched=true;await this.store.mutate(()=>{session.queue=(session.queue??[]).filter(row=>!fromQueue.includes(row.id));delete session.queueDispatch;});}
+      if(fromQueue&&!run.adapter.reportsPromptAdmission)await this.settleQueueAdmission(session,run,'accepted');
       return {delivery:'turn'};
     }catch(error){
-      const uncertain=fromQueue&&run.submitted&&!run.queueDispatched&&!error.rpcRejected;
+      const uncertain=fromQueue&&run.submitted&&!run.queueDispatched&&!run.adapter?.reportsPromptAdmission&&!error.rpcRejected;
       if(fromQueue&&!uncertain)await this.store.mutate(()=>{delete session.queueDispatch;});
       if(uncertain)await this.store.event(id,{type:'notice',source:'queue',turnId:run.id,text:'原生发送结果尚未确认，排队消息及附件已保留，未自动重复发送；请先核对原生会话。'});
       const discardedIds=run.queueDispatched||uncertain?[]:attachments.length?attachments.map(a=>a.id):error instanceof MediaClaimError?error.discardedAttachmentIds:[];

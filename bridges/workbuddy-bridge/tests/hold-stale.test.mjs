@@ -61,6 +61,22 @@ for(const shape of ['image_url','image'])test(`A/B screenshot: ${shape} is deliv
   assert.ok(s.prompts.every(p=>!JSON.stringify(p).includes(png)));
 });
 
+test('WorkBuddy keeps each call’s own MCP images with its result when replies arrive out of order',async t=>{
+  const {f,request,pending,s}=await begin(t),batch=[call('one'),call('two')],handlers=await s.toolStep(batch),first=await pending;
+  const image=data=>({type:'image_url',image_url:{url:'data:image/png;base64,'+data}});
+  const mcpImage=data=>({type:'image',mimeType:'image/png',data});
+  const results=resultRequest(request,first.reply,[[{type:'text',text:'metadata'},image(png),image('AAAA')],[image('BBBB')]]);
+  results.messages.splice(-2,2,...results.messages.slice(-2).reverse());
+  const p=f.infer(results),[one,two]=await Promise.all(handlers);
+  assert.deepEqual(one.content,[{type:'text',text:'metadata'},mcpImage(png),mcpImage('AAAA')]);
+  assert.deepEqual(two.content,[{type:'text',text:''},mcpImage('BBBB')]);
+  assert.deepEqual(await s.post(batch),{});
+  s.final('all images processed');const done=await p;
+  assert.equal(done.report.native.tool_images,3);
+  assert.equal(done.report.native.trailing_folded,0);
+  assert.equal(s.prompts.length,1);
+});
+
 test('A: folded images share the existing per-call count and byte limits and preserve JSON message formatting',async t=>{
   const {f,request,pending,s}=await begin(t),handlers=await s.toolStep([call('read')]),first=await pending;
   const image={type:'image_url',image_url:{url:`data:image/png;base64,${png}`}};

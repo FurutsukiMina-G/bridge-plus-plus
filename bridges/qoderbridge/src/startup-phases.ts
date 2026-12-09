@@ -2,6 +2,7 @@ import {ProcessTransport,WorkerTransport,DEFAULT_RUNTIME_TRANSPORT,type Options,
 import {execFile} from 'node:child_process';
 import {readFile} from 'node:fs/promises';
 import {promisify} from 'node:util';
+import type {qoderLogin} from './qoder-login.js';
 const exec=promisify(execFile);
 export type StartupAttempt={attempt:number;transport_kind:string;transport_initialize_ms:number|null;sdk_startup_ms:number;sdk_initialize_ms:null|number;initialization_result_ms:number;isolate_ms:number;get_available_models_ms:number;total_ms:number;isolation_retry:boolean;memory:{rss_bytes:number|null;private_bytes:number|null;source:string}};
 export const DISABLED_RUNTIME_MEMORY={rss_bytes:null,private_bytes:null,source:'disabled'} as const;
@@ -18,14 +19,17 @@ export async function runtimeMemory(pid:number|undefined,deps:{env?:NodeJS.Proce
     const text=await readFile(`/proc/${pid}/status`,'utf8'),rss=/^VmRSS:\s+(\d+)\s+kB/m.exec(text);return {rss_bytes:rss?Number(rss[1])*1024:null,private_bytes:null,source:'owned_process_proc_status'};
   }catch{return {rss_bytes:null,private_bytes:null,source:'runtime_memory_unavailable'};}
 }
-export function startupTransport(options:Options,phase:StartupAttempt,provider:QueryTransportProvider|undefined=options.transport){
-  const selected=provider??(options.pathToQoderCLIExecutable?ProcessTransport.default:DEFAULT_RUNTIME_TRANSPORT==='worker'?WorkerTransport.default:ProcessTransport.default);
-  phase.transport_kind=provider?'injected':options.pathToQoderCLIExecutable?'process':DEFAULT_RUNTIME_TRANSPORT;
+export function startupTransport(options:Options,phase?:StartupAttempt,login?:ReturnType<typeof qoderLogin>){
+  const provider:QueryTransportProvider|undefined=options.transport;
+  const explicit=options.pathToQoderCLIExecutable;
+  const kind=explicit?(/(?:^|[\\/])qoder-worker-runtime[^\\/]*\.mjs$/i.test(explicit)?'worker':'process'):process.env.QODERCLI_PATH?'process':DEFAULT_RUNTIME_TRANSPORT;
+  const selected=provider??(kind==='worker'?WorkerTransport.default:ProcessTransport.default);
+  if(phase)phase.transport_kind=provider?'injected':kind;
   let pid:number|undefined;
   options.transport={create(launch){const transport=selected.create(launch) as Transport&{pid?:number};return {
     get pid(){return transport.pid;},
-    async initialize(){const start=performance.now();try{await transport.initialize();pid=transport.pid;}finally{phase.transport_initialize_ms=performance.now()-start;}},
-    write:data=>transport.write(data),readMessages:()=>transport.readMessages(),isReady:()=>transport.isReady(),endInput:()=>transport.endInput(),close:()=>transport.close(),
+    async initialize(){const start=performance.now();login?.starting();try{await transport.initialize();}finally{pid=transport.pid;login?.processId(pid);if(phase)phase.transport_initialize_ms=performance.now()-start;}},
+    write:data=>transport.write(data),async *readMessages(){for await(const message of transport.readMessages()){login?.observe(message);yield message;}},isReady:()=>transport.isReady(),endInput:()=>transport.endInput(),close:()=>transport.close(),
   };}};
   return ()=>pid;
 }

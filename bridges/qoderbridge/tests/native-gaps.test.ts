@@ -4,6 +4,7 @@ import type {AddressInfo} from 'node:net';
 import type {Server} from 'node:http';
 import {QoderPool} from '../src/pool.js';
 import {createBridgeServer} from '../src/server.js';
+import {followUpPrompt,fullPrompt} from '../src/native-prompt.js';
 import {nativeConfig,toolRequest,resultRequest,fakeStarter,waitFor,FakeRuntime} from './native-fake.js';
 
 const png=(data='A'.repeat(8))=>`data:image/png;base64,${data}`;
@@ -81,24 +82,45 @@ test('an upstream output limit is reported as finish_reason length on the wire',
   }finally{await close(server);}
 });
 
-test('a data URL image in a tool result reaches the model as MCP image content and its text stays',async()=>{
+test('Qoder delivers each call its own MCP images and retains mixed result text',async()=>{
   const runtimes:FakeRuntime[]=[];const pool=new QoderPool(nativeConfig({nativeResultCharLimit:20}),fakeStarter(runtimes));
   const request={...toolRequest(),prompt_cache_key:'gap-image'};
   try{
     const pending=pool.infer(request);await waitFor(()=>runtimes[0]?.prompts.length===1);const runtime=runtimes[0]!;
-    const handlers=await runtime.toolStep([{id:'image_call',name:'Read',input:{path:'shot.png'}}]);
+    const handlers=await runtime.toolStep([{id:'image_call',name:'Read',input:{path:'shot.png'}},{id:'other_call',name:'Read',input:{path:'other.png'}}]);
     const first=await pending;
-    const text='x'.repeat(19),data='A'.repeat(100);
-    const secondPending=pool.infer(resultRequest(request,first.reply,[[{type:'text',text},{type:'image_url',image_url:{url:png(data)}}]]));
-    const resolved=await handlers[0]!;
+    const text='x'.repeat(19),data='A'.repeat(100),another='B'.repeat(8),other='C'.repeat(8);
+    const image=(data:string)=>({type:'image_url',image_url:{url:png(data)}});
+    const results=resultRequest(request,first.reply,[[{type:'text',text},image(data),image(another)],[image(other)]]);
+    results.messages.splice(-2,2,...results.messages.slice(-2).reverse());
+    const secondPending=pool.infer(results);
+    const [resolved,otherResult]=await Promise.all(handlers);
     assert.equal(resolved.isError,undefined);
-    assert.deepEqual(resolved.content[0],{type:'text',text});
-    assert.deepEqual(resolved.content[1],{type:'image',mimeType:'image/png',data});
+    const mcpImage=(data:string)=>({type:'image',mimeType:'image/png',data});
+    assert.deepEqual(resolved.content,[{type:'text',text},mcpImage(data),mcpImage(another)]);
+    assert.deepEqual(otherResult.content,[{type:'text',text:''},mcpImage(other)]);
     runtime.final('done');const second=await secondPending;
-    assert.equal(second.report.native.tool_images,1);
+    assert.equal(second.report.native.tool_images,3);
     assert.equal(second.report.native.tool_images_dropped,0);
+    assert.equal(second.report.native.trailing_messages,0);
     assert.equal(second.report.native.oversized_results,0,'image bytes do not count toward the text receipt limit');
   }finally{pool.closeAll();}
+});
+
+test('Qoder prompt replay labels each tool image and image-only trailing input has no heading',()=>{
+  const image={type:'image_url',image_url:{url:png()}};
+  const sdkImage={type:'image',source:{type:'base64',media_type:'image/png',data:'A'.repeat(8)}};
+  const prompt=fullPrompt({...toolRequest(),messages:[
+    {role:'tool',name:'Read',tool_call_id:'first',content:[{type:'text',text:'metadata'},image,image]},
+    {role:'tool',name:'Capture',tool_call_id:'second',content:[image]},
+  ]});
+  assert.ok(Array.isArray(prompt));
+  assert.deepEqual(prompt.slice(1),[
+    {type:'text',text:'[Tool result image from "Read" (call "first")]'},sdkImage,
+    {type:'text',text:'[Tool result image from "Read" (call "first")]'},sdkImage,
+    {type:'text',text:'[Tool result image from "Capture" (call "second")]'},sdkImage,
+  ]);
+  assert.deepEqual(followUpPrompt([],[{role:'user',content:[image]}]),[sdkImage]);
 });
 
 test('an image is still forwarded when its text goes over the receipt limit',async()=>{

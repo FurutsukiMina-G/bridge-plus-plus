@@ -15,8 +15,12 @@ import {HostBinding,exposedToolName,hostToolTable,pinnedFunction,type HostToolTa
 import {NATIVE_SYSTEM,choiceRequirement,deltaPrompt,followUpPrompt,fullPrompt,receipt} from './native-prompt.js';
 import {NativeUsage} from './native-usage.js';
 import {NativeProtocolGate,scanNativeProtocol} from './protocol-text.js';
+import type {qoderLogin} from './qoder-login.js';
+import {LoginFailure} from './login-failure.mjs';
+import {sdkExceptionDetails} from './failures.js';
 type Warm= {close():void};
 export type NativeRuntime={id:string;warm:Warm;q:Query;queue:InputQueue<SDKUserMessage>;controller:AbortController;
+  login?:ReturnType<typeof qoderLogin>;
   policy:{reasoning:string|null};policyCalls:Array<{purpose:string;model:string;context_window:number|null;reasoning_effort:string|null}>;
   model:string;startupPhases?:unknown;closed:boolean};
 type ToolImage={type:'image';mimeType:string;data:string};
@@ -24,14 +28,16 @@ type Result={text:string;isError:boolean;images?:ToolImage[];dropped?:number};
 type Call={id:string;exposed:string;host:string;input:Record<string,unknown>;valid:boolean;error?:string};
 type Handler={name:string;input:unknown;resolve:(result:CallToolResult)=>void;boundId?:string;done?:boolean};
 type Step={responseId:string;calls:Call[];hostCalls:string[];text:string;results:Map<string,Result>;handlers:Handler[];postToolUse:number;posted:Set<string>;
-  stopAfter:boolean;followUp:{text:string;images:ContentBlock[]}|null;rejected?:string};
+  stopAfter:boolean;followUp:string|ContentBlock[]|null;rejected?:string};
 export type NativeReply={kind:'tool_calls';calls:Array<{id:string;name:string;arguments:string}>;content:string}|{kind:'final';content:string;finish:'stop'|'length'};
+type RequestContract=readonly [pinned:string|null,required:boolean,parallelOff:boolean,reasoning:string|null,maxTokens:number|undefined];
 type Session={id:string;runtime:NativeRuntime;binding:HostBinding;inbox:Inbox;table:HostToolTable;signature:string;bridgeScope?:string;clientKey?:string;
   reasoning:string|null;hostMessages:ChatRequest['messages'];state:'idle'|'awaiting'|'running'|'closed';step:Step|null;lastReply:NativeReply|null;
   lastFinalText:string|null;pendingHandlers:Handler[];busy:number;locked:Promise<void>;touched:number;sdkSessionId:string|null;lastCredits:number|null;
   contextUsageRatio:number|null;lastPromptTokens:number|null;rebuildReason?:string;toolsChanged?:{added:string[];removed:string[];changed:string[]};closed:boolean;onHandler:import('./native-tools.js').CallHandler;
   /** This request's tool_choice contract, re-applied per request. */
   pinned:string|null;requiresCall:boolean;parallelOff:boolean;
+  lastContract?:RequestContract;
   /** Warm accounting of the window that opened this session. */
   warmHitNotReady:boolean;warmMissReason:string|null;
   /** `${bridge_scope}|${prompt_cache_key}` when the request identifies its conversation. */
@@ -45,6 +51,7 @@ type Hooks={signal?:AbortSignal;onText?:(text:string)=>void;onThinking?:(text:st
 
 class Inbox{
   private items:SDKMessage[]=[];private wake?:()=>void;private ended=false;
+  cause:unknown;
   get hasItems(){return this.items.length>0;}
   push(message:SDKMessage){if(this.ended)return;this.items.push(message);this.wake?.();}
   close(){this.ended=true;this.wake?.();}
@@ -250,7 +257,12 @@ export class NativeLane{
       // Readiness must be read when the entry is claimed: an await first would always observe `ready`.
       const ready=entry.ready;this.removeWarm(entry);binding=entry.binding;
       try{runtime=await entry.pending;warmStart=ready;warmHitNotReady=!ready;if(ready)this.warmFailure=null;else this.counters.warm_hit_not_ready++;}
-      catch{binding=new HostBinding();binding.provide(table);runtime=await this.openRuntime(binding,table,table.tools.map(t=>t.exposed),maxTokens);warmMissReason='warm_start_failed';}
+      catch(error){if(error instanceof LoginFailure)throw error;binding=new HostBinding();binding.provide(table);runtime=await this.openRuntime(binding,table,table.tools.map(t=>t.exposed),maxTokens);warmMissReason='warm_start_failed';}
+      if(runtime.login){
+        let sameLogin:boolean;
+        try{sameLogin=await runtime.login.check();}catch(error){this.closeRuntime(runtime);throw error;}
+        if(!sameLogin){this.closeRuntime(runtime);binding=new HostBinding();binding.provide(table);runtime=await this.openRuntime(binding,table,table.tools.map(t=>t.exposed),maxTokens);warmStart=false;warmHitNotReady=false;warmMissReason='login_changed';}
+      }
     }else{
       warmMissReason=limitMismatch?'output_limit_mismatch':hadWarm?'tool_table_mismatch':this.warmExpired?'expired':this.warmFailure?'warm_start_failed':'no_warm_entry';
       binding=new HostBinding();binding.provide(table);runtime=await this.openRuntime(binding,table,table.tools.map(t=>t.exposed),maxTokens);
@@ -265,7 +277,7 @@ export class NativeLane{
       windowStats:{parallel_trimmed:0,ambiguous_binding:0,tool_images:0,tool_images_dropped:0},maxTokens};
     this.sessions.set(session.id,session);if(request.prompt_cache_key&&!request.bridge_scope)this.byClient.set(request.prompt_cache_key,session.id);
     // A failed stream must close the inbox, never surface as an unhandled rejection in the worker process.
-    binding.attach(session);void(async()=>{try{for await(const message of runtime.q)inbox.push(message);}catch{}finally{inbox.close();}})();
+    binding.attach(session);void(async()=>{try{for await(const message of runtime.q)inbox.push(message);}catch(error){inbox.cause=error;}finally{inbox.close();}})();
     this.replenish();return{session,warmStart,warmHitNotReady,warmMissReason};
   }
   private resolveHandler(handler:Handler,text:string,isError=true){if(handler.done)return;handler.done=true;handler.resolve(toolError(text));}
@@ -345,7 +357,7 @@ export class NativeLane{
     step.hostCalls=accepted.map(call=>call.id);
     // If the runtime went on without stopping (no PostToolUse stop), the held full outputs still reach the model, late.
     const unsent=session.step?.stopAfter?session.step.followUp:null;
-    if(unsent){this.push(session,unsent.images.length?[{type:'text',text:unsent.text},...unsent.images]:unsent.text);this.counters.late_followups++;}
+    if(unsent){this.push(session,unsent);this.counters.late_followups++;}
     session.step=step;for(const call of step.hostCalls)this.byToolId.set(call,session.id);this.settle(session);return{step,violation};
   }
   private async readWindow(session:Session,request:ChatRequest,hooks:Hooks,signal:AbortSignal,window:'new'|'results'|'continue',warmStart:boolean,oversized=0,trailing=0){
@@ -423,7 +435,7 @@ export class NativeLane{
             // Our {continue:false} ends the turn with success; any other result is a real failure.
             if(message.subtype!=='success'||message.is_error)throw new WindowError(`Qoder result: ${message.subtype}`,'native');
             const follow=session.step.followUp;session.step.stopAfter=false;session.step.followUp=null;
-            if(follow)this.push(session,follow.images.length?[{type:'text',text:follow.text},...follow.images]:follow.text);handoffStop=true;this.counters.handoff_stops++;continue;}
+            if(follow)this.push(session,follow);handoffStop=true;this.counters.handoff_stops++;continue;}
           if(message.subtype!=='success'||message.is_error)throw new WindowError(`Qoder result: ${message.subtype}`,'native');
           if(last?.sawToolUse&&!last.handed)throw new WindowError('Native turn ended before all announced tool calls had complete assistant arguments.','native');
           const content=last?.text??'';
@@ -482,14 +494,29 @@ export class NativeLane{
     if(drained){session.state='idle';session.hostMessages=request.messages;session.step=null;session.lastReply=null;}else this.close(session);
   }
   async infer(request:ChatRequest,hooks:Hooks={}){
+    if(request.max_tokens===undefined&&request.max_completion_tokens!==undefined)request={...request,max_tokens:request.max_completion_tokens};
     const table=hostToolTable(request),reasoning=hooks.reasoningEffort??this.config.reasoning??null;
+    const contract:RequestContract=[pinnedFunction(request),request.tool_choice==='required',request.parallel_tool_calls===false,reasoning,request.max_tokens];
     const signal=AbortSignal.any([AbortSignal.timeout(this.config.timeout),...(hooks.signal?[hooks.signal]:[])]);let session:Session|undefined,warmStart=false,window:'new'|'results'|'continue'='new',rebuildReason:string|undefined;
-    for(;;){const candidate=this.candidate(request,table);if(candidate?.busy){await abortable(candidate.locked,signal);continue;}session=candidate;break;}
+    for(;;){
+      const candidate=this.candidate(request,table);
+      if(candidate?.busy){await abortable(candidate.locked,signal);continue;}
+      if(candidate?.runtime.login){
+        let unlock!:()=>void;candidate.busy++;candidate.locked=new Promise<void>(resolve=>{unlock=resolve;});
+        try{if(!await candidate.runtime.login.check()){this.close(candidate);rebuildReason='login_changed';this.counters.rebuilds++;break;}}
+        finally{candidate.busy--;unlock();}
+        signal.throwIfAborted();
+      }
+      session=candidate;break;
+    }
     // An identical retry after a cancelled window has nothing new to send, and the runtime holds the
     // cancelled turn: rebuild from the host history instead of pushing an empty continuation.
     if(session&&!session.busy&&request.messages.length===session.hostMessages.length&&!session.lastReply){rebuildReason='retry_after_cancel';this.counters.rebuilds++;this.close(session);session=undefined;}
     if(session&&session.state!=='awaiting'&&session.inbox.hasItems){
       rebuildReason='stale_runtime_output';this.counters.stale_rebuilds++;this.counters.rebuilds++;this.close(session);session=undefined;
+    }
+    if(session?.lastReply&&request.messages.length===session.hostMessages.length&&!isDeepStrictEqual(session.lastContract,contract)){
+      rebuildReason='request_contract_changed';this.counters.rebuilds++;this.close(session);session=undefined;
     }
     if(session){const delta=request.messages.slice(session.hostMessages.length);
       if(!delta.length&&session.lastReply){this.counters.replays++;session.touched=Date.now();return{record:session,reply:session.lastReply,report:{...this.report(session,request,new NativeUsage(),undefined,{window:'continue',warmStart:false,calls:0,hostCalls:0,invalidRounds:0,handoffStop:false,oversized:0,trailing:0,policyStart:session.runtime.policyCalls.length}),stage:'native_replay',local_response_replay:true,credits_delta:0,model_requests:0,normalized_usage:null,client_usage:null,client_cache_usage:'omitted'}};}
@@ -514,8 +541,8 @@ export class NativeLane{
       const created=await this.create(request,table);session=created.session;session.rebuildReason=rebuildReason;session.toolsChanged=toolsChanged;warmStart=created.warmStart;window='new';}
     session.reasoning=reasoning;session.runtime.policy.reasoning=reasoning;
     // tool_choice and parallel_tool_calls are per-request contracts re-applied on every window of this session.
-    session.pinned=pinnedFunction(request);session.requiresCall=request.tool_choice==='required';
-    session.parallelOff=request.parallel_tool_calls===false;
+    [session.pinned,session.requiresCall,session.parallelOff]=contract;
+    session.lastContract=contract;
     session.busy++;let unlock!:()=>void;session.locked=new Promise<void>(resolve=>{unlock=resolve;});
     const started=performance.now();let usage=new NativeUsage(),resultMessage:SDKMessage|undefined,meta={window,warmStart,calls:0,hostCalls:0,invalidRounds:0,handoffStop:false,oversized:0,trailing:0,policyStart:session.runtime.policyCalls.length};
     try{
@@ -542,9 +569,11 @@ export class NativeLane{
       usage=error.usage??usage;resultMessage=error.resultMessage??resultMessage;meta={...meta,policyStart:error.policyStart??meta.policyStart,invalidRounds:error.invalidRounds??0,handoffStop:error.handoffStop??false,oversized:error.oversized??0,trailing:error.trailing??0};
       // An idle stall was aborted by this bridge, not by the client: interrupt and drain like a cancellation.
       const stalled=error.stage==='upstream_stalled';
+      const report=this.report(session,request,usage,resultMessage,meta,{message:safeError(cause),stage:error.stage??(signal.aborted?'cancelled_or_timeout':'native')});
+      const loginFailure=signal.aborted||stalled?undefined:await session.runtime.login?.failure(session.inbox.cause??cause,report.sdk_error_code,report.api_error_categories,report.sdk_errors);
       if(signal.aborted||stalled)await this.cancel(session,request);else this.close(session);
-      const report=this.report(session,request,usage,resultMessage,meta,{message:safeError(cause),stage:error.stage??(signal.aborted?'cancelled_or_timeout':'native')});report.wall_ms=performance.now()-started;
-      return{record:session,reply:null,report};
+      report.wall_ms=performance.now()-started;
+      return{record:session,reply:null,report:loginFailure?{...report,error:loginFailure.message,sdk_exception:sdkExceptionDetails(loginFailure),login_failure:{...loginFailure.details(),evidence:loginFailure.evidence}}:report};
     }finally{session.runtime.policy.reasoning=null;session.busy--;session.touched=Date.now();unlock();this.replenish();}
   }
 }

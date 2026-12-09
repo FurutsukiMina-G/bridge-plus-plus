@@ -1,4 +1,18 @@
 import {redactSecrets} from './rejection-evidence.mjs';
+import {LoginFailure,LOGIN_FAILURE,loginFields} from '../../qoderbridge/src/login-failure.mjs';
+
+// Call only on trusted SDK/provider error metadata, never assistant output or tool input.
+export function workbuddyLoginFailure(error,...diagnostics){
+  if(error instanceof LoginFailure)return error;
+  const code=error?.code??error?.error_code??(typeof error==='string'?error:undefined),fields=loginFields(error?.details??error);
+  if(Object.keys(fields).length)return new LoginFailure('workbuddy',fields.login_state,'sdk_auth_metadata');
+  const status=Number(error?.upstream_status??error?.status??error?.statusCode);
+  const text=[typeof error==='string'?error:error?.message,...diagnostics].filter(value=>typeof value==='string');
+  if(code==='auth_unavailable')return new LoginFailure('workbuddy','missing',code);
+  if(status===429||text.some(value=>/^\s*(?:HTTP\s*)?429\b/i.test(value)))return;
+  if(code==='auth_expired'||text.some(value=>/\b(?:auth_expired|(?:login|(?:access |session )?token) (?:has |is )?expired)\b/i.test(value)))return new LoginFailure('workbuddy','expired','sdk_auth_expired');
+  if(status===401||['login_required','refresh_failed','account_changed','region_changed','workbuddy_auth_rejected','WORKBUDDY_CREDENTIAL_REJECTED','authentication_failed','auth_error','unauthorized',12153,'12153'].includes(code)||text.some(value=>/\b(?:HTTP\s+401|authentication (?:failed|rejected|error)|auth_error|unauthori[sz]ed|offline user session not found|12153)\b|^\s*401\b/i.test(value)))return new LoginFailure('workbuddy','rejected',typeof code==='string'&&/^[a-z_]+$/i.test(code)?code:'sdk_auth_rejected');
+}
 export function upstreamDetails(text){
  let message=redactSecrets(text).split(/\r?\n/)[0].trim();const details={};
  const status=/^(?:HTTP\s*)?([45]\d{2})\b/i.exec(message);if(status)details.upstream_status=Number(status[1]);
@@ -12,6 +26,8 @@ export class BridgeError extends Error {
   constructor(status,code,message,details={}){super(message);this.status=status;this.code=code;this.details=details;}
 }
 export function publicError(error,{diagnostic}={}){
+  const login=workbuddyLoginFailure(error,diagnostic);
+  if(login)return {status:login.status,body:{error:{type:'bridge_error',...login.details()}}};
   const details=upstreamDetails(diagnostic??error?.message??''),limited=details.upstream_status===429;
   const inherited={},extra=error?.details??{};
   if(Number.isInteger(extra.upstream_status)&&extra.upstream_status>=100&&extra.upstream_status<=599)inherited.upstream_status=extra.upstream_status;

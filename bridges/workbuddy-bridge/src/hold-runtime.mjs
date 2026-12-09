@@ -1,7 +1,7 @@
 import {mkdir,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {BridgeError} from './errors.mjs';
+import {BridgeError,workbuddyLoginFailure} from './errors.mjs';
 import {NATIVE_SYSTEM} from './hold-prompt.mjs';
 import {abortable} from './context.mjs';
 /** V2 stream() ends at each result. A single reader owns each turn; send() is serialized
@@ -13,11 +13,12 @@ export async function openHoldRuntime(cfg,binding,lane,createSession,makeOptions
   binding.startupController=controller;
   await mkdir(dir,{recursive:true});
   await writeFile(join(dir,'.bridge-owner.json'),JSON.stringify({pid:process.pid}),{mode:0o600});
-  let session,cleanup=null,closed=false,tail=Promise.resolve(),wake,ended=false,failure=null;const events=[];
-  const fail=error=>{failure=error;ended=true;wake?.();};
+  let session,cleanup=null,closed=false,tail=Promise.resolve(),wake,ended=false,failure=null,stderr='';const events=[];
+  const authError=error=>workbuddyLoginFailure(error,...(Array.isArray(error?.errors)?error.errors:[]),stderr);
+  const fail=error=>{failure=authError(error)??error;ended=true;wake?.();};
   const close=()=>{if(closed)return cleanup;closed=true;ended=true;controller.abort();session?.close();wake?.();cleanup=rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:50}).catch(()=>{});return cleanup;};
   try{
-    const options=makeOptions(body,credential,dir,controller);
+    const options=makeOptions(body,credential,dir,controller,text=>{stderr=(stderr+text).slice(-3000);});
     Object.assign(options,{maxTurns:cfg.nativeMaxTurns??100000,persistSession:false,mcpServers:{host:binding.config()},
       systemPrompt:cfg.hostPrompts?.native?cfg.hostPrompts.native+'\n\n'+NATIVE_SYSTEM()+' This session holds native calls until the host returns their real results. Max turns handoff markers only describe historical replay; do not wait for a new user message after each call.':{append:NATIVE_SYSTEM()},
       hooks:{PreToolUse:[{hooks:[async input=>lane.preToolUse(binding,input)]}],PostToolUse:[{hooks:[async input=>lane.postToolUse(binding,input)]}]},
@@ -33,6 +34,9 @@ export async function openHoldRuntime(cfg,binding,lane,createSession,makeOptions
     let initialized=false;
     const verify=message=>{
       if(message.isReplay)return false;
+      if(message.type==='error'||message.type==='assistant'&&(message.isApiErrorMessage||message.error)){
+        const login=workbuddyLoginFailure(message.error??message,...(message.message?.content??[]).filter(b=>b.type==='text').map(b=>b.text));if(login)throw login;
+      }
       if(message.type==='system'&&message.subtype==='init'){
         if(message.model==='unknown')throw new BridgeError(502,'sdk_incomplete','Official WorkBuddy runtime started without the prompt (model "unknown"); the message was not delivered');
         if(message.model!==body.model)throw new BridgeError(502,'model_mismatch',`Official WorkBuddy runtime selected ${String(message.model).slice(0,60)} instead of ${body.model}`);
@@ -58,7 +62,7 @@ export async function openHoldRuntime(cfg,binding,lane,createSession,makeOptions
           if(closed)return;
           if(!verify(message))continue;
           events.push(message);wake?.();
-          if(message.type==='result')terminal=true;
+          if(message.type==='result'){terminal=true;if(message.subtype==='success'&&!message.is_error)stderr='';}
         }
         if(!terminal&&!closed)throw new BridgeError(502,'sdk_incomplete','WorkBuddy V2 stream closed without a result');
       }).catch(fail);
@@ -66,6 +70,6 @@ export async function openHoldRuntime(cfg,binding,lane,createSession,makeOptions
     const q={interrupt:()=>session.interrupt(),async *[Symbol.asyncIterator](){
       for(;;){if(events.length){yield events.shift();continue;}if(failure)throw failure;if(ended)return;await new Promise(resolve=>{wake=resolve;});wake=null;}
     }};
-    return {id,dir,q,queue,controller,model:body.model,policy:{reasoning:null},policyCalls:[],warm:{close},close};
-  }catch(error){await close();throw error;}
+    return {id,dir,q,queue,controller,model:body.model,policy:{reasoning:null},policyCalls:[],warm:{close},close,authError};
+  }catch(error){const login=authError(error);await close();throw login??error;}
 }

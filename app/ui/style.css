@@ -222,6 +222,7 @@ kbd{font:500 10.5px var(--font);color:var(--faint);border:1px solid var(--line);
 .top-balance .tb-name{color:var(--muted);margin-right:4px}
 .top-balance.loading{opacity:.55;cursor:progress}
 .top-balance.stale{color:var(--amber)}
+.top-balance.login{color:var(--amber);background:color-mix(in srgb,var(--amber) 14%,transparent);font-weight:500}
 @media (max-width:760px){.top-balances{display:none}}
 .view{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
 .scroller{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden}
@@ -445,6 +446,10 @@ kbd{font:500 10.5px var(--font);color:var(--faint);border:1px solid var(--line);
 .upstream-head{display:flex;align-items:center;gap:8px;min-width:0}
 .upstream-head .icon{width:15px;height:15px;flex:none;color:var(--red)}
 .upstream-card.limited .upstream-head .icon{color:var(--amber)}
+/* The source needs a fresh sign-in: say what to do, not what failed */
+.upstream-card.login{border-color:color-mix(in srgb,var(--amber) 45%,transparent);background:color-mix(in srgb,var(--amber) 11%,transparent)}
+.upstream-card.login .upstream-head .icon{color:var(--amber)}
+.upstream-card.login .upstream-message{font-weight:500}
 .upstream-head .muted{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px}
 .upstream-count{margin-left:auto;padding:0 7px;border-radius:9px;background:var(--hover);color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
 .upstream-message{margin:6px 0 0 23px;color:var(--text);white-space:pre-wrap;word-break:break-word;user-select:text}
@@ -798,7 +803,6 @@ kbd{font:500 10.5px var(--font);color:var(--faint);border:1px solid var(--line);
 .svc-label{width:72px;flex-shrink:0;color:var(--muted);font-size:12px}
 .svc-value{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--text-2);background:var(--sunken);border-radius:7px;padding:4px 8px}
 [data-theme=light] .svc-value{background:var(--bg)}
-.svc-value.revealed{color:var(--text);user-select:all}
 .svc-select{height:28px;border-radius:8px;font-size:12.5px;max-width:190px}
 .svc-port{width:96px;height:28px;border-radius:8px;font-variant-numeric:tabular-nums}
 .svc-toggle{cursor:pointer;color:var(--text-2)}

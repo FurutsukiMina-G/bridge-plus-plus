@@ -1,12 +1,13 @@
 import {redactSecrets} from './redact-secrets.mjs';
+import {loginFields} from '../../bridges/qoderbridge/src/login-failure.mjs';
 export function failureText(value,limit=1200,secrets=[]){
  let text=value;for(let depth=0;depth<5&&typeof text!=='string';depth++)text=typeof text==='number'?String(text):text?.message??text?.text??text?.error??text?.cause??text?.reason??text?.kind??'';if(typeof text!=='string')text='';
  return redactSecrets(text,secrets).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').slice(0,limit);
 }
 export function failureDetails(error={},status,secrets=[]){
  const message=failureText(error.upstream_message??error.message??error.text,1200,secrets)||'上游请求失败，未提供具体原因';
- const result={code:failureText(error.code??'upstream_failure',100,secrets),message};
- const upstreamStatus=error.upstream_status??(status>=400?status:undefined);
+ const result={code:failureText(error.code??'upstream_failure',100,secrets),message,...loginFields(error)};
+ const upstreamStatus=error.upstream_status??(!result.login_state&&status>=400?status:undefined);
  if(Number.isInteger(upstreamStatus)&&upstreamStatus>=100&&upstreamStatus<=599)result.upstream_status=upstreamStatus;
  if(typeof error.reset_at==='string'&&/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(error.reset_at)&&!Number.isNaN(Date.parse(error.reset_at)))result.reset_at=error.reset_at;
  if(typeof error.request_id==='string')result.request_id=failureText(error.request_id,200,secrets);

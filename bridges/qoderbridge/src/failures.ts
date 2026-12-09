@@ -1,5 +1,7 @@
 import type { RecoveryTrace } from './decision-recovery.js';
 import {redactFailure,upstreamText} from './failure-text.js';
+import {LoginFailure,LOGIN_FAILURE} from './login-failure.mjs';
+import {qoderLoginFailure} from './qoder-login.js';
 
 export type FailurePhase = 'request' | 'queue' | 'upstream' | 'decision' | 'reporting' | 'delivery';
 export type FailureOrigin = 'account' | 'bridge' | 'model_output' | 'upstream' | 'client_request' | 'connection' | 'unknown';
@@ -9,6 +11,7 @@ export function sdkErrorCode(value: unknown): number | string | null {
     : typeof value === 'string' && /^[A-Za-z0-9_:-]{1,80}$/.test(value) ? value : null;
 }
 export function sdkExceptionDetails(error: unknown) {
+  if(error instanceof LoginFailure&&error.cause)error=error.cause;
   const value = error && typeof error === 'object' ? error as Record<string, unknown> : {};
   const result = value.result && typeof value.result === 'object' ? value.result as Record<string, unknown> : {};
   return { name: sdkErrorCode(value.name), code: sdkErrorCode(value.code),
@@ -23,8 +26,9 @@ const diagnosis = (origin: FailureOrigin, code: string, reason: string, action: 
 /** Official result.error_code namespace. A process exit code is deliberately NOT interpreted here. */
 export function upstreamDiagnosis(errors: unknown[] = [], categories: string[] = [], code: unknown = null): Diagnosis | null {
   const key = sdkErrorCode(code);
+  const login=qoderLoginFailure(null,key,categories,errors);
+  if(login)return diagnosis('account',LOGIN_FAILURE,login.message,login.message,login.evidence);
   const accountReasons: Record<string, [string, string]> = {
-    '105': ['upstream_authentication_failed', 'Qoder 登录凭据已过期。'],
     '110': ['upstream_daily_limit', 'Qoder 账号达到每日用量上限（daily usage limit）；不等同于积分余额耗尽。'],
     '113': ['upstream_quota_exhausted', 'Qoder 账号使用额度已耗尽。'],
     '114': ['upstream_free_trial_limit', 'Qoder 免费试用账号受到用量限制。'],
@@ -58,7 +62,6 @@ export function upstreamDiagnosis(errors: unknown[] = [], categories: string[] =
   if (/\b(?:reached|exceeded)\b[\s\S]{0,100}\bdaily\s+(?:usage\s+)?limit\b|\bdaily\s+(?:usage\s+)?limit\b[\s\S]{0,100}\b(?:reached|exceeded|exhausted)\b/i.test(text))
     return diagnosis('account', 'upstream_daily_limit', 'Qoder 账号达到每日用量上限（daily usage limit）；不等同于积分余额耗尽。', accountAction, 'sdk_error_text');
   if (categories.includes('billing_error')) return diagnosis('account', 'upstream_billing_error', '上游报告计费或额度错误，具体额度类型未确定。', accountAction, 'sdk_api_category');
-  if (categories.includes('authentication_failed')) return diagnosis('account', 'upstream_authentication_failed', 'Qoder 上游账号认证失败。', accountAction, 'sdk_api_category');
   if (categories.includes('rate_limit')) return diagnosis('upstream', 'upstream_rate_limit', '上游触发请求频率限制。', '等待上游允许请求后再继续；不要反复重试。', 'sdk_api_category');
   if (categories.includes('server_error')) return diagnosis('upstream', 'upstream_service_error', '上游报告服务端错误。', '保留请求 ID 检查服务状态。', 'sdk_api_category');
   if (key !== null) return diagnosis('upstream', 'upstream_unknown_error_code', '上游 SDK 返回尚未识别的错误码，具体故障来源未确定。', '保留 SDK 错误码与请求 ID 进一步排查。', 'sdk_result_error_code');
@@ -75,6 +78,7 @@ export type FailureInput = {
   abort?: 'deadline' | 'client_disconnect'; early?: 'authentication' | 'route';
   turn?: { sdk_error_code?: number | string | null; sdk_errors?: unknown[]; api_error_categories?: string[];
     sdk_exception?: SDKExceptionDetails | null; result?: string; stage?: string; error?: string | null;
+    login_failure?:ReturnType<LoginFailure['details']>&{evidence:string};
     stream_stop_reasons?: string[] };
   recovery?: RecoveryTrace;
 };
@@ -85,6 +89,7 @@ export function bridgeFailure(input: FailureInput) {
   const outcome = input.recovery?.outcome;
   const causeText = input.cause instanceof Error ? input.cause.message : String(input.cause ?? t?.error ?? '');
   const upstream = upstreamDiagnosis(t?.sdk_errors?.length?t.sdk_errors:[causeText], t?.api_error_categories, sdkCode);
+  const login=t?.login_failure??qoderLoginFailure(input.cause,sdkCode,t?.api_error_categories,t?.sdk_errors)??qoderLoginFailure({...exception,message:causeText});
   let d: Diagnosis | null = null;
   // One bridge serves several hosts; name the caller instead of assuming DSH.
   const rawHost = input.hostName?.trim() || '客户端';
@@ -96,6 +101,7 @@ export function bridgeFailure(input: FailureInput) {
   else if (input.abort === 'client_disconnect') d = diagnosis('connection', 'client_disconnected', `${host}连接已断开，可能是手动取消、客户端退出或连接故障。`, `核对${host}端的取消记录；Bridge 无法向已断开的连接送达报错。`, 'response_closed');
   else if (!input.accepted) d = diagnosis('client_request', 'invalid_request_error', `${host}发给 Bridge 的请求未通过格式、模型或工具 schema 校验。`, `检查${host}模型配置和请求契约；详细校验原因见对应请求日志。`, 'request_validation');
   else if (input.phase === 'reporting' || input.phase === 'delivery') d = diagnosis('bridge', 'bridge_internal_error', 'Bridge 在记录或交付响应时发生本地错误。', '凭请求 ID 检查 Bridge 日志、磁盘与运行状态。', 'bridge_phase');
+  else if(login) d=diagnosis('account',LOGIN_FAILURE,login.message,login.message,login.evidence);
   else if (upstream?.origin === 'account') d = upstream;
   // A Bridge output guard explains the SDK interrupt/max_turns it deliberately caused.
   else if (outcome === 'reasoning_budget') d = diagnosis('bridge', 'qoder_reasoning_budget', 'Bridge 推理保护预算已耗尽，模型始终未输出可执行决策；本次没有派发被拒绝的工具。', '检查推理保护与模型输出记录，避免自动开启新一轮付费循环。', 'bridge_reasoning_guard');
@@ -103,9 +109,6 @@ export function bridgeFailure(input: FailureInput) {
   else if (outcome === 'output_budget' || t?.stream_stop_reasons?.some(r => ['max_tokens', 'length', 'model_context_window_exceeded'].includes(r)) || t?.api_error_categories?.includes('max_output_tokens'))
     d = diagnosis('upstream', 'qoder_output_budget', '上游输出或上下文预算已耗尽，模型响应未完成。', '检查上下文与输出预算；不要补写截断内容或自动放大预算。', 'sdk_output_budget');
   if (!d) d = upstream;
-  if (!d && ['auth_not_configured', 'auth_access_token_env_var_not_configured', 'auth_service_account_env_var_not_configured'].includes(String(exception.code)))
-    d = diagnosis('account', 'upstream_authentication_failed', 'Qoder SDK 缺少所需认证配置。', accountAction, 'sdk_exception_code');
-  if (!d && exception.exit_code === 41) d = diagnosis('account', 'upstream_authentication_failed', 'Qoder CLI 以认证错误退出。', accountAction, 'sdk_process_exit_code');
   if (!d && [42, 44, 52].includes(Number(exception.exit_code))) d = diagnosis('bridge', 'sdk_local_configuration', 'Qoder CLI 报告本地参数、沙箱或配置错误。', '检查 Bridge 启动配置与 SDK 日志；不要自动改权限或 ACL。', 'sdk_process_exit_code');
   if (!d && (exception.exit_code === 130 || t?.result === 'error_cancelled')) d = diagnosis('connection', 'upstream_cancelled', `SDK 报告请求已取消；无法仅凭此判断由用户、${host}还是 SDK 发起。`, `对照${host}与 Bridge 的取消记录。`, 'sdk_cancellation');
   if (!d && (t?.result === 'error_max_turns' || t?.error?.includes('Qoder result: error_max_turns') || exception.exit_code === 53))
@@ -119,12 +122,13 @@ export function bridgeFailure(input: FailureInput) {
   if (!d && isolationText.startsWith('Thin session isolation failed:')) d = diagnosis('bridge', 'qoder_session_isolation_failed', 'Qoder 里有无法关闭的插件或技能：' + redactFailure(isolationText.slice('Thin session isolation failed:'.length)).slice(0,600), '检查 Qoder 插件或技能；隔离失败的会话已关闭。', 'session_isolation');
   d ??= diagnosis('unknown', 'unclassified_failure', `请求在 Bridge 与上游 SDK 边界失败，现有证据不足以定位到账号、模型服务、Bridge 或${host}。`, `保留请求 ID 对照 Bridge 与${host}日志；不要按猜测重试。`, 'insufficient_evidence');
   const label = labels[d.origin];
-  const raw = upstreamText(t?.sdk_errors?.filter(v=>typeof v==='string').join('\n') || (input.phase==='upstream'&&d.origin!=='bridge'?causeText:''));
-  const message = `[${label}] ${redactFailure(d.reason)}\n建议：${d.action}\n错误码：${d.code}${sdkCode !== null ? ` | SDK错误码：${sdkCode}` : ''} | 请求ID：${input.requestId}${raw.message?'\n上游原文：'+raw.message:''}`;
+  const raw = upstreamText(d.code===LOGIN_FAILURE?'':t?.sdk_errors?.filter(v=>typeof v==='string').join('\n') || (input.phase==='upstream'&&d.origin!=='bridge'?causeText:''));
+  const message = d.code===LOGIN_FAILURE?d.reason:`[${label}] ${redactFailure(d.reason)}\n建议：${d.action}\n错误码：${d.code}${sdkCode !== null ? ` | SDK错误码：${sdkCode}` : ''} | 请求ID：${input.requestId}${raw.message?'\n上游原文：'+raw.message:''}`;
   return { message, type: !input.accepted ? 'invalid_request_error' : 'upstream_error', code: d.code,
     origin: d.origin, origin_label: label, reason: d.reason, action: d.action, evidence: d.evidence,
     phase: input.phase, request_id: raw.request_id??input.requestId, sdk_error_code: sdkCode, sdk_exception: exception,
     upstream_stage: t?.stage ?? null, automatic_retry: false,
+    ...(d.code===LOGIN_FAILURE&&login?{login_state:login.login_state}:{}),
     ...(raw.upstream_status?{upstream_status:raw.upstream_status}:sdkCode===429||sdkCode==='429'?{upstream_status:429}:{}),
     ...(raw.reset_at?{reset_at:raw.reset_at}:{}),...(raw.message?{upstream_message:raw.message}:{}) };
 }

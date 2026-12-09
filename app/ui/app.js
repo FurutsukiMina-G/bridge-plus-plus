@@ -41,7 +41,7 @@ const ui=loadUi(),views=new WorkspaceViews(),metrics=new SessionMetrics(),activi
 const olderOpen=new Set(),selected=new Set();let selectAnchor=null;
 const markdownCache=new Map(),blockSource=new WeakMap();
 const pending=new PendingAttachments(),capCache=new Map(),capLoading=new Set(),mediaLookup=new Map(),mediaResolving=new Set();
-// Per interface card on Settings › 对外接口: a revealed key, whether the model list is open and its rows.
+// Per interface card on Settings › 对外接口: model list and connection progress.
 const serviceViews=new Map(),serviceView=id=>{if(!serviceViews.has(id))serviceViews.set(id,{});return serviceViews.get(id);};
 let guideOpen=false,guideShown=false;
 let toastTimer,chatTimer,refreshTimer,tickTimer,sessionEpoch=0,fileEpoch=0,rightEpoch=0,reportedDirty=false,submitting=false,menu=null,lastBusy=false,dragging=null,mediaGen=0,dropDepth=0,lastFoldersHtml='',lastUpdateSlotHtml='',chatPendingHidden=false;
@@ -381,8 +381,11 @@ function topBalances(){
     const a=state.snapshot?.catalog?.[source]?.account;
     if(!a||!Number.isFinite(a.balance))return'';
     const n=a.balance>=1000?Math.round(a.balance).toLocaleString('zh-CN'):Number(a.balance.toFixed(1)).toString();
-    const tip=`${sourceNames[source]??source} ${a.unit??'积分'}余额${a.fetchedAt?`，${since(a.fetchedAt)}更新`:''}${a.error?`；上次读取失败：${a.error}`:''}。点击重新读取`;
-    return`<button class="top-balance${balanceLoading.has(source)?' loading':''}${a.error?' stale':''}" data-balance-refresh="${source}" title="${esc(tip)}"><span class="tb-name">${source==='qoder'?'Qoder':'WorkBuddy'}</span>${esc(n)}</button>`;
+    // An expired sign-in says so in place of the (stale) number: the user has to act, not just re-read.
+    const login=a.errorDetails?.code==='login_required';
+    const tip=login?`${a.errorDetails.message??a.error}（余额停在 ${n}，是上次读取的结果）。重新登录后点击重新读取`
+      :`${sourceNames[source]??source} ${a.unit??'积分'}余额${a.fetchedAt?`，${since(a.fetchedAt)}更新`:''}${a.error?`；上次读取失败：${a.error}`:''}。点击重新读取`;
+    return`<button class="top-balance${balanceLoading.has(source)?' loading':''}${login?' login':a.error?' stale':''}" data-balance-refresh="${source}" title="${esc(tip)}"><span class="tb-name">${source==='qoder'?'Qoder':'WorkBuddy'}</span>${login?'需重新登录':esc(n)}</button>`;
   }).filter(Boolean);
   return chips.length?`<span class="top-balances"><span class="tb-label">余额</span>${chips.join('')}</span>`:'';
 }
@@ -1184,22 +1187,23 @@ const textField=node=>{
   return el&&(el.tagName==='TEXTAREA'||['text','search','url','email','number','password',''].includes(el.type))?el:null;
 };
 const selectedText=()=>String(getSelection()??'');
-/** Opens the edit menu where a text box or selectable text was right-clicked; false leaves the click alone. */
+/** Editable fields use the host's native context menu for clipboard access. */
 function openEditMenu(e){
   const field=textField(e.target),block=field?null:e.target.closest?.(SELECTABLE);
   const selected=field?field.selectionEnd>field.selectionStart&&field.type!=='password':!!selectedText();
   if(!field&&!block)return false;
-  e.preventDefault();closeMenu();
-  menu={kind:'edit',at:{x:e.clientX,y:e.clientY},field,block,selected,editable:!!field&&!field.readOnly&&!field.disabled};
+  closeMenu();
+  if(field&&!field.readOnly&&!field.disabled)return true;
+  e.preventDefault();
+  menu={kind:'edit',at:{x:e.clientX,y:e.clientY},field,block,selected};
   paintMenu();return true;
 }
 function editMenuHtml(){
-  const {selected,editable}=menu;
+  const {selected}=menu;
   const item=(cmd,label,keys,enabled)=>`<button class="menu-item" data-edit-cmd="${cmd}"${enabled?'':' disabled'}>${icon(cmd,'mi-icon')}<span class="mi-main"><span class="mi-name">${label}</span></span><span class="mi-key">${keys}</span></button>`;
-  return(editable?item('cut','剪切','Ctrl+X',selected):'')+item('copy','复制','Ctrl+C',selected)+(editable?item('paste','粘贴','Ctrl+V',true):'')+item('selectAll','全选','Ctrl+A',true);
+  return item('copy','复制','Ctrl+C',selected)+item('selectAll','全选','Ctrl+A',true);
 }
-/** Runs the command on the text box that was right-clicked, through the window's own editing commands (the clipboard
- * permission is denied to the page), so undo, the input event and screenshot pasting behave as with the keyboard. */
+/** Runs copy or select all on the text area that was right-clicked. */
 async function runEdit(cmd,m){
   if(cmd==='selectAll'&&!m?.field){
     const block=m?.block??$('#chat');if(!block)return;
@@ -1420,7 +1424,9 @@ async function loadNativeModels(){
     const rows=await call('native:models',{runtimeId,projectId});
     if(!Array.isArray(rows))throw new Error('原生后端返回了无效目录');
     nativeCatalog.set(runtimeId,rows);
-    if(!state.nativeModel)state.nativeModel=(rows.find(r=>r.isDefault)??rows.find(r=>!r.hidden)??rows[0])?.id??'';
+    if(state.runtimeId===runtimeId&&state.modelKey==='native'&&!state.nativeModel){
+      state.nativeModel=(rows.find(r=>r.isDefault)??rows.find(r=>!r.hidden)??rows[0])?.id??'';
+    }
   }catch(error){
     toast(error.message,true);
   }finally{
@@ -1596,20 +1602,25 @@ function renderTerminal(){
   state.terminalText=t.text;state.terminalBusy=t.running;
   if(!el)return;
   const p=project();
-  el.innerHTML=`<h4>${icon('terminal')}终端<span class="muted">PowerShell · ${esc(p?.name??'未选择文件夹')}</span><span class="spacer"></span>${state.terminalBusy?'<button class="btn sm danger" id="stop-terminal">停止</button>':''}<button class="ghost-btn" id="clear-terminal" title="清空输出">清空</button></h4><pre class="terminal-output" id="terminal-output"></pre><form class="terminal-input" id="terminal-form"><span class="prompt-sign">❯</span><input id="terminal-command" placeholder="${p?'在当前文件夹运行命令':'先打开一个文件夹'}" autocomplete="off" spellcheck="false" ${state.terminalBusy?'disabled':''}><button class="btn sm" ${state.terminalBusy||!p?'disabled':''}>运行</button></form>`;
+  const busy=t.running||t.confirming;
+  el.innerHTML=`<h4>${icon('terminal')}终端<span class="muted">PowerShell · ${esc(p?.name??'未选择文件夹')}</span><span class="spacer"></span>${state.terminalBusy?'<button class="btn sm danger" id="stop-terminal">停止</button>':''}<button class="ghost-btn" id="clear-terminal" title="清空输出">清空</button></h4><pre class="terminal-output" id="terminal-output"></pre><form class="terminal-input" id="terminal-form"><span class="prompt-sign">❯</span><input id="terminal-command" placeholder="${p?'在当前文件夹运行命令':'先打开一个文件夹'}" value="${esc(t.command??'')}" autocomplete="off" spellcheck="false" ${busy?'disabled':''}><button class="btn sm" title="在主窗口确认后运行" ${busy||!p?'disabled':''}>${t.confirming?'等待确认…':'运行'}</button></form>`;
   const out=$('#terminal-output');
   out.textContent=state.terminalText||'';
   out.scrollTop=out.scrollHeight;
+  bind('#terminal-command','input',e=>{t.command=e.target.value;});
   bind('#terminal-form','submit',e=>{
     e.preventDefault();
     void action(async()=>{
       const command=$('#terminal-command').value;
-      if(!command.trim())return;
+      if(!p||busy||!command.trim())return;
       const projectId=state.projectId,terminal=views.terminal(projectId);
-      terminal.text+=`❯ ${command}\n`;terminal.running=true;
+      terminal.command=command;terminal.confirming=true;
       renderTerminal();
-      try{await call('terminal:run',{projectId,command});}
-      catch(error){terminal.running=false;if(state.projectId===projectId)renderTerminal();throw error;}
+      try{
+        const result=await call('terminal:run',{projectId,command});
+        if(result.status==='denied')toast(result.message);
+        else terminal.command='';
+      }finally{terminal.confirming=false;if(state.projectId===projectId)renderTerminal();}
     });
   });
 }
@@ -1841,11 +1852,17 @@ $('#modal').addEventListener('close',()=>{if(guideOpen){guideOpen=false;$('#moda
 
 /* ---------- model-source interfaces (Settings › 对外接口) ---------- */
 async function serviceKey(id,verb){
-  const view=serviceView(id),reveal=async()=>{const r=await call('bridgeService:key',{id,action:'reveal'});return typeof r==='string'?r:r?.key??null;};
-  if(verb==='reveal'){view.key=view.key?null:await reveal();refreshSettingsLive();return;}
-  if(verb==='copy'){const key=view.key??await reveal();if(!key)throw new Error('这个接口还没有密钥');await call('clipboard:write',{text:key});toast('密钥已复制');return;}
+  if(verb==='copy'){
+    const result=await call('bridgeService:key',{id,action:'copy'});
+    const service=state.snapshot?.modelServices?.find(s=>s.id===id);
+    if(service)service.keyPreview=result.keyPreview;
+    refreshSettingsLive();
+    if(result.copied)toast('密钥已复制');
+    return;
+  }
+  if(verb!=='regenerate')return;
   modal('重新生成密钥','<p class="modal-text">旧密钥会立即失效，已经接入的客户端需要换成新密钥。接入过 DSH 的话，生成后再点一次「接入 DSH」即可。</p>',async()=>{
-    await call('bridgeService:key',{id,action:'regenerate'});view.key=null;await snapshot();refreshSettingsLive();toast('已生成新密钥');
+    await call('bridgeService:key',{id,action:'regenerate'});await snapshot();refreshSettingsLive();toast('已生成新密钥');
   },{confirm:'重新生成',danger:true});
 }
 async function toggleServiceModels(id){
@@ -1990,7 +2007,11 @@ async function addProject(){
 }
 async function openNative(){
   if(!project())throw new Error('请先选择工作文件夹');
-  await action(()=>call('native:open',{runtimeId:session()?.runtimeId??state.runtimeId,projectId:state.projectId,sessionId:state.sessionId}));
+  await action(()=>openNativeRuntime({runtimeId:session()?.runtimeId??state.runtimeId,projectId:state.projectId,sessionId:state.sessionId}));
+}
+async function openNativeRuntime(args){
+  const result=await call('native:open',args);
+  if(result?.status==='denied')toast(result.message);
 }
 function renameSession(){
   const s=session();
@@ -2274,7 +2295,7 @@ document.addEventListener('click',e=>{
   }
   if((el=hit('[data-use-runtime]'))){if(selectRuntime(el.dataset.useRuntime)){closeSettings();newSession(state.projectId);}return;}
   if((el=hit('[data-configure-runtime]'))){void action(async()=>{await call('runtime:configure',{runtimeId:el.dataset.configureRuntime});await snapshot();renderSettings();renderComposerControls();renderBanner();});return;}
-  if((el=hit('[data-open-runtime]'))){void action(()=>call('native:open',{runtimeId:el.dataset.openRuntime,projectId:state.projectId}));return;}
+  if((el=hit('[data-open-runtime]'))){void action(()=>openNativeRuntime({runtimeId:el.dataset.openRuntime,projectId:state.projectId}));return;}
   if((el=hit('[data-file-path]'))){void action(()=>openFile(el.dataset.filePath,el.dataset.directory==='true'));return;}
   if((el=hit('[data-diff-file]'))){void action(()=>showDiff(el.dataset.diffFile));return;}
   if((el=hit('[data-approval]'))){

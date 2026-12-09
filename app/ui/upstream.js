@@ -6,7 +6,9 @@ const sources={qoder:'Qoder',workbuddy:'WorkBuddy'};
 const pad=n=>String(n).padStart(2,'0');
 
 export const rateLimited=e=>e?.status===429||/rate.?limit|quota/i.test(String(e?.code??''));
-export const upstreamTitle=e=>rateLimited(e)?'上游限速':'上游报错';
+/** The source's sign-in is missing, expired or rejected: nothing works until the user signs in again (user 11-23). */
+export const loginRequired=e=>String(e?.code??'')==='login_required';
+export const upstreamTitle=e=>loginRequired(e)?'需要重新登录':rateLimited(e)?'上游限速':'上游报错';
 /** The upstream's words without the status code they lead with, which is shown beside them. */
 export const upstreamText=e=>String(e?.message??'').replace(/^(?:HTTP\s*)?\d{3}\s+/i,'');
 
@@ -27,7 +29,7 @@ export const sameUpstream=(a,b)=>!!a&&!!b&&a.provider===b.provider&&a.code===b.c
 export function upstreamHtml(e,count=1,now=Date.now()){
   const where=[sources[e.provider]??e.provider,e.model,Number.isInteger(e.status)?`HTTP ${e.status}`:null].filter(Boolean).join(' · ');
   const reset=resetText(e.resetAt,now),diagnosis=[e.code&&`错误码：${e.code}`,e.requestId&&`请求 ID：${e.requestId}`].filter(Boolean).join('\n');
-  return`<div class="upstream-card${rateLimited(e)?' limited':''}"><div class="upstream-head">${icon('alert')}<b>${upstreamTitle(e)}</b>${where?`<span class="muted">${esc(where)}</span>`:''}${count>1?`<span class="upstream-count" title="同样的错误出现了 ${count} 次">×${count}</span>`:''}</div>
+  return`<div class="upstream-card${loginRequired(e)?' login':rateLimited(e)?' limited':''}"><div class="upstream-head">${icon(loginRequired(e)?'key':'alert')}<b>${upstreamTitle(e)}</b>${where?`<span class="muted">${esc(where)}</span>`:''}${count>1?`<span class="upstream-count" title="同样的错误出现了 ${count} 次">×${count}</span>`:''}</div>
     <div class="upstream-message">${esc(upstreamText(e)||'上游没有说明原因。')}</div>
     ${reset?`<div class="upstream-meta">${icon('clock')}<span>${esc(reset)}</span></div>`:''}
     ${diagnosis?`<details class="upstream-details" data-expand="upstream-${esc(e.id)}"><summary>诊断详情</summary><pre>${esc(diagnosis)}</pre></details>`:''}</div>`;

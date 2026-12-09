@@ -7,9 +7,10 @@ import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {mkdir,writeFile,rm} from 'node:fs/promises';
+import {workbuddyFileStamp} from './windows-install.mjs';
 import {DECISION_INSTRUCTIONS,decisionInput,compileTools,safeToolName,decisionIssueSummary} from './decision.mjs';
 import {DecisionOutput} from './decision-output.mjs';
-import {BridgeError,publicError} from './errors.mjs';
+import {BridgeError,publicError,workbuddyLoginFailure} from './errors.mjs';
 import {runtimePath} from './contain.mjs';
 import {ContextPool,digest,abortable,reviewClientKey} from './context.mjs';
 import {FinalTextProjector} from './streaming.mjs';
@@ -43,7 +44,7 @@ const expectedCallStop=error=>RUNTIME_STOP.test(String(error?.message??'').trim(
   (error.errors===undefined||Array.isArray(error.errors)&&error.errors.length>0&&error.errors.every(e=>RUNTIME_STOP.test(String(e).trim())));
 export function sdkOptions(cfg,credential,body,dir,controller,onDenied,onStderr=()=>{},{native=false}={}){
   const cli=runtimePath(cfg);
-  if(!existsSync(cli))throw new BridgeError(503,'runtime_missing','WorkBuddy runtime missing; set WORKBUDDY_CLI to its official codebuddy-lite-wb.mjs');
+  if(process.platform==='win32'?workbuddyFileStamp(cli)===undefined:!existsSync(cli))throw new BridgeError(503,'runtime_missing','WorkBuddy runtime missing; set WORKBUDDY_CLI to its official codebuddy-lite-wb.mjs');
   const env={...process.env,CODEBUDDY_AUTH_TOKEN:credential.accessToken,CODEBUDDY_BASE_URL:'https://copilot.tencent.com/v2',ACC_USER_ID:credential.uid,
     CODEBUDDY_CUSTOM_HEADERS:`X-Domain: ${credential.domain}`,CODEBUDDY_CONFIG_DIR:join(dir,'home'),WORKBUDDY_CONFIG_DIR:join(dir,'home'),
     CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS:'1',CODEBUDDY_DISABLE_AUTO_MEMORY:'1',CODEBUDDY_DISABLE_CRON:'1',DISABLE_TELEMETRY:'1',
@@ -86,7 +87,11 @@ export class SdkTransport {
     createSession??=run===query?unstable_v2_createSession:()=>{throw new BridgeError(500,'session_factory_required','Native hold tests must inject createSession; legacy query doubles should explicitly select replay mode');};
     this.pendingSlots=0;this.slotAllocation=Promise.resolve();
     this.blankSlots=new BlankWarmSlots(Math.max(cfg.maxBlankWarm??0,cfg.nativeWarmLimit??1));
-    this.hold=new HoldLane(cfg,(binding)=>openHoldRuntime(cfg,binding,this.hold,createSession,(body,credential,dir,controller)=>sdkOptions(cfg,credential,body,dir,controller,()=>{})),runtime=>runtime.close(),()=>this.reserveSlot(),this.blankSlots);
+    this.hold=new HoldLane(cfg,async(binding)=>{
+      await auth.checkLogin?.();
+      try{return await openHoldRuntime(cfg,binding,this.hold,createSession,(body,credential,dir,controller,stderr)=>sdkOptions(cfg,credential,body,dir,controller,()=>{},stderr));}
+      catch(error){throw await this.loginFailure(error,binding.context.credential)??error;}
+    },runtime=>runtime.close(),()=>this.reserveSlot(),this.blankSlots);
     this.cfg=cfg;this.auth=auth;this.run=run;this.pool=new ContextPool(cfg);this.pool.externalMakeRoom=review=>this.reserveSlot(review);this.failures=new Map();
     this.warm=new WarmRuntimes({ttlMs:cfg.resumePrewarmMs??cfg.prewarmMs??0,max:cfg.maxWarm??4});this.pool.onRemove=record=>this.warm.discard(record.id);
     this.blank=new WarmRuntimes({ttlMs:cfg.prewarmMs??0,max:cfg.maxBlankWarm??0});this.blankPending=new Set();
@@ -106,16 +111,20 @@ export class SdkTransport {
     }finally{unlock();}
   }
   async close(){this.closed=true;this.warm.close();this.blank.close();await this.hold.closeAll();await this.pool.close();}
+  async loginFailure(error,credential,...diagnostics){
+    if(error?.evidence==='login_backoff')return error;
+    return await this.auth.noteFailure?.(error,credential,...diagnostics)??workbuddyLoginFailure(error,...diagnostics);
+  }
   optionsKey(body,credential,native){return {native,model:body.model,publicModel:body.bridge_public_model,nativeContextWindow:body.bridge_native_context_window,effort:body.reasoning_effort,max:body.max_tokens,tools:body.tools??[],choice:body.tool_choice,format:body.response_format,thinking:body.bridge_thinking_disabled,prompts:this.cfg.hostPrompts,token:credential.accessToken,uid:credential.uid,domain:credential.domain};}
   warmKey(record,body,credential,native){
     return digest({...this.optionsKey(body,credential,native),session:record.sessionId,dir:record.dir});
   }
   createWarm(body,credential,native,dir,sessionId=null){
-    const controller=new AbortController(),input=promptQueue();let sink=()=>{},denied=()=>{};
-    const options=sdkOptions(this.cfg,credential,body,dir,controller,name=>denied(name),s=>sink(s),{native});
+    const controller=new AbortController(),input=promptQueue();let sink=()=>{},denied=()=>{},stderr='';
+    const options=sdkOptions(this.cfg,credential,body,dir,controller,name=>denied(name),s=>{stderr=(stderr+s).slice(-3000);sink(s);},{native});
     options.persistSession=true;if(sessionId)options.resume=sessionId;
     const q=this.run({prompt:input.iterable,options});
-    const handle={dir,query:q,controller,failed:false,push:text=>input.push(userMessage(text)),setStderr:f=>{sink=f;},setDenied:f=>{denied=f;},ready:Promise.resolve().then(()=>q.connect?.())};
+    const handle={dir,query:q,controller,failed:false,push:text=>input.push(userMessage(text)),setStderr:f=>{sink=f;},setDenied:f=>{denied=f;},ready:Promise.resolve().then(()=>q.connect?.()).catch(async error=>{throw await this.loginFailure(error,credential,stderr)??error;})};
     handle.ready.catch(()=>{handle.failed=true;});
     handle.close=()=>{input.end();controller.abort();q.cleanup?.();handle.ready.then(()=>q.cleanup?.(),()=>q.cleanup?.());};
     return handle;
@@ -127,6 +136,7 @@ export class SdkTransport {
     const release=this.blankSlots.reserve();if(!release)return;
     this.blankPending.add(key);const dir=join(this.cfg.runtime,'sdk',randomUUID());let started=false;
     try{
+      await this.auth.checkLogin?.();
       await mkdir(dir,{recursive:true});await writeFile(join(dir,'.bridge-owner.json'),JSON.stringify({pid:process.pid}),{mode:0o600});
       if(!eligible())return;
       started=this.blank.start(key,key,()=>{
@@ -140,12 +150,14 @@ export class SdkTransport {
     if(!this.warm.ttlMs||!this.warm.max||!record.sessionId)return;
     const sessionId=record.sessionId;
     // Start after the finished runtime released the session, and never beside an active turn.
-    setTimeout(()=>{
+    const start=async()=>{
+      await this.auth.checkLogin?.();
       if(this.closed||record.busy||record.sessionId!==sessionId||this.pool.closed||this.pool.records.get(record.id)!==record)return;
       this.warm.start(record.id,this.warmKey(record,body,credential,native),()=>{
         return this.createWarm(body,credential,native,record.dir,sessionId);
       });
-    },WARM_DELAY_MS).unref?.();
+    };
+    setTimeout(()=>{void start().catch(()=>{});},WARM_DELAY_MS).unref?.();
   }
   async takeWarm(record,body,credential,native,signal){
     const fresh=!record.sessionId&&!record.history.length;
@@ -155,7 +167,7 @@ export class SdkTransport {
     const handle=owner.take(entryKey,key);if(!handle)return null;
     let timer;const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Prestarted runtime did not become ready')),WARM_READY_MS);});
     try{await abortable(Promise.race([handle.ready,timeout]),signal);}
-    catch(error){owner.fail(handle);if(signal.aborted)throw error;return null;}
+    catch(error){owner.fail(handle);if(signal.aborted||workbuddyLoginFailure(error))throw error;return null;}
     finally{clearTimeout(timer);}
     if(handle.failed){owner.fail(handle);return null;}
     if(fresh){await rm(record.dir,{recursive:true,force:true});record.dir=handle.dir;handle.blank=true;handle.adopted=true;}
@@ -182,7 +194,7 @@ export class SdkTransport {
             usageAccounting:completed.usage?.snapshot().accounting??usageAccounting([])});
           const {reply}=completed;
           if(!reply)throw new BridgeError(completed.report.stage==='upstream_stalled'?504:completed.report.error_status??502,
-            completed.report.error_code??completed.report.stage,completed.report.error??'WorkBuddy native request failed');
+            completed.report.error_code??completed.report.stage,completed.report.error??'WorkBuddy native request failed',completed.report.login_failure);
           if(reply.content&&!shown)send(chunk({content:reply.content}));
           if(reply.kind==='tool_calls'){
             for(const [index,call]of reply.calls.entries()){
@@ -193,7 +205,7 @@ export class SdkTransport {
             this.metrics.hostCalls+=reply.calls.length;
           }
           const terminal=chunk({},reply.kind==='tool_calls'?'tool_calls':reply.finish,completed.report.client_usage);if(completed.report.client_usage)terminal.bridge_usage={accounting:metrics.usageAccounting,correction_calls:completed.report.native.invalid_calls};send(terminal);send('[DONE]');this.metrics.completed++;
-        }catch(error){const safe=publicError(requestSignal.aborted?requestSignal.reason:error,{diagnostic:redactSecrets(error?.message??String(error),credential)});
+        }catch(error){const reason=requestSignal.aborted?requestSignal.reason:await this.loginFailure(error,credential)??error;const safe=publicError(reason,{diagnostic:redactSecrets(reason?.message??String(reason),credential)});
           if(metrics.knownUsage)send({id,created,model:body.model,object:'chat.completion.chunk',choices:[],usage:metrics.knownUsage});
           send(safe.body);this.metrics.lastFailure={code:safe.body.error.code};
         }finally{if(!closed){closed=true;sink.close();}}
@@ -261,6 +273,7 @@ export class SdkTransport {
             let carried='',unfinishedCorrected=false,warmFailed=false;
             for(let attempt=0;;attempt++){
               signal.throwIfAborted();usageRecorded=false;output=new DecisionOutput();
+              await this.auth.checkLogin?.();
               attemptPriorUsage=record.lastSdkUsage;attemptResumed=!!record.sessionId;
               snapshotUsage();
               let initialized=false,chars=0,thinkingCharacters=0,textCharacters=0,toolArgumentCharacters=0,assistantThinking=0,assistantText=0,hasVisibleText=false;const attemptStart=performance.now();
@@ -292,6 +305,9 @@ export class SdkTransport {
               try{
                 for await(const m of abortableMessages(q,controller.signal)){
                   signal.throwIfAborted();if(m.isReplay)continue;onActivity();
+                  if(m.type==='error'||m.type==='assistant'&&(m.isApiErrorMessage||m.error)){
+                    const login=workbuddyLoginFailure(m.error??m,...(m.message?.content??[]).filter(b=>b.type==='text').map(b=>b.text));if(login)throw login;
+                  }
                   // After a denied host call the runtime reports only its own turn limit.
                   if(native&&m.type==='assistant'&&(m.message?.content??[]).every(b=>b.type==='text')&&RUNTIME_STOP.test((m.message?.content??[]).map(b=>b.text).join('').trim()))continue;
                   output.observe(m);
@@ -340,6 +356,7 @@ export class SdkTransport {
                   }
                 }
               }catch(error){
+                const login=signal.aborted?undefined:workbuddyLoginFailure(error,...(Array.isArray(error?.errors)?error.errors:[]),runtimeStderr);if(login)throw login;
                 // A prestarted runtime that failed before initializing is replaced once, cold.
                 if(warm&&!initialized&&!signal.aborted&&!(error instanceof BridgeError)&&!/^\s*(?:HTTP\s*)?429\b/.test(String(error?.message??''))){(warm.blank?this.blank:this.warm).fail(warm);warmFailed=true;metrics.warmStart=false;metrics.warmFailed=true;attempt--;continue;}
                 // A native host call ends with the runtime's own stop after its denial; the call is complete.
@@ -365,7 +382,7 @@ export class SdkTransport {
               if(!initialized||!(successfulResult||expectedNativeStop||expectedEmptyStop)){
                 const message=(result?.errors??[]).join('\n');
                 if(/11128|unapproved channel|conversation id missing/i.test(message))throw new BridgeError(400,'workbuddy_11128',message);
-                if(/401|authentication|12153/i.test(message))throw new BridgeError(401,'workbuddy_auth_rejected',message);
+                const login=workbuddyLoginFailure(result,message,runtimeStderr);if(login)throw login;
                 throw new BridgeError(502,'sdk_incomplete',message||'Official WorkBuddy runtime did not return a successful terminal result');
               }
               if(result?.modelUsage&&Object.keys(result.modelUsage).some(model=>model!==body.model))throw new BridgeError(502,'model_mismatch','SDK usage reported another model');
@@ -451,6 +468,7 @@ export class SdkTransport {
             send(terminal);send('[DONE]');success=true;prewarmNext=native&&finish==='tool_calls';
             this.metrics.completed++;this.metrics.lastFailure=null;
           }catch(error){
+            if(!signal.aborted)error=await this.loginFailure(error,credential)??error;
             const rawMessage=String(error?.message??'');
             if(!(error instanceof BridgeError)&&/11128|unapproved channel|conversation id missing/i.test(rawMessage))error=new BridgeError(400,'workbuddy_11128','Official WorkBuddy runtime was rejected by channel validation (11128); no blind retry was performed');
             const redact=s=>redactSecrets(s,credential);
@@ -458,7 +476,7 @@ export class SdkTransport {
             const safe=publicError(signal.aborted?signal.reason:error,signal.aborted?{}:{diagnostic});
             const failureIssue=error?.decisionIssue?{tool:safeToolName(error.decisionIssue.tool??error.decisionIssue.undeclaredTool),issues:decisionIssueSummary(error.decisionIssue.issues)}:undefined;
             const evidenceFile=[...RETRYABLE,'output_budget'].includes(safe.body.error.code)?await decisionErrorEvidence(this.cfg,{requestId:context.requestId??id,model:body.model,errorCode:safe.body.error.code,output,credential,issue:failureIssue}):null;
-            this.metrics.lastFailure={at:new Date().toISOString(),code:safe.body.error.code,diagnostic,stderr:redact(runtimeStderr).slice(-800),output:output.summary(),evidenceFile};
+            this.metrics.lastFailure={at:new Date().toISOString(),code:safe.body.error.code,diagnostic,stderr:safe.body.error.origin==='account'?'':redact(runtimeStderr).slice(-800),output:output.summary(),evidenceFile};
             if(RETRYABLE.includes(safe.body.error.code)){
               if(this.failures.size>=32)this.failures.delete(this.failures.keys().next().value);
               this.failures.set(failureKey,{at:Date.now(),body:safe.body});

@@ -8,6 +8,7 @@ import {RuntimeLifecycle} from '../app/core/lifecycle.mjs';
 import {normalizeQoder,normalizeWorkbuddy} from '../app/core/catalog.mjs';
 import {AgentRules,agentRulesMethods,parseRules,selectRules,normalizeRule,stripRuleComments,parseDetectedRules,writeRulesFile,RULE_DETECTOR_PROMPT} from '../app/services/agent-rules.mjs';
 import {workbenchSnapshot} from '../app/services/workbench-snapshot.mjs';
+import {LoginFailure} from '../bridges/qoderbridge/src/login-failure.mjs';
 
 const deferred=()=>{let resolve;return {promise:new Promise(r=>resolve=r),resolve:value=>resolve(value)};};
 async function fixture(t,options={}){await mkdir('.runtime/tests',{recursive:true});const root=await mkdtemp(resolve('.runtime/tests/agent-rules-')),store=await new Store(root).open();store.state.sessions.push({id:'s1',title:'规则来源'});store.state.catalog=listed();const rules=new AgentRules(store,options);t.after(async()=>{await rules.close();await store.close();});return {root,store,rules};}
@@ -59,6 +60,14 @@ test('detector uses the exact primary model with auxiliary headers, existing rul
   assert.equal(calls.length,1);assert.ok(calls[0].url.endsWith('/workbuddy/chat/completions'),'a session without a source model asks WorkBuddy first');assert.equal(calls[0].headers['x-bridge-auxiliary'],'1');assert.equal(calls[0].headers['x-bridge-rules'],'1');assert.equal(calls[0].headers['x-bridge-effort'],'none,low,minimal,medium');
   const body=JSON.parse(calls[0].body);assert.equal(body.max_tokens,400);assert.equal(body.stream,false);assert.equal(body.model.includes(Buffer.from('deepseek-v4.1-flash').toString('base64url')),true);assert.deepEqual(JSON.parse(body.messages[1].content).existingRules,['回复用中文']);assert.equal((await rules.read()).items.length,2);
   assert.equal((await store.events('s1')).filter(e=>e.source==='long-term-rule').length,1);
+});
+test('long-term detector reports login unavailability and tries the selected source again on a later message',async t=>{
+ const failure=new LoginFailure('workbuddy','expired','fixture');let calls=0;
+ const {rules,store}=await fixture(t,{providers,gateway,fetchImpl:async()=>++calls===1?Response.json({error:failure.details()},{status:503}):response('{"rules":[]}')});
+ const session=store.session('s1');await rules.detect(session,'以后都先读规则');
+ assert.equal(calls,1);const view=await rules.read();assert.equal(view.detector.available,false);assert.deepEqual(view.detector.error,failure.details());
+ const notice=(await store.events('s1')).find(event=>event.code===failure.code);assert.match(notice.text,/长期要求识别暂时不可用.*WorkBuddy 登录已过期/);
+ await rules.detect(session,'以后都先看测试');assert.equal(calls,2);assert.equal((await rules.read()).detector.error,undefined);
 });
 test('rule detection keeps the same prompt profile for hosted, Antigravity and native sessions',async t=>{
   const routes=[],{rules,store}=await fixture(t,{providers,gateway:{register:async(model,variant,selection,runtimeId)=>{
