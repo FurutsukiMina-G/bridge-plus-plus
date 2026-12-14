@@ -73,11 +73,16 @@ export class BridgeWorkers {
     const directory=await this.compileCache?.directory;
     if(this.closed)throw new Error('Bridge workers are closed');
     const scope=`${runtimeId}/${source}`,previous=this.entries.get(scope),key=this.configKey(source,runtimeId);
-    if(previous)return this.readyEntry(previous,retain);
+    const config=this.catalog(source,runtimeId);
+    if(previous&&previous.economy?.batchRules===config.economy?.batchRules&&previous.economy?.sanitize===config.economy?.sanitize)return this.readyEntry(previous,retain);
+    if(previous){
+      previous.retired=true;this.retired.add(previous);
+      if(!previous.active)previous.fail(new Error('Gateway prompt settings changed'));
+    }
     const extraEnv=this.envFor(source,runtimeId)??{};
     const providerDir=join(this.dataRoot,'providers',source,runtimeId,...this.metadataOnly?[randomUUID()]:[]);
-    const config=this.catalog(source,runtimeId),child=launch(this.node.command,[...this.node.args,this.script,source,runtimeId],{cwd:this.cwd,stdio:['pipe','pipe','pipe','ipc'],env:{...this.node.env,...providerEnvironmentPatch(process.env,{source}),...extraEnv,...componentEnv,...directory?{NODE_COMPILE_CACHE:directory}:{},AWB_LOGIN_BACKOFF_DIR:this.loginBackoffDir,AWB_METADATA_ONLY:this.metadataOnly?'1':'0',AWB_PROVIDER_DIR:providerDir}});
-    const entry={child,source,runtimeId,configKey:key,revision:config.revision,pending:new Map(),failed:null,syncing:null,active:0,lastUsed:this.now(),activity:0};this.entries.set(scope,entry);
+    const child=launch(this.node.command,[...this.node.args,this.script,source,runtimeId],{cwd:this.cwd,stdio:['pipe','pipe','pipe','ipc'],env:{...this.node.env,...providerEnvironmentPatch(process.env,{source}),...extraEnv,...componentEnv,...directory?{NODE_COMPILE_CACHE:directory}:{},AWB_LOGIN_BACKOFF_DIR:this.loginBackoffDir,AWB_METADATA_ONLY:this.metadataOnly?'1':'0',AWB_PROVIDER_DIR:providerDir}});
+    const entry={child,source,runtimeId,economy:config.economy,configKey:key,revision:config.revision,pending:new Map(),failed:null,syncing:null,active:0,lastUsed:this.now(),activity:0};this.entries.set(scope,entry);
     if(this.metadataOnly)entry.directoryCleanup=new Promise(resolve=>child.once('close',()=>{
       entry.exited=true;resolve(removeWorkerDirectory(this.dataRoot,providerDir).catch(()=>{}));
     }));

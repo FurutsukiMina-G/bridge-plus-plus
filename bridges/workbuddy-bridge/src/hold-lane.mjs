@@ -2,7 +2,19 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { abortable, digest, semanticMessages, stripAcp } from "./context.mjs";
-const hasConversationPrefix = (before, after) => before.length <= after.length && before.every((m, i) => digest(semanticMessages([m]).map((x) => ({ ...x, content: typeof x.content === "string" ? stripAcp(x.content) : x.content }))) === digest(semanticMessages([after[i]]).map((x) => ({ ...x, content: typeof x.content === "string" ? stripAcp(x.content) : x.content }))));
+function hasConversationPrefix(before,after){
+  if(before.length>after.length)return false;
+  const normalized=m=>{
+    const [value]=semanticMessages([m]);
+    if(typeof value.content==='string')value.content=stripAcp(value.content);
+    return value;
+  };
+  return before.every((message,i)=>{
+    const old=normalized(message),next=normalized(after[i]);
+    if(old.role==='tool'&&next.role==='tool'&&old.tool_call_id&&next.content==='[Old tool result content cleared]')old.content=next.content;
+    return isDeepStrictEqual(old,next);
+  });
+}
 import { redactSecrets } from "./rejection-evidence.mjs";
 const safeError = (value) => redactSecrets(value?.message ?? String(value));
 import { HostBinding, exposedToolName, hostToolTable, pinnedFunction } from "./hold-tools.mjs";
@@ -467,7 +479,7 @@ class HoldLane {
     handler.resolve(toolError(text));
   }
   onHandler(session, name, input, resolve, signal) {
-    const tool = exposedToolName(session.table, name), handler = { name: tool?.exposed ?? name.replace(/^mcp__host__/, ""), input, resolve };
+    const handler = { name: name.replace(/^mcp__host__/, ''), input, resolve };
     const abort = () => this.resolveHandler(handler, "Cancelled by the host");
     if (signal.aborted) abort();
     else signal.addEventListener("abort", abort, { once: true });
@@ -539,7 +551,7 @@ class HoldLane {
       const tool = exposedToolName(session.table, announced.name);
       const input = complete?.input ?? {};
       let valid = !!complete && !!tool && !!input && typeof input==='object' && !Array.isArray(input), error;
-      if (valid && !tool.validate(input)) {
+      if (valid && !tool.validate(this.config.cleanArguments?.(input,tool.inputSchema)??input)) {
         valid = false;
         error = (tool.validate.errors ?? []).map((e) => `${e.instancePath || "/"} ${e.message ?? "invalid"}`).join("; ");
         stepResultError(error);
@@ -618,7 +630,23 @@ class HoldLane {
       if(response.stop!=='tool_use'||reason==='tool_use')response.stop=reason;
     };
     const readyCalls=response=>{
-      if(!response?.sawToolUse||response.handed||!response.complete.size)return null;
+      if(!response?.sawToolUse||response.handed)return null;
+      // An unresolved bare name can trigger an SDK retry before it emits the assistant snapshot.
+      if(response.complete.size<response.announced.length&&response.announced.some(c=>c.bare)){
+        const calls=[];
+        for(const call of response.announced){
+          if(response.complete.has(call.id)){calls.push(response.complete.get(call.id));continue;}
+          if(!exposedToolName(session.table,call.name))return null;
+          let input=call.input;
+          if(call.json){try{input=JSON.parse(call.json);}catch{return null;}}
+          else if(!input||!Object.keys(input).length)return null;
+          if(!input||typeof input!=='object'||Array.isArray(input))return null;
+          calls.push({id:call.id,name:call.name,input});
+        }
+        response.streamOnly=true;
+        return calls;
+      }
+      if(!response.complete.size)return null;
       const complete=[...response.complete.values()];
       if(!response.announced.length)return complete;
       if(complete.length<response.announced.length)return null;
@@ -659,7 +687,14 @@ class HoldLane {
           if (event.type === "message_start") current = newResponse();
           if (event.type === "content_block_start" && event.content_block?.type === "tool_use" && event.content_block.id) {
             current ??= newResponse();
-            if (!current.announced.some((call) => call.id === event.content_block.id)) current.announced.push({ id: event.content_block.id, name: event.content_block.name ?? "" });
+            const {id,name='',input}=event.content_block;
+            if(!current.announced.some(call=>call.id===id)){
+              current.announced.push({id,name,input,index:event.index,json:'',bare:!name.startsWith('mcp__host__')&&session.table.byHost.has(name)});
+            }
+          }
+          if(event.type==='content_block_delta'&&event.delta?.type==='input_json_delta'){
+            const call=current?.announced.findLast(c=>c.index===event.index);
+            if(call)call.json+=event.delta.partial_json;
           }
           if (event.type === "content_block_delta" && event.delta?.type === "text_delta" && event.delta.text) {
             current ??= newResponse();
@@ -699,6 +734,10 @@ class HoldLane {
             const reply = { kind: "tool_calls", calls: step.calls.filter((c) => step.hostCalls.includes(c.id)).map((c) => ({ id: c.id, name: c.host, arguments: JSON.stringify(c.input) })), content: streamedText };
             session.lastReply = reply;
             session.lastFinalText = streamedText;
+            if(current.streamOnly){
+              step.detached=true;
+              this.disposeRuntime(session.runtime);
+            }
             return { reply, report: this.report(session, request, usage, resultMessage, { window, warmStart, calls: step.calls.length, hostCalls: step.hostCalls.length, invalidRounds, handoffStop, oversized, trailing, policyStart }), usage, resultMessage };
           }
           invalidRounds++;
@@ -825,6 +864,7 @@ class HoldLane {
       normalized_usage: measured.client_usage,
       normalized_usage_source: measured.usage_source,
       client_usage: measured.client_usage,
+      usageAccounting: measured.accounting,
       client_cache_usage: measured.client_cache_usage,
       cache_estimate_tokens: measured.cache_estimate_tokens,
       cache_estimate_ratio: measured.cache_estimate_ratio,
@@ -874,6 +914,8 @@ class HoldLane {
     try{return await this.inferAllocated(request,{...hooks,releaseAllocation:release});}finally{release();}
   }
   async inferAllocated(request, hooks = {}) {
+    const promptRequest=request;
+    if(request.bridge_nudge)request={...request,messages:request.messages.slice(0,-1)};
     const table = hostToolTable(request), reasoning = request.reasoning_effort??hooks.reasoningEffort ?? this.config.reasoning ?? null;
     const signal = AbortSignal.any([AbortSignal.timeout(this.config.timeout), ...hooks.signal ? [hooks.signal] : []]);
     let session, warmStart = false, window = "new", rebuildReason;
@@ -906,8 +948,8 @@ class HoldLane {
         session.touched = Date.now();
         return { record: session, reply: session.lastReply, report: { ...this.report(session, request, new NativeUsage(), void 0, { window: "continue", warmStart: false, calls: 0, hostCalls: 0, invalidRounds: 0, handoffStop: false, oversized: 0, trailing: 0, policyStart: session.runtime.policyCalls.length }), stage: "native_replay", local_response_replay: true, credits_delta: 0, model_requests: 0, normalized_usage: null, client_usage: null, client_cache_usage: "omitted" } };
       }
-      if (session.state === "awaiting" && (session.reasoning !== reasoning || !matchResults(session.step, delta))) {
-        rebuildReason = session.reasoning !== reasoning ? "superseded" : "history_rewritten";
+      if (session.state === "awaiting" && (session.step.detached || session.reasoning !== reasoning || !matchResults(session.step, delta))) {
+        rebuildReason = session.step.detached ? "bare_tool_handoff" : session.reasoning !== reasoning ? "superseded" : "history_rewritten";
         this.counters.rebuilds++;
         this.close(session);
         session = void 0;
@@ -952,10 +994,10 @@ class HoldLane {
     try {
       signal.throwIfAborted();
       let matched = null;
-      if (window === "new") this.push(session, fullPrompt(request, choiceRequirement(request, session.pinned)));
-      else if (window === "continue") this.push(session, deltaPrompt(request.messages.slice(session.hostMessages.length), session.lastFinalText, choiceRequirement(request, session.pinned)));
+      if (window === "new") this.push(session, fullPrompt(promptRequest, choiceRequirement(request, session.pinned)));
+      else if (window === "continue") this.push(session, deltaPrompt(promptRequest.messages.slice(session.hostMessages.length), session.lastFinalText, choiceRequirement(request, session.pinned)));
       else {
-        const delta = request.messages.slice(session.hostMessages.length);
+        const delta = promptRequest.messages.slice(session.hostMessages.length);
         matched = matchResults(session.step, delta);
         if (!matched) throw new WindowError("Host results do not match the pending native calls.", "native");
         const step = session.step, large = [];

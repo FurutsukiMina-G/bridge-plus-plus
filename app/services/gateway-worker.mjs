@@ -8,14 +8,14 @@ import {CatalogVerifier} from './catalog-verifier.mjs';
 import {workbuddyEnvironment} from './provider-environment.mjs';
 import {registerSourcePackage} from './source-loader.mjs';
 import {markWorkerDirectory} from './worker-directories.mjs';
-const source=process.argv[2],runtimeId=process.argv[3],prompts=bridgePromptConfig(runtimeId),hostName=runtimeProfile(runtimeId).name,dir=process.env.AWB_PROVIDER_DIR;await mkdir(dir,{recursive:true});
+const source=process.argv[2],runtimeId=process.argv[3],hostName=runtimeProfile(runtimeId).name,dir=process.env.AWB_PROVIDER_DIR;await mkdir(dir,{recursive:true});
 if(process.env.AWB_METADATA_ONLY==='1')await markWorkerDirectory(dir);
 process.chdir(dir);
 let text='';for await(const data of process.stdin)text+=data;const key=randomBytes(32).toString('hex');
 let handle,registerModels;
 try{
   await registerSourcePackage(source);
-  const {models}=JSON.parse(text);
+  const {models,economy}=JSON.parse(text),prompts=bridgePromptConfig(runtimeId,economy);
   if(!Array.isArray(models)||!models.length||models.some(row=>row.model?.source!==source||row.runtimeId!==runtimeId))throw new Error('Worker requires a non-empty catalog for its exact source/runtime');
   if(source==='qoder'){
     const base=join(ROOT,'bridges/qoderbridge/dist/src');const {registerBridgeModels}=await import(pathToFileURL(join(base,'model.js')));const {createBridgeServer,qoderRequestTimeout}=await import(pathToFileURL(join(base,'server.js')));const {findQoderCli}=await import('./runtime-paths.mjs');

@@ -1,7 +1,9 @@
+import {ECONOMY_DEFAULTS,setRequestEconomy} from './request-economy.mjs';
 const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
 const bool=(value,fallback)=>typeof value==='boolean'?value:fallback;
 
 export const DEFAULT_STARTUP_PREFERENCES=Object.freeze({
+  requestEconomy:ECONOMY_DEFAULTS,
   refreshCatalogOnStart:Object.freeze({qoder:false,workbuddy:false,antigravity:false,services:false}),
   checkEnvironmentsOnStart:false,
   backgroundUpdateChecks:Object.freeze({app:true,environments:true}),
@@ -13,6 +15,7 @@ export const DEFAULT_STARTUP_PREFERENCES=Object.freeze({
 export const STARTUP_PRESETS=Object.freeze({
   cold:DEFAULT_STARTUP_PREFERENCES,
   balanced:Object.freeze({
+    requestEconomy:ECONOMY_DEFAULTS,
     refreshCatalogOnStart:Object.freeze({qoder:false,workbuddy:false,antigravity:false,services:false}),
     checkEnvironmentsOnStart:false,
     backgroundUpdateChecks:Object.freeze({app:true,environments:true}),
@@ -21,6 +24,7 @@ export const STARTUP_PRESETS=Object.freeze({
     prewarmSources:Object.freeze({qoder:false,workbuddy:false})
   }),
   warm:Object.freeze({
+    requestEconomy:ECONOMY_DEFAULTS,
     refreshCatalogOnStart:Object.freeze({qoder:true,workbuddy:true,antigravity:true,services:true}),
     checkEnvironmentsOnStart:true,
     backgroundUpdateChecks:Object.freeze({app:true,environments:true}),
@@ -45,6 +49,7 @@ export function normalizeStartupPreferences(value){
   const workers=object(raw.keepWarmWorkers)?raw.keepWarmWorkers:{};
   const prewarm=object(raw.prewarmSources)?raw.prewarmSources:{};
   return {
+    requestEconomy:{...ECONOMY_DEFAULTS,...raw.requestEconomy},
     refreshCatalogOnStart:{
       qoder:bool(refresh.qoder,DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.qoder),
       workbuddy:bool(refresh.workbuddy,DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.workbuddy),
@@ -80,7 +85,7 @@ const GROUPS={
   keepWarmWorkers:['qoder','workbuddy'],
   prewarmSources:['qoder','workbuddy']
 };
-const TOP_KEYS=new Set(['preset','checkEnvironmentsOnStart',...Object.keys(GROUPS)]);
+const TOP_KEYS=new Set(['preset','requestEconomy','checkEnvironmentsOnStart',...Object.keys(GROUPS)]);
 
 export const STARTUP_PREFERENCES_VERSION=1;
 
@@ -91,8 +96,11 @@ export function mergeStartupPreferences(current,patch,{explicit=false}={}){
   if(patch.preset!==undefined){
     if(typeof patch.preset!=='string'||!Object.hasOwn(STARTUP_PRESETS,patch.preset))throw new Error('未知启动预设');
     next=normalizeStartupPreferences(STARTUP_PRESETS[patch.preset]);
+    if(current?.requestEconomy)next.requestEconomy={...current.requestEconomy};
+    else if(explicit)delete next.requestEconomy;
     if(explicit)next.version=STARTUP_PREFERENCES_VERSION;
   }
+  if(patch.requestEconomy!==undefined)next.requestEconomy=setRequestEconomy(next.requestEconomy,patch.requestEconomy);
   if(patch.checkEnvironmentsOnStart!==undefined){
     if(typeof patch.checkEnvironmentsOnStart!=='boolean')throw new Error('无效的环境检测配置');
     next.checkEnvironmentsOnStart=patch.checkEnvironmentsOnStart;

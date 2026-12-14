@@ -2,6 +2,10 @@ import {BridgeError} from './errors.mjs';
 import {semanticMessages} from './context.mjs';
 import {compileTools} from './decision.mjs';
 export const PUBLIC_MODEL='workbuddy-deepseek-flash';
+// Some models are advertised without separators (hy4flash-free) while the runtime reports
+// the hyphenated form (hy4-flash-free). Dots and digits still distinguish versions.
+const normalizeModelId=value=>typeof value==='string'?(value.toLowerCase().replace(/[-_\s]/g,'')||null):null;
+export function sameModelId(a,b){const left=normalizeModelId(a),right=normalizeModelId(b);return left!==null&&right!==null&&left===right;}
 export function modelsFor(info){if(info.publicModels)return info.publicModels;return [1000000,400000,200000].filter(n=>n<=info.contextWindow).map((n,i)=>({id:i===0&&n===1000000?PUBLIC_MODEL:`${PUBLIC_MODEL}-${n/1000}k`,name:`WorkBuddy DeepSeek Flash (${n===1000000?'1M':n/1000+'K'})`,contextWindow:n,maxTokens:Math.min(info.maxTokens,32000),reasoningEfforts:Object.fromEntries((info.reasoning?.supportedEfforts??[]).filter(x=>['low','high','max'].includes(x)).map(x=>[x,x]))}));}
 export function prepareRequest(body,info){
   const bad=message=>{throw new BridgeError(400,'invalid_request',message);};
@@ -30,7 +34,7 @@ export function prepareRequest(body,info){
   const limit=body.max_tokens??body.max_completion_tokens??selected.maxTokens;
   if(!Number.isSafeInteger(limit)||limit<1||limit>selected.maxTokens)bad(`max_tokens must be 1..${selected.maxTokens}`);
   if(body.bridge_scope!==undefined&&(typeof body.bridge_scope!=='string'||!body.bridge_scope||body.bridge_scope.length>256))bad('Invalid bridge scope');
-  const allowed=['temperature','top_p','stop','seed','presence_penalty','frequency_penalty','response_format','parallel_tool_calls','tools','tool_choice','prompt_cache_key','bridge_scope'];
+  const allowed=['bridge_nudge','temperature','top_p','stop','seed','presence_penalty','frequency_penalty','response_format','parallel_tool_calls','tools','tool_choice','prompt_cache_key','bridge_scope'];
   const effort=body.reasoning_effort??(info.publicModels?info.reasoning?.defaultEffort:'high');
   const upstream={model:info.id,bridge_public_model:selected.id,messages,stream:true,stream_options:{include_usage:true},max_tokens:limit,...(effort&&effort!=='none'?{reasoning_effort:effort}:{}),...(effort==='none'?{bridge_thinking_disabled:true}:{})};
   for(const key of allowed)if(body[key]!==undefined)upstream[key]=body[key];
@@ -54,7 +58,7 @@ export class Completion {
     if(data==='[DONE]'){this.done=true;return null;}
     let chunk;try{chunk=JSON.parse(data);}catch{throw new BridgeError(502,'invalid_sse','Malformed WorkBuddy SSE JSON');}
     if(chunk.error){const e=chunk.error;throw new BridgeError(e.upstream_status===429||e.code==='upstream_rate_limited'?429:e.code==='workbuddy_11128'?400:502,e.code??'upstream_stream_error',e.message??'WorkBuddy returned an error inside the stream',Object.fromEntries(['code','origin','login_state','upstream_status','reset_at','request_id','automatic_retry'].filter(key=>e[key]!==undefined).map(key=>[key,e[key]])));}
-    if(chunk.model&&chunk.model!==upstreamId)throw new BridgeError(502,'model_mismatch','Upstream returned a different model; stream stopped');
+    if(chunk.model&&!sameModelId(chunk.model,upstreamId))throw new BridgeError(502,'model_mismatch','Upstream returned a different model; stream stopped');
     this.bytes+=Buffer.byteLength(data);if(this.bytes>32*1024*1024)throw new BridgeError(502,'response_too_large','Response exceeds bridge limit');
     this.id??=chunk.id;this.created??=chunk.created;if(chunk.usage)this.usage=chunk.usage;if(chunk.bridge_usage)this.bridgeUsage=chunk.bridge_usage;
     for(const choice of chunk.choices??[]){

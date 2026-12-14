@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {mkdir} from 'node:fs/promises';
+import {mkdir,readdir,stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {variantFor,validateSelection} from '../core/catalog.mjs';
 import {CancelledError} from '../core/lifecycle.mjs';
@@ -9,7 +9,8 @@ import {KimiAcpAdapter} from '../runtimes/kimi-acp.mjs';
 import {CodexAdapter,connectCodexDeletion} from '../runtimes/codex.mjs';
 import {AntigravityAdapter} from '../runtimes/antigravity.mjs';
 import {ClaudeAdapter} from '../runtimes/claude.mjs';
-import {taskIntent,planEntries,unfinishedTask,taskContinuationPrompt,TASK_CONTINUATION_LIMIT} from './turn-completion.mjs';
+import {taskIntent,planEntries,unfinishedTask,taskContinuationPrompt,budgetContinuationPrompt,TASK_CONTINUATION_LIMIT} from './turn-completion.mjs';
+import {EffGuardrails,resolveDefaults} from './eff-guardrails.mjs';
 import {processIdentity,sameProcess} from './process-identity.mjs';
 import {validatePermissionMode,migratePermissionMode,sessionPermissionView} from './runtime-permissions.mjs';
 import {redactMedia,MediaClaimError} from './media.mjs';
@@ -24,16 +25,33 @@ import {codexSessionHome} from './codex-config.mjs';
 import {isDshSessionId,removeSessionFiles,sessionFilePath} from './session-files.mjs';
 
 const defaults={dsh:DshAdapter,kimi:KimiAcpAdapter,codex:CodexAdapter,claude:ClaudeAdapter,antigravity:AntigravityAdapter};
+async function hasClaudeNativeRecord(configDir,id){
+  const root=join(configDir,'projects');let entries;
+  try{entries=await readdir(root,{withFileTypes:true});}catch{return false;}
+  for(const entry of entries){if(!entry.isDirectory())continue;try{await stat(join(root,entry.name,`${id}.jsonl`));return true;}catch{}}
+  return false;
+}
 export class Sessions {
   constructor(store,providers,gateway,runtimes,{constructors=defaults,identifyProcess=processIdentity,media,capabilities,runtimeReady,now=Date.now,adapterIdleMs=600000,adapterMaxIdle=4,adapterSweepMs=60000,commandTimeoutMs=15000,startupPolicy=null,dshNativeOpen=()=>false,createCodexDeletionClient}={}){
     this.media=media;this.capabilities=capabilities;this.runtimeReady=runtimeReady;this.now=now;this.adapterIdleMs=adapterIdleMs;this.adapterMaxIdle=adapterMaxIdle;this.startupPolicy=startupPolicy;this.dshNativeOpen=dshNativeOpen;this.dshWindowClaims=0;this.dshLastUsed=0;this.recycleSoonTimer=null;this.recycleSoonAt=Infinity;
-    this.agentRules=new AgentRules(store,{providers,gateway});
     this.inputLocks=new Map();this.sendingQueue=new Set();this.draining=new Set();
     this.commandTimeoutMs=Math.min(15000,Math.max(1,commandTimeoutMs));this.commandFlights=new Map();this.adapterFlights=new Map();
     this.createCodexDeletionClient=createCodexDeletionClient;this.deletionQueue=Promise.resolve();this.adapterClosings=new Map();
     Object.assign(this,{store,providers,gateway,runtimes,constructors,identifyProcess});this.adapters=new Map();this.adapterUsed=new Map();this.runs=new Map();this.rebinding=new Set();this.permissionChanging=new Set();this.external=new Map();this.closed=false;this.adapterTimer=setInterval(()=>{void this.recycleAdapters().catch(()=>{});},adapterSweepMs);this.adapterTimer.unref();
+    this.eff=new EffGuardrails({store,providers,now,newId:randomUUID,cancel:(id,opts)=>this.cancel(id,opts),isBusy:id=>this.adapterBusy(this.store.session(id),this.adapters.get(id)),getRun:id=>this.runs.get(id),getRuntimes:()=>this.runtimes,isClosed:()=>this.closed});
+    this.agentRules=new AgentRules(store,{providers,gateway,recordAuxUsage:(parentId,event,bill,originTurnId)=>this.eff.recordAuxUsage(parentId,event,bill,originTurnId),getOriginTurnId:parentId=>this.runs.get(parentId)?.id??null});
     for(const session of store.state?.sessions??[])if(Number.isSafeInteger(session.nativeClientPid)&&session.nativeClientPid>0){try{process.kill(session.nativeClientPid,0);this.external.set(session.id,{restoredPid:session.nativeClientPid});}catch(error){if(error.code!=='ESRCH')this.external.set(session.id,{restoredPid:session.nativeClientPid});}}
-    if(gateway){gateway.requestContext=id=>this.runs.get(id)?.id;gateway.onUsage=async(id,event,turnId)=>{if(await this.agentRules.acceptUsage(id,event))return;const run=this.runs.get(id);if(!run||run.id!==turnId)return;return this.receive(this.store.session(id),run.adapter,event);};gateway.onSuccess=(id,turnId)=>gateway.onUsage(id,{type:'native-event',source:'gateway',name:'gateway/request-completed'},turnId);}
+    if(gateway){
+      gateway.requestContext=id=>this.agentRules.originTurnId(id)??this.runs.get(id)?.id;
+      gateway.onEffRequest=meta=>this.eff.openRequest(meta);
+      gateway.onUsage=async(id,event,turnId,bill)=>{
+        if(await this.agentRules.acceptUsage(id,event,bill))return;
+        const run=this.runs.get(id);
+        if(run&&run.id===turnId&&!run.terminal)return this.receive(this.store.session(id),run.adapter,event,bill);
+        if(event?.type==='usage'&&event.scope==='request')return this.eff.recordLateUsage(id,event,bill,turnId);
+      };
+      gateway.onSuccess=(id,turnId)=>gateway.onUsage(id,{type:'native-event',source:'gateway',name:'gateway/request-completed'},turnId);
+    }
   }
   touchAdapter(id){
     if(this.adapters.has(id)){
@@ -46,6 +64,7 @@ export class Sessions {
   claimDshWindow(){
     this.assertDshAvailable();
     this.dshWindowClaims++;this.touchDsh();
+    for(const s of this.store.state.sessions)if(s.runtimeId==='dsh'){const src=s.selection?.modelKey?.split(':')[0];if(['qoder','workbuddy'].includes(src))this.eff.markCalibrationPolluted(src,'dsh_native_window');}
     let released=false;
     return ()=>{if(!released){released=true;this.dshWindowClaims--;this.touchDsh();this.applyStartupPolicy();}};
   }
@@ -205,6 +224,7 @@ export class Sessions {
         const {id}=plan;
         deleted.push(id);
         this.media?.forgetSession?.(id);
+        this.eff.forgetSession(id);
         const problems=await this.cleanDeletedSession(plan,dshHost,codexDeletion);
         if(problems.length)warnings.push({id,warning:problems.join('，')});
       }
@@ -321,19 +341,34 @@ export class Sessions {
     if(model.tools===false)throw new Error('此模型源明确不支持工具调用，无法用于 agent 会话');
     return model.source==='antigravity'?{...selected,nativeModel:model.id,modelSource:'antigravity'}:selected;
   }
-  async create({projectId,runtimeId,selection,title,recordRules}){
+  async create({projectId,runtimeId,selection,title,recordRules,budgetCredits,purpose,confirmLowBalance=false}){
     if(this.closed)throw new Error('工作区正在关闭');this.store.project(projectId);
+    if(!selection?.modelKey||!runtimeId){
+      const resolved=resolveDefaults({modelKey:selection?.modelKey,runtimeId,purpose,preferences:this.store.state.preferences},this.store.state.catalog,this.runtimes);
+      if(!resolved.modelKey)throw Object.assign(new Error('请选择模型'),{code:'EFF_SELECTION_INVALID'});
+      if(!resolved.runtimeId)throw Object.assign(new Error('请选择开发工具环境'),{code:'EFF_SELECTION_INVALID'});
+      runtimeId=resolved.runtimeId;
+      if(!selection){
+        selection={modelKey:resolved.modelKey,...(resolved.model?{identity:resolved.model.identity,contextTokens:resolved.model.defaultContextTokens??resolved.model.contextMaximum??null,...(resolved.model.defaultReasoning?{reasoning:resolved.model.defaultReasoning}:{})}:{})};
+      }
+    }
     const runtime=this.runtimes.find(r=>r.id===runtimeId);if(!runtime)throw new Error('请选择开发工具环境');
     this.ensureReady(runtimeId);
     selection=this.validate(runtimeId,selection);
+    const limitCredits=this.eff.validateCreateBudget(selection,budgetCredits);
+    const gated=this.eff.gateSync('create',{modelKey:selection.modelKey,selection},confirmLowBalance===true);
+    if(!gated.ok)return gated.confirmation;
     const preference=this.store.state.preferences.runtimes[runtimeId]??{};
     const saved=runtimeId==='codex'&&selection.modelKey==='native'&&Object.hasOwn(preference,'nativePermissionMode')?preference.nativePermissionMode:preference.permissionMode;
     const resolved=migratePermissionMode(runtime,selection,saved??runtime.permissions?.default??null);
     const permissionMode=validatePermissionMode(runtime,resolved.mode,selection);
-    const session={id:randomUUID(),projectId,runtimeId,selection,permissionMode,title:typeof title==='string'&&title.trim()?title.trim().slice(0,100):'新会话',status:'idle',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),nativeId:null};
+    const session={id:randomUUID(),projectId,runtimeId,selection,permissionMode,title:typeof title==='string'&&title.trim()?title.trim().slice(0,100):'新会话',status:'idle',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),nativeId:null,
+      eff:{version:1,budget:limitCredits!==null?{limitCredits,grantedCredits:limitCredits,blockedTurnId:null}:null,estimatedCredits:0,lastUsageId:null,lastTurnId:null,stats:null,lastTurn:null,rateAlertAt:null,samplesByPair:{}}};
     if(resolved.migration)session.permissionMigration=resolved.migration;
     if(recordRules===false)session.recordRules=false;
-    await this.store.mutate(s=>{s.sessions.unshift(session);});return session;
+    await this.store.mutate(s=>{s.sessions.unshift(session);});
+    this.eff.markFreshSession(session.id);
+    return session;
   }
   async adapter(session,run){
     this.store.sessionForRequest(session.id);
@@ -392,18 +427,26 @@ export class Sessions {
     if(!flight){const selection=JSON.stringify(session.selection);if(!session.nativeId)session.rulesPending=true;flight=(async()=>{const adapter=await this.adapter(session);if(typeof adapter.commands!=='function')throw new Error('执行环境未提供命令列表');const view=await adapter.commands();if(this.closed||JSON.stringify(session.selection)!==selection||this.adapters.get(id)!==adapter)throw new Error('会话执行环境已经改变');return this.cacheCommands(session,view);})();this.commandFlights.set(id,flight);void flight.finally(()=>{if(this.commandFlights.get(id)===flight)this.commandFlights.delete(id);}).catch(()=>{});}
     let timer;try{return await Promise.race([flight,new Promise((resolve,reject)=>{timer=setTimeout(()=>reject(new Error('命令列表握手超时')),this.commandTimeoutMs);})]);}catch{return fallback();}finally{clearTimeout(timer);}
   }
-  receive(session,adapter,event){
+  receive(session,adapter,event,bill=null){
     if(this.store.deletingSessions?.has(session.id))return Promise.resolve();
     if(event.type==='commands'){if(!this.closed&&this.adapters.get(session.id)===adapter)return this.cacheCommands(session,event);return Promise.resolve();}
     if(event.type==='usage'&&adapter?.endpoint&&event.source!=='gateway')return Promise.resolve();
     const run=this.runs.get(session.id);
     if(!run||run.terminal||run.adapter!==adapter||this.adapters.get(session.id)!==adapter)return Promise.resolve();
     const task=run.events.then(async()=>{
-      if(run.terminal||run.cancelled)return;
-      if(run.fromQueue&&!run.queueDispatched){
+      if(run.terminal)return;
+      if(!run.cancelled&&run.fromQueue&&!run.queueDispatched){
         if(adapter.reportsPromptAdmission&&event.type==='turn-end')await this.settleQueueAdmission(session,run,event.promptAdmission??'unknown');
         else if(!adapter.reportsPromptAdmission&&['thinking','text','tool-start','usage','plan','approval','question','turn-end'].includes(event.type))await this.settleQueueAdmission(session,run,'accepted');
       }
+      if(event.type==='usage'&&event.scope!=='native-session'&&(event.source==='gateway'||event.effBilling||bill)){
+        run.stats.requests++;
+        await this.eff.recordUsage(session,run,event,event.effBilling??bill);
+        return;
+      }
+      // Counted before the cancelled guard: an interrupted turn still sent this request.
+      if(event.type==='usage')run.stats.requests++;
+      if(run.cancelled)return;
       if(event.type==='steer-consumed'){
         await this.store.mutate(()=>{session.pendingSteers=(session.pendingSteers??[]).filter(row=>row.id!==event.steerId);});return;
       }
@@ -422,7 +465,6 @@ export class Sessions {
         return;
       }
       event=redactMedia(event);
-      if(event.type==='usage')run.stats.requests++;
       if(event.type==='upstream-error')run.stats.failedRequests++;
       if(event.name==='llm/retry-started')run.stats.corrections++;
       if(event.type==='error'||event.type==='turn-end'&&event.status!=='completed')event=failureValue(event,[adapter?.endpoint?.key]);
@@ -454,6 +496,7 @@ export class Sessions {
     run.events=task.catch(()=>{});return task;
   }
   async endNative(session,run,event){
+    if(run.budgetStopPending){await this.finish(session,run,'interrupted',event);return;}
     const limited=run.outputLimited&&!run.hasError&&['completed','failed'].includes(event.status);
     const status=limited?'interrupted':event.status??'failed';
     if(limited)event={...event,retainAdapter:true};
@@ -502,10 +545,8 @@ export class Sessions {
     if(this.closed||typeof this.providers?.account!=='function')return;
     const source=session?.selection?.modelKey?.split(':')[0];
     if(!['qoder','workbuddy'].includes(source))return;
-    for(const [id,run]of this.runs)if(!run.terminal&&this.store.session(id).selection?.modelKey?.split(':')[0]===source)return;
-    const current=this.store.state.catalog?.[source]?.account;
-    if(current&&!current.error&&Date.now()-(Date.parse(current.fetchedAt||'')||0)<300000)return;
-    void this.providers.account(source).catch(()=>{});
+    for(const [id,run]of this.runs)if(id!==session.id&&!run.terminal&&this.store.session(id).selection?.modelKey?.split(':')[0]===source)return;
+    void this.eff.sampleSource(source,{sessionId:session.id}).catch(()=>{});
   }
   finish(session,run,status,event={}){
     if(run.finishing)return run.finishing;run.terminal=true;
@@ -515,9 +556,13 @@ export class Sessions {
       const removed=await run.adapter.retractSteers().catch(()=>[]);
       for(const id of removed){const row=session.pendingSteers?.find(row=>row.id===id);if(row){await this.returnSteer(session,row);await this.store.event(session.id,{type:'steer-state',steerId:id,state:'failed',reason:'本轮未完成，插话已撤回到 Bridge++ 队列。',turnId:run.id});}}
     }
+    if(run.budgetStopPending||run.budgetStopped){
+      status='interrupted';
+      event={...event,reason:{kind:'cancelled',code:'EFF_BUDGET_EXHAUSTED',message:'本段积分预算已用完'}};
+    }
     let reason;
     if(status!=='completed'){
-      reason=run.cancelled?{kind:'cancelled',message:'用户已停止本轮任务。'}:run.upstreamFailure??event.reason??run.runtimeFailure??(run.outputLimited?{kind:'unfinished',code:'output_limit',message:'模型到达单次输出上限，本轮未完成。'}:runtimeReason(null));
+      reason=run.budgetStopPending||run.budgetStopped?{kind:'cancelled',code:'EFF_BUDGET_EXHAUSTED',message:'本段积分预算已用完'}:run.cancelled?(run.cancelReason??{kind:'cancelled',message:'用户已停止本轮任务。'}):run.upstreamFailure??event.reason??run.runtimeFailure??(run.outputLimited?{kind:'unfinished',code:'output_limit',message:'模型到达单次输出上限，本轮未完成。'}:runtimeReason(null));
       reason={...reason,kind:['upstream','cancelled','runtime','unfinished'].includes(reason?.kind)?reason.kind:'runtime',message:failureText(reason.message??reason)||'原生后端未完成本轮任务，未提供具体原因。',...(reason.code?{code:failureText(reason.code,100)}:{})};
     }
     for(const approvalId of run.approvals)await this.store.event(session.id,{type:'approval-resolved',approvalId,choice:'expired',turnId:run.id});run.approvals.clear();
@@ -525,6 +570,7 @@ export class Sessions {
       await this.settleQueueAdmission(session,run,'unknown');
     }
     await this.store.event(session.id,{...event,type:'turn-end',status,...reason?{reason}:{},turnId:run.id,stats:{...run.stats,continuations:run.continuations}});
+    await this.eff.finishTurn(session,run,status);
     await this.store.mutate(()=>{session.status=status;session.updatedAt=new Date().toISOString();if(reason&&status!=='paused')session.lastFailure={kind:reason.kind,...reason.code?{code:reason.code}:{},message:reason.message,...reason.origin==='account'?{origin:reason.origin,login_state:reason.login_state,automatic_retry:false}:{},...reason.resetAt?{resetAt:reason.resetAt}:{},...reason.source?{source:reason.source}:{},at:session.updatedAt};else delete session.lastFailure;});
     }catch(error){
       status='failed';session.status=status;
@@ -543,7 +589,7 @@ export class Sessions {
       if(['completed','paused'].includes(status)&&!this.closed)this.scheduleQueue(session.id);
       else await this.store.event(session.id,{type:'notice',source:'queue',text:`本轮未完成，排队的 ${session.queue.length} 条消息没有发送。`});
     }
-    if(['completed','paused'].includes(status)&&!session.queue?.length)this.scheduleAccountRefresh(session);
+    if(!session.queue?.length&&!this.closed)this.scheduleAccountRefresh(session);
     }finally{if(this.runs.get(session.id)===run)this.runs.delete(session.id);}
     }
     })();return run.finishing;
@@ -623,7 +669,7 @@ export class Sessions {
       await this.returnSteer(session,row);await this.store.event(session.id,{type:'steer-state',steerId:row.id,state:'failed',reason:failureText(error),turnId:run.id});return {delivery:'queue',id:row.id,note:'插话未送达，消息已转回队列。'};
     }
   });}
-  async prompt(id,text,attachmentIds=[],{delivery,fromQueue}={}){
+  async prompt(id,text,attachmentIds=[],{delivery,fromQueue,confirmLowBalance=false}={}){
     if(!Array.isArray(attachmentIds)||attachmentIds.some(id=>typeof id!=='string'))throw new Error('无效附件 id 列表');
     if(this.closed)throw new Error('工作区正在关闭');const session=this.store.sessionForRequest(id);this.ensureReady(session.runtimeId);
     if(typeof text!=='string'||!text.trim()&&!attachmentIds?.length||text.length>500000)throw new Error('请输入有效开发任务或添加附件');
@@ -638,14 +684,46 @@ export class Sessions {
     this.validate(session.runtimeId,session.selection);
     if(this.runs.has(id)){
       if(!delivery)throw new Error('当前会话仍在运行，请选择插话或排队');
-      if(delivery==='steer'&&slash&&(session.runtimeId==='dsh'||session.runtimeId==='codex'&&session.selection.modelKey!=='native')&&findCommand(session.commandCatalog?.view??this.runtimeCommands(session.runtimeId,session.selection.modelKey),slash.name))return this.queueInput(session,text,attachmentIds,{note:'原生命令已排队，将在当前轮次结束后执行。'});
-      return this.interject(session,text,attachmentIds,delivery);
+      if(!fromQueue&&this.eff.hydrated.has(id)&&this.eff.budgetView(session).state==='exhausted')throw Object.assign(new Error('本段积分预算已用完，请先点“继续”或调整会话状态'),{code:'EFF_BUDGET_EXHAUSTED'});
+      if(!fromQueue&&!this.eff.hydrated.has(id)){
+        await this.eff.hydrateSession(session);
+        this.store.sessionForRequest(id);
+        if(this.closed)throw new Error('工作区正在关闭');
+        if(this.nativeBusy(id))throw new Error('此会话正在原生窗口中使用，请先退出原生客户端再继续');
+        if(this.rebinding.has(id))throw new Error('正在确认模型更新，请稍候');
+        if(this.permissionChanging.has(id))throw new Error('正在更新授权模式，请稍候');
+        if(session.archived)throw new Error('已归档会话不能发送消息，请先恢复会话');
+        this.validate(session.runtimeId,session.selection);
+        if(this.eff.budgetView(session).state==='exhausted')throw Object.assign(new Error('本段积分预算已用完，请先点“继续”或调整会话状态'),{code:'EFF_BUDGET_EXHAUSTED'});
+      }
+      if(this.runs.has(id)){
+        if(delivery==='steer'&&slash&&(session.runtimeId==='dsh'||session.runtimeId==='codex'&&session.selection.modelKey!=='native')&&findCommand(session.commandCatalog?.view??this.runtimeCommands(session.runtimeId,session.selection.modelKey),slash.name))return this.queueInput(session,text,attachmentIds,{note:'原生命令已排队，将在当前轮次结束后执行。'});
+        return this.interject(session,text,attachmentIds,delivery);
+      }
     }
-    let prepared;const run={id:randomUUID(),cancelled:false,terminal:false,adapter:null,events:Promise.resolve(),approvals:new Set(),prepared:new Promise(resolve=>{prepared=resolve;}),intent:null,plan:[],tailText:'',hasError:false,continuations:0,stats:{requests:0,failedRequests:0,corrections:0},endedNativeTurns:new Set()};
+    if(!fromQueue&&this.eff.hydrated.has(id)&&this.eff.budgetView(session).state==='exhausted')throw Object.assign(new Error('本段积分预算已用完，请先点“继续”或调整会话状态'),{code:'EFF_BUDGET_EXHAUSTED'});
+    return this.dispatchPrompt(session,text,attachmentIds,{fromQueue,slash});
+  }
+  async dispatchPrompt(session,text,attachmentIds=[],{fromQueue,slash,isBudgetContinuation=false,onBeforePrompt=null}={}){
+    const id=session.id;
+    const startModel=this.eff.safeModel(session.selection?.modelKey);
+    let prepared;const run={id:randomUUID(),cancelled:false,terminal:false,adapter:null,events:Promise.resolve(),approvals:new Set(),prepared:new Promise(resolve=>{prepared=resolve;}),intent:null,plan:[],tailText:'',hasError:false,continuations:0,stats:{requests:0,failedRequests:0,corrections:0},endedNativeTurns:new Set(),startSelection:{modelKey:session.selection?.modelKey??null,runtimeId:session.runtimeId,multiplier:startModel?.pricing?.base??null}};
     run.fromQueue=fromQueue;this.runs.set(id,run);
+    const abortPreUser=()=>{
+      run.abortedBeforeStart=true;
+      if(this.runs.get(id)===run)this.runs.delete(id);
+      prepared();
+    };
     let attachments=[];
     try{
-      if(attachmentIds.length){if(!this.media||!this.capabilities)throw new Error('媒体服务不可用');attachments=await this.media.claim(session,attachmentIds,await this.capabilities(session.runtimeId,session.selection),{queueIds:fromQueue??[]});}
+      if(!isBudgetContinuation&&!this.eff.hydrated.has(id)){
+        await this.eff.hydrateSession(session);
+        if(!fromQueue&&this.eff.budgetView(session).state==='exhausted'){
+          abortPreUser();
+          throw Object.assign(new Error('本段积分预算已用完，请先点“继续”或调整会话状态'),{code:'EFF_BUDGET_EXHAUSTED'});
+        }
+      }
+      if(!isBudgetContinuation&&attachmentIds.length){if(!this.media||!this.capabilities)throw new Error('媒体服务不可用');attachments=await this.media.claim(session,attachmentIds,await this.capabilities(session.runtimeId,session.selection),{queueIds:fromQueue??[]});}
       if(Object.hasOwn(session,'permissionModeNext')){
         const resolved=migratePermissionMode(this.runtimes.find(r=>r.id===session.runtimeId),session.selection,session.permissionModeNext),mode=resolved.mode;
         validatePermissionMode(this.runtimes.find(r=>r.id===session.runtimeId),mode,session.selection);
@@ -655,23 +733,30 @@ export class Sessions {
       }
       const history=await this.store.taskContext(id);
       let runtimeText=text;
-      run.intent=taskIntent([...history.users,text]);
-      if(run.intent.continuation)run.plan=planEntries(history.plan);
-      await this.store.mutate(()=>{session.status='starting';session.updatedAt=new Date().toISOString();if(session.title==='新会话')session.title=text.trim().slice(0,45)||attachments[0]?.name||'新会话';session.mediaAttachments??=[];session.mediaAttachments.push(...attachments.map(a=>this.media.public(a)));});
-      await this.store.event(id,{type:'user',text,attachments:attachments.map(a=>this.media.public(a)),...(fromQueue?{fromQueue}:{}),turnId:run.id});
-      if(fromQueue){for(const queueId of fromQueue){const row=session.queue?.find(row=>row.id===queueId);if(row)this.agentRules.observe(session,row.text);}}
-      else this.agentRules.observe(session,text);
+      run.intent=isBudgetContinuation?taskIntent(history.users):taskIntent([...history.users,text]);
+      if(isBudgetContinuation||run.intent.continuation)run.plan=planEntries(history.plan);
+      if(isBudgetContinuation){
+        await this.store.mutate(()=>{session.status='starting';session.updatedAt=new Date().toISOString();});
+        await this.store.event(id,{type:'notice',source:'budget',text:'用户已续额，继续当前任务。',turnId:run.id});
+      }else{
+        await this.store.mutate(()=>{session.status='starting';session.updatedAt=new Date().toISOString();if(session.title==='新会话')session.title=text.trim().slice(0,45)||attachments[0]?.name||'新会话';session.mediaAttachments??=[];session.mediaAttachments.push(...attachments.map(a=>this.media.public(a)));});
+        await this.store.event(id,{type:'user',text,attachments:attachments.map(a=>this.media.public(a)),...(fromQueue?{fromQueue}:{}),turnId:run.id});
+        if(fromQueue){for(const queueId of fromQueue){const row=session.queue?.find(row=>row.id===queueId);if(row)this.agentRules.observe(session,row.text,run.id);}}
+        else this.agentRules.observe(session,text,run.id);
+      }
       prepared();
       if(run.cancelled)throw new CancelledError();
       run.adapter=await this.adapter(session,run);
       if(run.cancelled)throw new CancelledError();
-      const view=slash?await this.commands(id):null,command=slash&&findCommand(view,slash.name);
-      const commandError=slash&&commandConflict(session.runtimeId,session.selection.modelKey,slash.name,run.adapter.availableCommands);if(commandError)throw new Error(commandError);
-      run.command=!!command||session.runtimeId==='antigravity'&&text.startsWith('/');
+      const view=!isBudgetContinuation&&slash?await this.commands(id):null,command=!isBudgetContinuation&&slash&&findCommand(view,slash.name);
+      const commandError=!isBudgetContinuation&&slash&&commandConflict(session.runtimeId,session.selection.modelKey,slash.name,run.adapter.availableCommands);if(commandError)throw new Error(commandError);
+      run.command=!!command||!isBudgetContinuation&&session.runtimeId==='antigravity'&&text.startsWith('/');
       run.adapter.commandInput=run.command;
       const globalRules=session.runtimeId==='claude'||session.runtimeId==='codex'&&session.selection.modelKey!=='native'&&(!session.nativeId||session.nativeHome==='bridge');
-      if(run.command&&!session.nativeId&&!session.rulesVersion)session.rulesPending=true;
-      if(!run.command&&!globalRules&&!session.rulesVersion&&(!history.users.length&&!session.nativeId||session.rulesPending)&&(!fromQueue||session.rulesPending)){const rules=await this.agentRules.injection();if(rules.text){runtimeText=rulesPrefix(rules.text)+text;await this.store.mutate(()=>{session.rulesVersion=rules.version;delete session.rulesPending;});}}
+      if(!isBudgetContinuation&&run.command&&!session.nativeId&&!session.rulesVersion)session.rulesPending=true;
+      if(!isBudgetContinuation&&!run.command&&!globalRules&&!session.rulesVersion&&(!history.users.length&&!session.nativeId||session.rulesPending)&&(!fromQueue||session.rulesPending)){const rules=await this.agentRules.injection();if(rules.text){runtimeText=rulesPrefix(rules.text)+text;await this.store.mutate(()=>{session.rulesVersion=rules.version;delete session.rulesPending;});}}
+      if(run.cancelled)throw new CancelledError();
+      if(onBeforePrompt)await onBeforePrompt(run);
       if(run.cancelled)throw new CancelledError();
       await this.store.mutate(()=>{session.status='running';});
       if(run.cancelled)throw new CancelledError();
@@ -679,7 +764,7 @@ export class Sessions {
       if(command&&run.adapter.executeCommand){const result=await run.adapter.executeCommand(command,slash.args,text,attachments);if(!result?.pending){await run.events;if(!run.terminal)await this.finish(session,run,result?.status??'completed');}}
       else await run.adapter.prompt(runtimeText,attachments);
       if(fromQueue&&!run.adapter.reportsPromptAdmission)await this.settleQueueAdmission(session,run,'accepted');
-      return {delivery:'turn'};
+      return isBudgetContinuation?{status:'started',turnId:run.id,budget:this.eff.budgetView(session)}:{delivery:'turn'};
     }catch(error){
       const uncertain=fromQueue&&run.submitted&&!run.queueDispatched&&!run.adapter?.reportsPromptAdmission&&!error.rpcRejected;
       if(fromQueue&&!uncertain)await this.store.mutate(()=>{delete session.queueDispatch;});
@@ -691,6 +776,97 @@ export class Sessions {
     }finally{prepared();
     }
   }
+  async effPreflight(args){
+    return this.eff.preflight(args);
+  }
+  async effRead(id){
+    return this.eff.read(id);
+  }
+  async effSetBudget(id,limitCredits){
+    return this.eff.setBudget(id,limitCredits);
+  }
+  async continueBudget(id,{confirmLowBalance=false}={}){
+    return this.inputLock(id,async()=>{
+      if(this.closed)throw new Error('工作区正在关闭');
+      const session=this.store.sessionForRequest(id);
+      if(session.archived)throw Object.assign(new Error('已归档会话不能继续，请先恢复会话'),{code:'EFF_SESSION_BUSY'});
+      this.ensureReady(session.runtimeId);
+      this.validate(session.runtimeId,session.selection);
+      if(this.runs.has(id)||['running','starting','waiting','stopping'].includes(session.status)||this.nativeBusy(id)||this.rebinding.has(id)||this.permissionChanging.has(id)){
+        throw Object.assign(new Error('会话仍在运行或等待操作完成，请先停止后再继续'),{code:'EFF_SESSION_BUSY'});
+      }
+      await this.eff.hydrateSession(session);
+      const currentView=this.eff.budgetView(session);
+      if(currentView.state!=='exhausted'){
+        throw Object.assign(new Error('当前预算尚未耗尽，无需续额继续'),{code:'EFF_NOT_EXHAUSTED'});
+      }
+      const blockedTurnId=session.eff.budget.blockedTurnId;
+      const limitCredits=session.eff.budget.limitCredits;
+
+      const cached=this.adapters.get(id);
+      const liveAdapter=Boolean(cached&&!cached.closed&&!cached.rpc?.closedError&&cached.ready);
+      if(!liveAdapter&&!session.nativeId){
+        throw Object.assign(new Error('旧轮尚未建立原生上下文，请保留原输入并重新发送'),{code:'EFF_RESUME_UNAVAILABLE'});
+      }
+      if(!liveAdapter&&session.runtimeId==='claude'&&this.constructors.claude===ClaudeAdapter){
+        const hasHistory=await hasClaudeNativeRecord(join(this.store.root,'engines/claude-code/config'),session.id);
+        if(!hasHistory)throw Object.assign(new Error('未找到 Claude Code 原生会话记录，无法继续'),{code:'EFF_RESUME_UNAVAILABLE'});
+      }
+
+      // Re-verify session, selection, run, and blocked version before dispatching continuation.
+      this.store.sessionForRequest(id);
+      if(this.closed)throw new Error('工作区正在关闭');
+      if(session.archived||this.runs.has(id)||['running','starting','waiting','stopping'].includes(session.status)||this.nativeBusy(id)||this.rebinding.has(id)||this.permissionChanging.has(id)){
+        throw Object.assign(new Error('会话状态已变化，请稍后重试'),{code:'EFF_SESSION_BUSY'});
+      }
+      this.validate(session.runtimeId,session.selection);
+      if(this.eff.budgetView(session).state!=='exhausted'||session.eff.budget?.blockedTurnId!==blockedTurnId){
+        throw Object.assign(new Error('预算状态已变化，请刷新后再试'),{code:'EFF_NOT_EXHAUSTED'});
+      }
+
+      const history=await this.store.taskContext(id);
+      const continuationText=budgetContinuationPrompt(history.plan);
+      let granted=false;
+      let previousBudget=null;
+
+      try{
+        return await this.dispatchPrompt(session,continuationText,[],{
+          isBudgetContinuation:true,
+          onBeforePrompt:async run=>{
+            try{
+              await run.adapter.ensureStarted?.();
+            }catch(error){
+              throw Object.assign(new Error('无法恢复原生会话历史：'+failureText(error)),{code:'EFF_RESUME_UNAVAILABLE',definitePreSubmit:true});
+            }
+            if(!liveAdapter&&session.runtimeId==='dsh'&&session.nativeId&&(this.constructors.dsh===DshAdapter||this.dsh?.origin)){
+              try{
+                const list=await this.dsh.rpc('session/list',{_request:{}});
+                if(!list.items?.some(item=>item.sessionId===session.nativeId)){
+                  throw Object.assign(new Error('未找到 DSH 原生会话历史，无法继续'),{code:'EFF_RESUME_UNAVAILABLE',definitePreSubmit:true});
+                }
+              }catch(error){
+                if(error.code==='EFF_RESUME_UNAVAILABLE')throw error;
+                throw Object.assign(new Error('无法核实 DSH 原生会话历史：'+failureText(error)),{code:'EFF_RESUME_UNAVAILABLE',definitePreSubmit:true});
+              }
+            }
+            previousBudget=structuredClone(session.eff.budget);
+            const spentNow=session.eff.estimatedCredits??0;
+            await this.store.mutate(()=>{
+              session.eff.budget={limitCredits,grantedCredits:spentNow+limitCredits,blockedTurnId:null};
+            });
+            granted=true;
+            this.eff.emitEff('eff:budget-updated',session.id,run.id,{budget:this.eff.budgetView(session)});
+          }
+        });
+      }catch(error){
+        if(granted&&previousBudget&&(error.definitePreSubmit||error.code==='EFF_RESUME_UNAVAILABLE'||error.rpcRejected||error.name==='AbortError'||(!this.adapters.get(id)?.running&&!error.nativeAdmissionUnknown))){
+          await this.store.mutate(()=>{session.eff.budget=previousBudget;});
+          this.eff.emitEff('eff:budget-updated',session.id,null,{budget:this.eff.budgetView(session)});
+        }
+        throw error;
+      }
+    });
+  }
   async approve(id,approvalId,choice,answer){
     const session=this.store.sessionForRequest(id),run=this.runs.get(id);
     if(!run||run.cancelled||run.terminal||!run.approvals.has(approvalId))throw new Error('授权已结束或已过期');
@@ -700,15 +876,27 @@ export class Sessions {
     run.approvals.delete(approvalId);await this.store.event(id,{type:'approval-resolved',approvalId,choice,turnId:run.id});
     if(!run.terminal)await this.store.mutate(()=>{session.status=run.approvals.size?'waiting':'running';});
   }
-  async cancel(id){
-    const session=this.store.sessionForRequest(id),run=this.runs.get(id);if(!run||run.terminal)return;
-    run.cancelled=true;
-    if(run.adapter){
-      const removed=await run.adapter.retractSteers?.().catch(()=>[])??[];
-      for(const steerId of removed){const row=session.pendingSteers?.find(row=>row.id===steerId);if(row){await this.returnSteer(session,row);await this.store.event(id,{type:'steer-state',steerId,state:'failed',reason:'任务已停止，插话已撤回到 Bridge++ 队列。',turnId:run.id});}}
-      this.adapters.delete(id);await run.adapter.close().catch(()=>{});
+  async cancel(id,{reason=null,expectedTurnId=null}={}){
+    const session=this.store.sessionForRequest(id),run=this.runs.get(id);
+    if(!run||run.terminal)return;
+    if(expectedTurnId&&run.id!==expectedTurnId)return;
+    if(run.cancelling)return run.cancelling;
+    if(reason==='budget'){
+      run.budgetStopped=true;
+      run.cancelReason={kind:'cancelled',code:'EFF_BUDGET_EXHAUSTED',message:'本段积分预算已用完'};
     }
-    await run.prepared;await run.events;await this.finish(session,run,'interrupted');
+    run.cancelled=true;
+    run.cancelling=(async()=>{
+      if(run.adapter){
+        const removed=await run.adapter.retractSteers?.().catch(()=>[])??[];
+        for(const steerId of removed){const row=session.pendingSteers?.find(row=>row.id===steerId);if(row){await this.returnSteer(session,row);await this.store.event(id,{type:'steer-state',steerId,state:'failed',reason:'任务已停止，插话已撤回到 Bridge++ 队列。',turnId:run.id});}}
+        this.adapters.delete(id);await run.adapter.close().catch(()=>{});
+      }
+      await run.prepared;
+      if(run.abortedBeforeStart)return;
+      await run.events;await this.finish(session,run,'interrupted');
+    })();
+    return run.cancelling;
   }
   async rename(id,title){if(typeof title!=='string'||!title.trim()||title.length>100)throw new Error('请输入 1–100 字标题');await this.store.mutate(()=>{this.store.sessionForRequest(id).title=title.trim();});}
   async setPermission(id,value){
@@ -752,7 +940,7 @@ export class Sessions {
       this.external.delete(id);await this.store.mutate(()=>{session.nativeClientPid=null;session.nativeClientIdentity=null;});
     }
   }
-  claimNative(id,{observeRunning=false}={}){const session=this.store.sessionForRequest(id);if(session.runtimeId==='dsh')this.assertDshAvailable();if(this.runs.has(id)&&!observeRunning||this.rebinding.has(id)||this.permissionChanging.has(id)||this.nativeBusy(id))throw new Error('此会话正在使用，请先停止任务或退出原生客户端');const claim={};this.external.set(id,claim);return claim;}
+  claimNative(id,{observeRunning=false}={}){const session=this.store.sessionForRequest(id);if(session.runtimeId==='dsh')this.assertDshAvailable();if(this.runs.has(id)&&!observeRunning||this.rebinding.has(id)||this.permissionChanging.has(id)||this.nativeBusy(id))throw new Error('此会话正在使用，请先停止任务或退出原生客户端');const src=session.selection?.modelKey?.split(':')[0];if(['qoder','workbuddy'].includes(src))this.eff.markCalibrationPolluted(src,'native_window');const claim={};this.external.set(id,claim);return claim;}
   async trackNative(id,claim,child){
     claim.child=child;const release=()=>{if(this.external.get(id)===claim){this.external.delete(id);void this.store.mutate(()=>{const s=this.store.session(id);s.nativeClientPid=null;s.nativeClientIdentity=null;}).catch(()=>{});}};
     child.once('error',release);child.once('close',release);
@@ -767,9 +955,12 @@ export class Sessions {
     if(this.rebinding.has(id)||this.permissionChanging.has(id)||this.nativeBusy(id))throw new Error('请先停止当前任务或退出原生客户端，再确认模型更新');
     if(selection?.modelKey!==session.selection.modelKey||session.selection.modelKey==='native'&&(selection.nativeModel!==session.selection.nativeModel||!['codex','antigravity'].includes(session.runtimeId)))throw new Error('这里只能重新确认同一来源、同一模型 ID；更换模型或环境请新建会话');
     const selected=this.validate(session.runtimeId,selection);
+    if(this.eff.hydrated.has(id))this.eff.validateRebindBudget(session,selected);
     // A running turn keeps its request parameters; the validated selection waits
     // for finish() to apply it exactly like an idle reconfirmation.
     if(this.runs.has(id)||['running','starting','waiting'].includes(session.status)){
+      if(!this.eff.hydrated.has(id))await this.eff.hydrateSession(session);
+      this.eff.validateRebindBudget(session,selected);
       await this.store.mutate(()=>{session.selectionNext={...selected,requestedAt:new Date().toISOString()};});
       await this.store.event(id,{type:'notice',source:'session',text:'新参数已排队，本轮结束后自动应用；应用前可以随时取消。'});
       return {queued:true};
@@ -786,6 +977,8 @@ export class Sessions {
   async applyRebind(session,selected){
     const id=session.id;this.rebinding.add(id);
     try{
+      if(!this.eff.hydrated.has(id))await this.eff.hydrateSession(session);
+      this.eff.validateRebindBudget(session,selected);
       const prior=session.selection,adapter=this.adapters.get(id);
       const hot=adapter&&!adapter.closed&&['codex','antigravity'].includes(session.runtimeId)&&prior.reasoning!==selected.reasoning&&['identity','contextTokens','contextBudget','nativeModel'].every(key=>prior[key]===selected[key]);
       if(!hot){this.adapters.delete(id);await adapter?.close();}

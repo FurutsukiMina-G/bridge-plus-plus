@@ -176,7 +176,7 @@ export class QoderPool {
       options.settings = JSON.stringify(settings);
       if(kind==='native'&&native){
         options.mcpServers={host:native.binding.config(native.names)};
-        options.systemPrompt=NATIVE_SYSTEM(this.config.hostName);options.maxTurns=this.config.nativeMaxTurns??100000;
+        options.systemPrompt=(this.config.nativeBatchRules??'')+NATIVE_SYSTEM(this.config.hostName);options.maxTurns=this.config.nativeMaxTurns??100000;
         options.env={...options.env,QODERCN_CLI_MAX_MCP_OUTPUT_TOKENS:String(this.config.nativeMcpOutputTokens??1000000)};
         // The Qoder CLI accepts an output budget per process; a runtime cannot change it after startup.
         if(native.maxTokens!==undefined)options.extraArgs={...options.extraArgs,'max-output-tokens':String(native.maxTokens)};
@@ -336,6 +336,7 @@ export class QoderPool {
   async infer(request: ChatRequest, hooks: InferHooks = {}):Promise<any> {
     if(this.isNative(request))return this.native.infer(request,hooks);
     // One reason per tool-carrying request for staying on the JSON path: the audit trail for native coverage.
+    const history=request.bridge_nudge?request.messages.slice(0,-1):request.messages;
     const nativeSkip=request.tools?.length?nativeSkipReason(request,this.config):null;
     const start = performance.now();
     const requestHash = createHash('sha256').update(JSON.stringify({ model: request.model,
@@ -513,7 +514,7 @@ export class QoderPool {
               }
             }
             if(drained){
-              record.messages=request.messages;record.toolSignature=toolSignature;
+              record.messages=history;record.toolSignature=toolSignature;
               record.lastSuccessHash=null;record.lastDecision=null;record.lastFailedDecision=null;record.replayMessages=undefined;record.lastPromptTokens=null;
             }else this.close(record);
           } finally { idle.close();policy.reasoning = null; }
@@ -585,7 +586,7 @@ export class QoderPool {
       if (decision) {
         const appendReviewReply=decision.kind==='final'&&request.bridge_scope&&request.prompt_cache_key?.startsWith('review:')&&reviewClientKey(request.prompt_cache_key);
         record.replayMessages=appendReviewReply?request.messages:undefined;
-        record.messages=appendReviewReply&&decision.kind==='final'?[...request.messages,{role:'assistant',content:decision.content}]:request.messages;
+        record.messages=appendReviewReply&&decision.kind==='final'?[...request.messages,{role:'assistant',content:decision.content}]:history;
         record.toolSignature = toolSignature;
         record.retryHint = null;
         record.retryMessageHash = null;

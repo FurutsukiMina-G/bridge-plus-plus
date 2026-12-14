@@ -65,7 +65,7 @@ export function parseDetectedRules(text){
 }
 export class AgentRules {
 // The detector runs after the turn and never blocks it; a cold upstream runtime (Qoder ~11-40 s) must not time it out.
-  constructor(store,{providers,gateway,fetchImpl=fetch,timeoutMs=180000}={}){Object.assign(this,{store,providers,gateway,fetchImpl,timeoutMs});this.path=join(store.root,'AGENTS.md');this.jobs=new Map();this.controllers=new Set();this.auxiliary=new Map();this.closed=false;this.stats={skipped:0,failed:0};}
+  constructor(store,{providers,gateway,fetchImpl=fetch,timeoutMs=180000,recordAuxUsage=null,getOriginTurnId=null}={}){Object.assign(this,{store,providers,gateway,fetchImpl,timeoutMs,recordAuxUsage,getOriginTurnId});this.path=join(store.root,'AGENTS.md');this.jobs=new Map();this.controllers=new Set();this.auxiliary=new Map();this.closed=false;this.stats={skipped:0,failed:0};}
   knownModel(key){if(typeof key!=='string'||!/^(qoder|workbuddy):.+$/.test(key))return null;try{const model=this.providers?.get(key);return model?.key===key&&model.source===key.slice(0,key.indexOf(':'))&&model.id===key.slice(key.indexOf(':')+1)?model:null;}catch{return null;}}
   model(key){const model=this.knownModel(key);return model?.enabled?model:null;}
   detectorModel(){return this.store.state.preferences.rulesDetectorModel??RULE_DETECTOR_DEFAULT;}
@@ -98,15 +98,24 @@ export class AgentRules {
   async remove(id,{undo=false}={}){let removed=null;await rulesLock(this.path,async()=>{const view=await this.read();removed=view.items.find(r=>r.id===id);if(!removed)return;const text=view.text.split(/\r?\n/).filter(line=>!parseRules(line).some(r=>r.id===id||normalizeRule(r.text)===normalizeRule(removed.text))).join('\n');await atomicText(this.path,text);});if(removed){if(undo&&removed.sessionId&&this.store.state.sessions.some(s=>s.id===removed.sessionId))await this.store.event(removed.sessionId,{type:'notice',source:'long-term-rule',ruleId:id,undone:true,text:'已撤销长期要求：'+removed.text});this.changed();}return this.read();}
   async auto(enabled){if(typeof enabled!=='boolean')throw new Error('无效自动记录选项');await this.store.mutate(s=>{s.preferences.autoRecordRules=enabled;});this.changed();return this.read();}
   async detector(model){if(model!==RULE_DETECTOR_DEFAULT&&model!=='session'&&!this.knownModel(model))throw new Error('请选择 deepseek、session 或已知的 Qoder / WorkBuddy 模型 key');await this.store.mutate(s=>{s.preferences.rulesDetectorModel=model;});this.detectorError=null;this.changed();return this.read();}
-  observe(session,text){
+  observe(session,text,originTurnId=this.getOriginTurnId?.(session.id)??null){
     if(this.closed||session.recordRules===false||this.store.state.preferences.autoRecordRules===false||typeof text!=='string'||text.trim().startsWith('/')||[...text.replace(/\s/gu,'')].length<4){this.stats.skipped++;return;}
-    const existing=this.jobs.get(session.id);if(existing){existing.latest=text;return;}
-    const job={latest:text};this.jobs.set(session.id,job);
-    job.promise=new Promise(resolve=>setImmediate(resolve)).then(async()=>{while(job.latest!==null&&!this.closed){const next=job.latest;job.latest=null;if(this.store.state.preferences.autoRecordRules===false||session.recordRules===false)continue;try{await this.detect(session,next);}catch{this.stats.failed++;}}}).finally(()=>{this.jobs.delete(session.id);});
+    const existing=this.jobs.get(session.id);if(existing){existing.latest=text;existing.originTurnId=originTurnId;return;}
+    const job={latest:text,originTurnId};this.jobs.set(session.id,job);
+    job.promise=new Promise(resolve=>setImmediate(resolve)).then(async()=>{while(job.latest!==null&&!this.closed){const next=job.latest,turnId=job.originTurnId??null;job.latest=null;if(this.store.state.preferences.autoRecordRules===false||session.recordRules===false)continue;try{await this.detect(session,next,turnId);}catch{this.stats.failed++;}}}).finally(()=>{this.jobs.delete(session.id);});
   }
-  async acceptUsage(id,event){const sessionId=this.auxiliary.get(id);if(!sessionId)return false;if(event.type==='usage')await this.store.event(sessionId,{...event,auxiliary:true,source:'gateway',data:{...event.data,auxiliary:true}});return true;}
-  async detect(session,text){
-    const controller=new AbortController();this.controllers.add(controller);const timer=setTimeout(()=>controller.abort(),this.timeoutMs),auxId='rules-'+session.id;this.auxiliary.set(auxId,session.id);
+  originTurnId(id){return this.auxiliary.get(id)?.originTurnId??null;}
+  async acceptUsage(id,event,bill){
+    const entry=this.auxiliary.get(id);if(!entry)return false;
+    if(event.type==='usage'){
+      const enriched={...event,auxiliary:true,source:'gateway',data:{...event.data,auxiliary:true}};
+      if(this.recordAuxUsage)await this.recordAuxUsage(entry.sessionId,enriched,bill,entry.originTurnId);
+      else await this.store.event(entry.sessionId,enriched);
+    }
+    return true;
+  }
+  async detect(session,text,originTurnId=null){
+    const controller=new AbortController();this.controllers.add(controller);const timer=setTimeout(()=>controller.abort(),this.timeoutMs),auxId='rules-'+session.id;this.auxiliary.set(auxId,{sessionId:session.id,originTurnId});
     try{
       const existing=(await this.read()).items.map(row=>row.text);let content=null,available=false;
       for(const key of this.detectorCandidates(session)){

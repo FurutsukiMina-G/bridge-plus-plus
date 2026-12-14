@@ -193,7 +193,7 @@ export function nativeDecision({calls,text,truncated},body,validators,{allowUnfi
     const decided=calls.map(call=>{
       // A declared host function written without the prefix is accepted on an exact name match.
       const raw=typeof call.name==='string'?call.name:null,prefixed=!!raw&&raw.startsWith(PREFIX),alias=prefixed?raw.slice(PREFIX.length):raw;
-      const host=alias?tools.find(t=>prefixed?hostToolAlias(t.function.name)===alias:t.function.name===alias||hostToolAlias(t.function.name)===alias):null;
+      const host=alias?tools.find(t=>prefixed?hostToolAlias(t.function.name)===alias:t.function.name===alias):null;
       if(host&&!prefixed)repairs.push({kind:'unprefixed_host_tool',tool:host.function.name.slice(0,160)});
       if(!host)blocked(call);
       const name=host.function.name,validate=validators.get(name);

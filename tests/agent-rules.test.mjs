@@ -109,7 +109,7 @@ test('detector runs one request per session and retains only the latest pending 
   rules.observe(s,'以后要求第二条');rules.observe(s,'以后要求第三条');assert.equal(seen.length,1);gate.resolve();await drained(rules);assert.deepEqual(seen,['以后要求第一条','以后要求第三条']);
 });
 test('auxiliary usage is routed to its source session independently of a running native turn',async t=>{
-  const {rules,store}=await fixture(t);rules.auxiliary.set('rules-s1','s1');assert.equal(await rules.acceptUsage('rules-s1',{type:'usage',data:{prompt_tokens:3}}),true);assert.equal(await rules.acceptUsage('other',{type:'usage'}),false);
+  const {rules,store}=await fixture(t);rules.auxiliary.set('rules-s1',{sessionId:'s1',originTurnId:null});assert.equal(await rules.acceptUsage('rules-s1',{type:'usage',data:{prompt_tokens:3}}),true);assert.equal(await rules.acceptUsage('other',{type:'usage'}),false);
   const [event]=await store.events('s1');assert.equal(event.data.auxiliary,true);assert.equal(event.auxiliary,true);assert.equal(event.data.prompt_tokens,3);
 });
 test('classifier timeout and shutdown also bound a transport or gateway that ignores abort',async t=>{

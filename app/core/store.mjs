@@ -6,6 +6,7 @@ import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {isThinkingTicker,foldThinkingTicker,plainStreamChunk,sameStreamChunk,coalesceSessionEvents} from '../services/session-events.mjs';
 import {normalizeStartupPreferences,STARTUP_PREFERENCES_VERSION} from '../services/startup-preferences.mjs';
+import {createEffState,normalizeEffState} from '../services/eff-guardrails.mjs';
 
 const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
 // Persisted update bookkeeping is descriptive only: malformed or outdated rows
@@ -52,7 +53,7 @@ function workspaceState(text){
 export class Store extends EventEmitter {
   constructor(root,{streamFlushMs=1000,streamFlushBytes=4096,publishStreamMs=0}={}){
     super();this.root=root;this.file=join(root,'workspace.json');this.backupFile=join(root,'workspace.backup.json');this.persisted=null;this.persistedPopulated=false;this.recovery=null;this.queue=Promise.resolve();this.handles=new Map();this.closed=false;
-    this.contexts=new Map();this.deletingSessions=new Set();this.state={version:1,projects:[],sessions:[],catalog:{},preferences:{modelDefaults:{},runtimes:{},theme:'dark',autoDownloadUpdates:false},updates:{lastCheckDay:null,checkedAt:null,latest:null,downloaded:null}};
+    this.contexts=new Map();this.deletingSessions=new Set();this.state={version:1,projects:[],sessions:[],catalog:{},preferences:{modelDefaults:{},runtimes:{},theme:'dark',autoDownloadUpdates:false},updates:{lastCheckDay:null,checkedAt:null,latest:null,downloaded:null},eff:createEffState()};
     this.streamBuffers=new Map();this.streamFlushMs=streamFlushMs;this.streamFlushBytes=streamFlushBytes;this.thinkingTotals=new Map();
     this.publishStreamMs=publishStreamMs;this.liveStreams=new Map();this.liveSequences=new Map();
   }
@@ -85,6 +86,7 @@ export class Store extends EventEmitter {
     this.state.preferences.autoDownloadUpdates=this.state.preferences.autoDownloadUpdates===true;
     if(!object(this.state.preferences.startup)||this.state.preferences.startup.version!==STARTUP_PREFERENCES_VERSION)delete this.state.preferences.startup;
     this.state.updates=updateState(this.state.updates);
+    this.state.eff=normalizeEffState(this.state.eff);
     for(const session of this.state.sessions){
       if(['running','waiting','starting','stopping'].includes(session.status))session.status='interrupted';
       if(session.runtimeId==='kimi'&&session.queueDispatch?.state==='submitted')session.queueDispatch.state='unknown';
@@ -93,7 +95,18 @@ export class Store extends EventEmitter {
     await this.save();return this;
   }
   enqueue(task){this.saveBatch=null;if(this.closed)return Promise.reject(new Error('Workspace store closed'));const next=this.queue.then(task);this.queue=next.catch(()=>{});return next;}
-  snapshot(){const snapshot=structuredClone(this.state);delete snapshot.deletedSessionJournals;delete snapshot.sessionCleanup;snapshot.preferences.startup=normalizeStartupPreferences(snapshot.preferences.startup);return snapshot;}
+  snapshot(){
+    const snapshot=structuredClone(this.state);
+    delete snapshot.deletedSessionJournals;delete snapshot.sessionCleanup;
+    snapshot.preferences.startup=normalizeStartupPreferences(snapshot.preferences.startup);
+    if(snapshot.eff&&typeof snapshot.eff==='object')delete snapshot.eff.history;
+    for(const session of snapshot.sessions){
+      if(session.eff&&typeof session.eff==='object'){
+        delete session.eff.lastUsageId;delete session.eff.lastTurnId;delete session.eff.rateAlertAt;delete session.eff.samplesByPair;delete session.eff.stats;delete session.eff.lastTurn;
+      }
+    }
+    return snapshot;
+  }
   async save(){
     if(this.closed)throw new Error('Workspace store closed');
     // A deletion stages its index until both copies are saved. A concurrent save

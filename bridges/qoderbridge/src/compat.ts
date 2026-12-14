@@ -25,7 +25,7 @@ export const ChatRequest = z.object({
   /** OpenAI-style level picked in the client; applied per request when the model offers it. */
   reasoning_effort: z.string().optional(),
 }).passthrough();
-export type ChatRequest = z.infer<typeof ChatRequest>;
+export type ChatRequest = z.infer<typeof ChatRequest> & {cleanArguments?:(args:unknown,schema:unknown)=>unknown};
 const Decision = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('final'), content: z.string() }).strict(),
   z.object({ kind: z.literal('tool_call'), name: z.string(), arguments: z.record(z.string(), z.unknown()) }).strict(),
@@ -1067,7 +1067,7 @@ export function parseDecision(text: string, request: ChatRequest, onRepair?: (re
     const schema = request.tools?.find(t => t.function.name === call.name)?.function.parameters;
     if (typeof schema === 'boolean' || (schema && typeof schema === 'object')) {
       const validate = toolValidator(schema);
-      if (!validate(call.arguments)) {
+      if (!validate(request.cleanArguments?.(call.arguments,schema)??call.arguments)) {
         const detail = (validate.errors ?? []).slice(0, 2).map(error =>
           `${error.instancePath || '/'} ${error.message ?? error.keyword}`).join('; ');
         throw new Error(`Arguments for ${call.name} violate its schema${detail ? `: ${detail}` : ''}`);

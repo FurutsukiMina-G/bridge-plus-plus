@@ -32,8 +32,7 @@ function hostToolTable(request) {
   return { signature, tools, byExposed, byHost };
 }
 function exposedToolName(table, name) {
-  const exposed = name.startsWith("mcp__host__") ? name.slice(11) : name;
-  return table.byExposed.get(exposed);
+  return name.startsWith("mcp__host__") ? table.byExposed.get(name.slice(11)) : table.byHost.get(name);
 }
 class HostBinding {
   table;

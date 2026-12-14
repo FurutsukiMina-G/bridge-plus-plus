@@ -42,13 +42,13 @@ test('a complete review ending in stop_sequence can allow but truncation and non
   }
 });
 
-test('review sends the last 2000 characters while a change outside the excerpt invalidates authorization',async()=>{
+test('review sends the last 2000 characters for each new command',async()=>{
   const tail='尾'.repeat(2000),seen=[];
   const reviewer=createClaudeReviewer({endpoint,model:'synthetic-model',fetch:async(_url,options)=>{
     seen.push(JSON.parse(JSON.parse(options.body).messages.at(-1).content).user_request);
     return reply('{"decision":"allow","risk":"low","reason":"fixture"}');
   }});
-  for(const prefix of ['任务一','任务二'])assert.equal((await reviewer.review(canUse(),{project,userRequest:prefix+tail})).cached,false);
+  for(const prefix of ['任务一','任务二'])assert.equal((await reviewer.review(canUse({input:{command:'npm test '+prefix}}),{project,userRequest:prefix+tail})).cached,false);
   assert.equal(seen.length,2);
   assert.ok(seen.every(excerpt=>excerpt===tail));
 });
@@ -169,7 +169,38 @@ test('a verdict smuggled in through the tool input cannot override the reviewer'
   assert.equal(reviewVerdict('{"tool":"Bash"}'),null);
 });
 
-test('reviewer caches allow/deny for 15 minutes but never caches ask',async()=>{
+test('command allows ignore descriptions and conversation changes, preserving exact command, cwd, policy, tool and TTL',async()=>{
+  const calls=[];
+  let clock=0;
+  const reviewer=createClaudeReviewer({endpoint,model:'synthetic-model',now:()=>clock,fetch:async(url,init)=>{
+    calls.push(JSON.parse(init.body));
+    return reply('{"decision":"allow","risk":"low","reason":"ok"}');
+  }});
+  const command='  tools/build/test-session.ps1  -test  ';
+  const review=(input={},context={},tool_name='PowerShell')=>reviewer.review({tool_name,input:{command,description:'first',...input}},
+    {project,cwd:project,permissionPolicy:['auto-review',1],taskRevision:1,userRequest:'first',...context});
+  assert.equal((await review()).cached,false);
+  assert.equal((await review({description:'changed',command:command.trim()},{userRequest:'second',taskRevision:2,agentText:'progress'})).cached,true);
+  assert.equal(calls.length,1);
+  assert.equal((await review({command:command.replace('  -test',' -test')})).cached,false);
+  assert.equal((await review({},{cwd:project+'/other'})).cached,false);
+  assert.equal((await review({},{permissionPolicy:['auto-review',2]})).cached,false);
+  assert.equal((await review({},{permissionPolicy:['ask',1]})).cached,false);
+  assert.equal((await review({},{} ,'Bash')).cached,false);
+  clock=CLAUDE_REVIEW_CACHE_MS-1;
+  assert.equal((await review()).cached,true);
+  clock++;
+  assert.equal((await review()).cached,false);
+});
+
+test('a denied command is reviewed again even when arguments are identical',async()=>{
+  let calls=0;
+  const reviewer=createClaudeReviewer({endpoint,model:'synthetic-model',fetch:async()=>{calls++;return reply('{"decision":"deny","risk":"high","reason":"no"}');}});
+  for(let i=0;i<2;i++)assert.equal((await reviewer.review(canUse(),{project})).cached,false);
+  assert.equal(calls,2);
+});
+
+test('reviewer caches allow for 15 minutes but never caches ask',async()=>{
   let clock=1000,calls=0;
   const build=text=>createClaudeReviewer({endpoint,model:'synthetic-model',now:()=>clock,fetch:async()=>{calls++;return reply(text);}});
   const allowing=build('{"decision":"allow","risk":"low","reason":"ok"}');

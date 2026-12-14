@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp} from 'node:fs/promises';
 import {resolve} from 'node:path';
-import {bridgePromptConfig,runtimeProfile} from '../app/services/runtime-prompts.mjs';
+import {bridgePromptConfig,runtimeProfile,NATIVE_BATCH_RULES} from '../app/services/runtime-prompts.mjs';
 import {SdkTransport,sdkOptions} from '../bridges/workbuddy-bridge/src/sdk-transport.mjs';
 import {Gateway} from '../app/services/gateway.mjs';
 import {Sessions} from '../app/services/sessions.mjs';
@@ -20,7 +20,7 @@ test('each runtime selects its own system contract and preserves provider-specif
     const prompts=bridgePromptConfig(runtimeId);
     for(const text of [prompts.qoder.system,...Object.values(prompts.qoder.decisionContract),...Object.values(prompts.workbuddy.hostPrompts)]){
       assert.doesNotMatch(text,/Honor parallel_tool_calls=false|Return at most one host tool call|at most one|parallel_tool_calls:false|bounded model turns|one tool call at a time/i);
-      assert.match(text,/Request independent operations/);
+      assert.equal(text.split(NATIVE_BATCH_RULES).length-1,text===prompts.qoder.system?0:1);
       assert.ok(text.includes(name));
       for(const other of Object.values(names).filter(n=>n!==name))assert.ok(!text.includes(other),`${runtimeId} leaked ${other}`);
     }
@@ -28,7 +28,8 @@ test('each runtime selects its own system contract and preserves provider-specif
     assert.match(prompts.qoder.decisionContract.full,/"kind":"tool_call"/);
     assert.match(prompts.workbuddy.hostPrompts.decision,/"action":"tool_calls"/);
     assert.match(prompts.workbuddy.hostPrompts.native,/mcp__host__/);
-    assert.match(prompts.workbuddy.hostPrompts.native,/Multiple independent calls in one response cost nothing extra/);
+    assert.match(prompts.workbuddy.hostPrompts.native,/handoff receipt is not the operation result/);
+    assert.equal(prompts.workbuddy.nativeBatching,false);
     assert.equal(prompts.qoder.fullToolDetails,true);
     for(const native of [true,false]){
       const options=sdkOptions({cliPath:process.execPath,...prompts.workbuddy},credential,{model:'fixture',max_tokens:128,tools:[{type:'function',function:{name:'read'}}]},'.',new AbortController(),()=>{},()=>{},{native});

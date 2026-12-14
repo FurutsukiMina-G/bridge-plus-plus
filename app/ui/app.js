@@ -15,8 +15,9 @@ import {fileLinks,toolFilePath,webLink} from './file-links.js';
 import {usable,unusableReason,permissionWarning,environmentCardHtml,servicesPageHtml,serviceCardsHtml,serviceModelsHtml,onboardingHtml,sourceCardHtml} from './setup.js';
 import {structuredQuestions,questionFormHtml,buildAnswers} from './questions.js';
 import {budgetCheck,compactTokens,formatTokens,parseTokens} from './tokens.js';
-import {startupPageHtml,startupSectionsHtml,startupPatchFromPath} from './startup.js';
+import {startupPageHtml,startupSectionsHtml,startupPatchFromPath,economyNumberPatch} from './startup.js';
 import {splitByAge,rangeBetween} from './session-groups.js';
+import {formatBudgetChip,formatPreflightLine,formatBudgetExhaustedBanner,formatRateAlert,isLowBalanceConfirmation,formatLowBalanceDialog,formatTurnEstimatedCredits,formatEfficiencyLine,parseBudgetInput,effErrorMessage} from './eff-view.js';
 
 const $=selector=>document.querySelector(selector);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
@@ -32,10 +33,13 @@ const resolvedLabels={approve:'已允许','approve-session':'已允许（本会�
 const busyStates=['running','starting','waiting'];
 const state={snapshot:null,projectId:null,sessionId:null,events:[],draft:'',historyLoading:null,
   runtimeId:'dsh',modelKey:null,reasoning:'',contextTokens:null,contextBudget:null,nativeModel:'',
+  preflight:null,draftBudget:undefined,
   tree:new Map(),expanded:new Set(),file:null,dirty:false,git:null,diffPath:null,diff:'',terminalText:'',terminalBusy:false,
   settings:null,catalogSearch:'',catalogSource:'all',sessionSearch:'',menuSearch:'',params:null,delivery:'steer',
   rules:null,rulesLoading:false,rulesError:null,rulesEditing:false,rulesDraft:null,rulesSaving:false};
 const ui=loadUi(),views=new WorkspaceViews(),metrics=new SessionMetrics(),activity=new ActivityTracker(),stopping=new Set(),nativeCatalog=new Map(),showAll=new Set();
+const effSessions=new Map(),rateAlertSessions=new Set();
+const effOf=id=>{if(!effSessions.has(id))effSessions.set(id,{budget:null,sessionStats:null,turnStats:new Map()});return effSessions.get(id);};
 // Sidebar: folders whose week-old sessions are unfolded (folded again on the next launch), and the
 // sessions picked with Ctrl/Shift+click for archiving or deleting together.
 const olderOpen=new Set(),selected=new Set();let selectAnchor=null;
@@ -44,7 +48,7 @@ const pending=new PendingAttachments(),capCache=new Map(),capLoading=new Set(),m
 // Per interface card on Settings › 对外接口: model list and connection progress.
 const serviceViews=new Map(),serviceView=id=>{if(!serviceViews.has(id))serviceViews.set(id,{});return serviceViews.get(id);};
 let guideOpen=false,guideShown=false;
-let toastTimer,chatTimer,refreshTimer,tickTimer,sessionEpoch=0,fileEpoch=0,rightEpoch=0,reportedDirty=false,submitting=false,menu=null,lastBusy=false,dragging=null,mediaGen=0,dropDepth=0,lastFoldersHtml='',lastUpdateSlotHtml='',chatPendingHidden=false;
+let toastTimer,chatTimer,refreshTimer,tickTimer,preflightTimer=null,preflightSeq=0,lastPreflightKey=null,sessionEpoch=0,fileEpoch=0,rightEpoch=0,reportedDirty=false,submitting=false,menu=null,lastBusy=false,dragging=null,mediaGen=0,dropDepth=0,lastFoldersHtml='',lastUpdateSlotHtml='',chatPendingHidden=false;
 // Images in assistant markdown become markers; local files are resolved through the backend.
 marked.use({renderer:{image(token){return markerHtml(token.href,token.text);}}});
 // **加粗（括号）**紧跟中文 renders as bold, as Chinese readers expect.
@@ -60,13 +64,16 @@ async function call(method,args={}){
   if(!result.ok){const error=new Error(result.error);if(result.code)error.code=result.code;throw error;}
   return result.value;
 }
-function toast(text,error=false){
+function toast(text,option=false){
   clearTimeout(toastTimer);
   const el=$('#toast');
-  el.innerHTML=`${icon(error?'alert':'check')}<span>${esc(text)}</span>`;
-  el.className=`toast${error?' error':''}`;
+  const opts=typeof option==='object'&&option?option:{error:option===true};
+  const error=opts.error===true,warn=opts.warn===true;
+  el.innerHTML=`${icon(error||warn?'alert':'check')}<span>${esc(text)}</span>`;
+  el.className=`toast${error?' error':warn?' warn':''}`;
   // Long messages say what to do next, so they stay up long enough to read.
-  toastTimer=setTimeout(()=>el.classList.add('hidden'),error?7000:Math.max(3600,text.length*110));
+  const duration=Number.isFinite(opts.duration)?opts.duration:(error?7000:Math.max(3600,text.length*110));
+  toastTimer=setTimeout(()=>el.classList.add('hidden'),duration);
 }
 async function action(fn){try{return await fn();}catch(e){toast(e.message,true);}}
 function bind(selector,event,fn){const el=$(selector);if(el)el.addEventListener(event,fn);}
@@ -177,6 +184,7 @@ function selectModel(key){
   if(key==='native'){
     const defaults=saved['native:'+state.runtimeId]??(saved.native?.runtimeId===state.runtimeId?saved.native:null);
     Object.assign(state,{reasoning:defaults?.reasoning??'',contextTokens:null,contextBudget:null,nativeModel:defaults?.nativeModel??''});
+    schedulePreflight();
     return;
   }
   const defaults=saved[key];
@@ -184,6 +192,7 @@ function selectModel(key){
   state.contextTokens=model?.contexts.some(c=>c.tokens===defaults?.contextTokens)?defaults.contextTokens:defaultContext(model);
   state.contextBudget=validBudget(model,defaults?.contextBudget,state.contextTokens)?defaults.contextBudget:null;
   state.nativeModel=model?.boundRuntime?model.id:'';
+  schedulePreflight();
 }
 /** Switch the new-session environment; one that is missing or not set up is never selected. */
 function selectRuntime(runtimeId){
@@ -191,9 +200,9 @@ function selectRuntime(runtimeId){
   state.runtimeId=runtimeId;ui.runtimeId=runtimeId;saveUi();
   const current=state.modelKey;
   if(current==='native'&&!gatewayOnly(runtimeId)&&(ui.models?.[runtimeId]??(runtimeId==='antigravity'?null:'native'))==='native'){selectModel('native');return true;}
-  if(current&&current!=='native'&&compatible(runtimeId,currentModel())){ui.models={...ui.models,[runtimeId]:current};saveUi();return true;}
+  if(current&&current!=='native'&&compatible(runtimeId,currentModel())){ui.models={...ui.models,[runtimeId]:current};saveUi();schedulePreflight();return true;}
   const key=fallbackModel(runtimeId);
-  if(key)selectModel(key);else state.modelKey=null;
+  if(key)selectModel(key);else{state.modelKey=null;schedulePreflight();}
   return true;
 }
 function modelLabel(selection,model){
@@ -275,7 +284,7 @@ function renderSidebarFrame(){
 }
 function sessionRow(s){
   return`<button class="session-row${s.id===state.sessionId?' active':''}${selected.has(s.id)?' selected':''}" data-session="${s.id}" aria-selected="${selected.has(s.id)}" title="${esc(s.title)}${s.lastFailure?.message?`\n上一轮中断：${esc(s.lastFailure.message)}`:''}">
-    <span class="dot ${esc(s.status)}"></span><span class="session-title">${esc(s.title)}</span>
+    <span class="dot ${esc(s.status)}"></span><span class="session-title">${esc(s.title)}</span>${rateAlertSessions.has(s.id)?'<span class="rate-alert-dot" title="积分消耗较快" aria-label="积分消耗较快"></span>':''}
     <span class="session-meta">${esc(runtime(s.runtimeId)?.short??s.runtimeId)} · ${busy(s)?`<span class="session-activity" data-activity="${s.id}">${esc(activityOf(s).short)}</span>`:ago(s.updatedAt)}</span>
     <span class="row-action" data-archive="${s.id}" title="归档">${icon('archive')}</span></button>`;
 }
@@ -346,6 +355,7 @@ async function deleteSessions(ids,{fromSelection=false}={}){
   const gone=new Set(r?.deleted??[]);
   // A finished bulk action ends the selection; deleting one session elsewhere keeps the rest picked.
   if(fromSelection){selected.clear();selectAnchor=null;}else for(const id of gone)selected.delete(id);
+  for(const id of gone){effSessions.delete(id);rateAlertSessions.delete(id);}
   if(gone.has(state.sessionId)){state.sessionId=null;state.events=[];metrics.clear();views.loadDraft(state);}
   await snapshot();renderAll();if(state.settings)renderSettings();
   if(failed.length)toast(`已删除 ${gone.size} 个；${failed.length} 个未删除：${failed[0].error}`,true);
@@ -357,7 +367,7 @@ function archiveSessions(ids){
   const ok=sessionsById(ids).filter(s=>!busy(s));
   if(!ok.length){toast('运行中的会话不能归档，请先停止',true);return;}
   modal(`归档 ${ok.length} 个会话`,`<p>这些会话会从列表中隐藏，会话记录仍保留在工作区数据目录里；以后可以在 设置 › 通用 里一并删除。</p>`,async()=>{
-    for(const s of ok)await call('session:archive',{sessionId:s.id});
+    for(const s of ok){await call('session:archive',{sessionId:s.id});effSessions.delete(s.id);rateAlertSessions.delete(s.id);}
     if(ok.some(s=>s.id===state.sessionId)){state.sessionId=null;state.events=[];metrics.clear();views.loadDraft(state);}
     if(ids.length===selected.size&&ids.every(id=>selected.has(id))){selected.clear();selectAnchor=null;}else for(const s of ok)selected.delete(s.id);
     await snapshot();renderAll();toast(`已归档 ${ok.length} 个会话`);
@@ -409,7 +419,7 @@ function autosize(el){el.style.height='auto';el.style.height=`${Math.min(el.scro
 function mountComposer(){
   const slot=$('.composer-slot');
   if(!slot)return;
-  slot.innerHTML=`<div class="composer${session()?'':' centered'}"><div id="composer-banner"></div><div class="queue-strip" id="queue-strip" hidden></div><div class="composer-box"><div class="slash-menu" id="slash-menu" hidden></div><div class="attach-tray" id="attach-tray" hidden></div><textarea id="prompt" rows="1" aria-label="任务" spellcheck="false"></textarea><div class="composer-row" id="composer-controls"></div><div class="drop-hint" id="drop-hint" hidden></div></div><div class="composer-footer" id="composer-footer"></div></div>`;
+  slot.innerHTML=`<div class="composer${session()?'':' centered'}"><div id="composer-banner"></div><div class="queue-strip" id="queue-strip" hidden></div><div class="composer-box"><div class="slash-menu" id="slash-menu" hidden></div><div class="attach-tray" id="attach-tray" hidden></div><textarea id="prompt" rows="1" aria-label="任务" spellcheck="false"></textarea><div class="composer-row" id="composer-controls"></div><div class="composer-preflight" id="composer-preflight" hidden></div><div class="drop-hint" id="drop-hint" hidden></div></div><div class="composer-footer" id="composer-footer"></div></div>`;
   const prompt=$('#prompt');
   prompt.value=state.draft;
   prompt.addEventListener('input',e=>{state.draft=e.target.value;stashDraft();autosize(e.target);syncDraftMark();updateSlash();});
@@ -434,7 +444,7 @@ function mountComposer(){
     if(text){prompt.setRangeText(text,prompt.selectionStart,prompt.selectionEnd,'end');prompt.dispatchEvent(new Event('input'));}
     void addFiles(files);
   });
-  renderComposerControls();renderBanner();renderFooter();renderTray();
+  renderComposerControls();renderPreflight();renderBanner();renderFooter();renderTray();
   requestAnimationFrame(()=>autosize(prompt));
 }
 /** While a turn runs, the send button and the 插话/排队 choice show only once there is something to send. */
@@ -541,14 +551,19 @@ async function sendQueuedNow(){
   for(const q of [...s.queue])items.push(await dequeue(s,q.id));
   const text=items.map(x=>x.text).filter(Boolean).join('\n\n'),attachments=items.flatMap(x=>x.attachments??[]);
   const now=session(),delivery=busy(now)?'queue':undefined;
-  try{await call('session:prompt',{sessionId:s.id,text,...(attachments.length?{attachments:attachments.map(a=>a.id)}:{}),...(delivery?{delivery}:{})});}
-  catch(error){
-    // Nothing is lost: what could not go out comes back to the draft.
+  const restore=()=>{
     const key=attachKey();
     state.draft=[state.draft.trim(),text].filter(Boolean).join('\n');
     for(const a of attachments)pending.add(key,{status:'ready',name:a.name,kind:a.kind,size:a.size,attachment:a});
     const prompt=$('#prompt');if(prompt){prompt.value=state.draft;autosize(prompt);}
-    renderTray();syncDraftMark();throw error;
+    renderTray();syncDraftMark();
+  };
+  try{
+    const res=await callWithLowBalanceConfirm('session:prompt',{sessionId:s.id,text,...(attachments.length?{attachments:attachments.map(a=>a.id)}:{}),...(delivery?{delivery}:{})},modelOf(s.selection)?.name??s.selection?.modelKey);
+    if(res.cancelled){restore();return;}
+  }catch(error){
+    // Nothing is lost: what could not go out comes back to the draft.
+    restore();throw error;
   }
   await snapshot();renderComposerControls();renderFooter();
 }
@@ -672,6 +687,7 @@ function renderComposerControls(){
   const envChip=`<button class="chip-btn${s?' locked':''}${envOk?'':' unavailable'}" id="env-chip" data-value="${esc(env?.id??'')}" title="${s?'会话创建后不能更换运行环境':envOk?'先选择运行环境':esc(unusableReason(env))}">${tile(env)}<span class="chip-text">${esc(env?.name??'选择环境')}</span>${icon(s?'lock':'chevronDown','caret')}</button>`;
   const chipTitle=modelTitle(selection,model,!!s)+(s?.selectionNext?`\n已排队（本轮结束后应用）：${paramsText(s.selectionNext)}`:'');
   const modelChip=`<button class="chip-btn model-chip${s?.selectionNext?' has-queued':''}" id="model-chip" data-value="${esc(selection.modelKey??'')}" title="${esc(chipTitle)}">${icon('layers')}<span class="chip-text">${modelLabel(selection,model)}</span>${s?.selectionNext?`<span class="queued-dot" aria-label="参数修改已排队"></span>`:''}${icon('chevronDown','caret')}</button>`;
+  const budgetChip=budgetChipHtml(s);
   const permChip=permissionChipHtml(s,env);
   const waiting=!running&&!!env?.checking;
   // While a turn runs: stop is always there; send (with 插话/排队 when the runtime can take messages mid-turn) appears once something is typed.
@@ -679,10 +695,118 @@ function renderComposerControls(){
   const actions=running
     ?`<div class="run-actions">${choice}<button class="send stop" id="stop-run" title="停止本轮" aria-label="停止本轮">${icon('stop')}</button><button class="send run-send" id="send" title="${esc(sendTitle(s))}" aria-label="${steer?'插话':'排队'}">${icon('arrowUp')}</button></div>`
     :`<button class="send" id="send" title="${waiting?'正在检测运行环境，稍等几秒':'发送 (Enter)'}" aria-label="发送" ${p&&envOk&&!waiting?'':'disabled'}>${icon('arrowUp')}</button>`;
-  el.innerHTML=`<div class="composer-left">${attachButtonHtml()}${folder}${envChip}<span class="chip-sep">${icon('chevronRight')}</span>${modelChip}${permChip}</div>${actions}`;
+  el.innerHTML=`<div class="composer-left">${attachButtonHtml()}${folder}${envChip}<span class="chip-sep">${icon('chevronRight')}</span>${modelChip}${budgetChip}${permChip}</div>${actions}`;
   $('.composer-box')?.classList.toggle('running',running);
   syncDraftMark();renderQueue();
   if(menu&&!$('#popover').classList.contains('hidden'))placeMenu();
+}
+/* ---------- C1-C6: budget, preflight, rate alerts & efficiency ---------- */
+function budgetChipState(s){
+  if(s){
+    const raw=effSessions.get(s.id)?.budget;
+    const m=modelOf(s.selection);
+    const budget=raw?{...raw,required:raw.required===true||Number(m?.pricing?.base)>=0.5}:null;
+    return formatBudgetChip({mode:'session',budget});
+  }
+  return formatBudgetChip({mode:'new',preflightBudget:state.preflight?.budget,draftBudget:state.draftBudget});
+}
+function budgetChipHtml(s){
+  const chip=budgetChipState(s);
+  if(!chip.visible)return'';
+  const cls=['chip-btn','budget-chip',chip.accentBorder?'required':'',chip.tone!=='normal'?chip.tone:''].filter(Boolean).join(' ');
+  const bar=chip.progress!=null?`<span class="budget-bar" aria-hidden="true"><i style="width:${Math.round(chip.progress*100)}%"></i></span>`:'';
+  return`<button class="${cls}" id="budget-chip" title="${esc(chip.title)}"><span class="chip-text">${esc(chip.text)}</span>${bar}</button>`;
+}
+function budgetMenuHtml(){
+  const s=session(),chip=budgetChipState(s);
+  const current=chip.limitCredits??(s?300:(state.preflight?.budget?.defaultCredits??300));
+  const required=chip.required===true;
+  return`<div class="menu-label">积分预算</div><div class="budget-pop-body">
+    <input id="eff-budget-input" class="budget-pop-input" type="number" step="50" min="1" placeholder="例如 300" value="${esc(current??'')}" autocomplete="off">
+    <div class="budget-pop-hint">到上限时停下本轮；点继续再给一段同样的额度</div>
+    ${required?'<div class="budget-pop-note">这个模型倍率较高，必须设预算</div>':''}
+    <div class="budget-pop-actions"><button class="btn sm" id="eff-budget-unset" ${required?'disabled':''}>不设预算</button><button class="btn primary sm" id="eff-budget-save">保存</button></div>
+  </div>`;
+}
+async function saveBudgetFromMenu(unset=false){
+  const s=session(),chip=budgetChipState(s);
+  if(unset&&chip.required){toast('这个模型倍率较高，必须设预算',true);return;}
+  let value=null;
+  if(!unset){
+    const parsed=parseBudgetInput($('#eff-budget-input')?.value);
+    if(!parsed.ok){toast(parsed.error,true);return;}
+    value=parsed.value;
+  }
+  if(!s){
+    state.draftBudget=value;
+    closeMenu();renderComposerControls();return;
+  }
+  try{
+    const updated=await call('session:eff-set-budget',{sessionId:s.id,limitCredits:value});
+    effOf(s.id).budget=updated;
+    closeMenu();renderComposerControls();renderBanner();
+  }catch(error){
+    toast(effErrorMessage(error,'budget'),true);
+  }
+}
+function renderPreflight(){
+  const el=$('#composer-preflight');
+  if(!el)return;
+  if(session()){el.hidden=true;el.textContent='';return;}
+  const text=formatPreflightLine(state.preflight);
+  el.hidden=!text;
+  el.textContent=text;
+}
+function schedulePreflight(force=false){
+  if(session()){clearTimeout(preflightTimer);preflightTimer=null;return;}
+  const runtimeId=state.runtimeId,modelKey=state.modelKey;
+  const key=`${runtimeId??''}|${modelKey??''}`;
+  if(!force&&key===lastPreflightKey)return;
+  lastPreflightKey=key;
+  clearTimeout(preflightTimer);
+  if(!runtimeId){state.preflight=null;renderComposerControls();renderPreflight();return;}
+  const seq=++preflightSeq;
+  preflightTimer=setTimeout(async()=>{
+    preflightTimer=null;
+    if(session()||seq!==preflightSeq)return;
+    try{
+      const res=await call('session:eff-preflight',{...(modelKey?{modelKey}:{}),runtimeId});
+      if(session()||seq!==preflightSeq||state.runtimeId!==runtimeId||state.modelKey!==modelKey)return;
+      state.preflight=res??null;
+    }catch{
+      if(session()||seq!==preflightSeq)return;
+      state.preflight=null;
+    }
+    renderComposerControls();renderPreflight();
+  },300);
+}
+async function loadSessionEff(id,token){
+  try{
+    const res=await call('session:eff-read',{sessionId:id});
+    if(!res)return;
+    const entry=effOf(id);
+    if(res.budget!==undefined)entry.budget=res.budget;
+    if(res.session!==undefined)entry.sessionStats=res.session;
+    if(res.lastTurn?.turnId&&res.lastTurn.stats)entry.turnStats.set(res.lastTurn.turnId,res.lastTurn.stats);
+    if(token===sessionEpoch&&state.sessionId===id){renderComposerControls();renderBanner();scheduleChat();}
+  }catch{}
+}
+async function continueBudget(button){
+  const s=session();if(!s)return;
+  if(button)button.disabled=true;
+  try{
+    const modelName=modelOf(s.selection)?.name??s.selection?.modelKey;
+    const res=await callWithLowBalanceConfirm('session:eff-continue',{sessionId:s.id},modelName);
+    if(res.cancelled)return;
+    const entry=effOf(s.id);
+    entry.budget=res.value?.budget??(entry.budget?{...entry.budget,state:'active'}:null);
+    await snapshot();
+    if(state.sessionId===s.id){renderComposerControls();renderBanner();renderFooter();}
+  }catch(error){
+    toast(effErrorMessage(error,'continue'),true);
+  }finally{
+    if(button)button.disabled=false;
+  }
 }
 /* ---------- permission modes (native approval policy per runtime and session) ---------- */
 const permissionIcons={ask:'shield','auto-review':'shieldCheck',auto:'zap',readonly:'lock'};
@@ -789,8 +913,10 @@ function renderBanner(){
   }
   const limit=s&&!busy(s)?limitNotice(s.lastFailure):'';
   if(limit)notes.push(limit);
+  const exhausted=s?formatBudgetExhaustedBanner(effSessions.get(s.id)?.budget):{visible:false};
+  const exhaustedBanner=exhausted.visible?`<div class="banner warn" id="eff-budget-banner">${icon('alert')}<span>${esc(exhausted.text)}</span><span class="banner-actions"><button class="btn primary sm" id="eff-continue-budget">${esc(exhausted.continueLabel)}</button><button class="btn sm" id="eff-adjust-budget">调整额度</button></span></div>`:'';
   const queued=s?.selectionNext?`<div class="banner" id="queued-params-banner">${icon('clock')}<span>参数修改已排队：${esc(paramsText(s.selectionNext))}，本轮结束后自动应用。</span><span class="banner-actions"><button class="btn sm" id="cancel-queued-params">取消</button></span></div>`:'';
-  el.innerHTML=queued+notes.map(text=>`<div class="banner">${icon('info')}<span>${esc(text)}</span></div>`).join('');
+  el.innerHTML=exhaustedBanner+queued+notes.map(text=>`<div class="banner">${icon('info')}<span>${esc(text)}</span></div>`).join('');
 }
 function ringSvg(ratio){
   const r=8.5,c=2*Math.PI*r,level=ratio==null?'none':ratio>=0.85?'high':ratio>=0.6?'mid':'low';
@@ -972,6 +1098,11 @@ function turnEndBlock(e){
   if(t?.output!=null)parts.push(`输出 ${compact(t.output)}`);
   if(t?.cacheRatio!=null)parts.push(`缓存 ${t.cacheStatus==='estimated'?'≈':''}${pct(t.cacheRatio)}`);
   if(t?.credits!=null)parts.push(`积分 ${t.creditsPartial?'≥':''}${creditText(t.credits)}`);
+  else{
+    const estCredits=effSessions.get(state.sessionId)?.turnStats?.get(e.turnId)?.estimatedCredits??t?.estimatedCredits;
+    const estText=formatTurnEstimatedCredits(t?.credits,estCredits);
+    if(estText)parts.push(estText);
+  }
   parts.push(...turnExtras(e.stats));
   return`<div class="turn-end ${esc(e.status)}"><span>${parts.map(esc).join(' · ')}</span></div>`;
 }
@@ -983,6 +1114,12 @@ function sessionTotalHtml(total){
     ...total.credits!=null?[`积分 ${total.creditsPartial?'≥':''}${creditText(total.credits)}`]:[]];
   const tip='这个会话到本轮结束为止的全部请求，包括自动审查、标题、长期要求识别这些辅助请求。积分是 Qoder 按请求回报的实际扣分（已含折扣）；WorkBuddy 不按请求回报积分，不算在内。';
   return`<div class="turn-total" title="${esc(tip)}">本会话累计 ${parts.map(esc).join(' · ')}</div>`;
+}
+function sessionEfficiencyHtml(stats){
+  const info=formatEfficiencyLine(stats);
+  if(!info)return'';
+  const body=info.segments.map(seg=>seg.warn?`<span class="eff-warn">${esc(seg.text)}</span>`:esc(seg.text)).join(' · ');
+  return`<div class="turn-efficiency" title="${esc(info.tooltip)}">效率 ${body}</div>`;
 }
 /** `quiet` renders blocks that were already there (opening a session, rebuilding the view) without entrance animation. */
 function renderChat(quiet=false){
@@ -1002,6 +1139,7 @@ function renderChat(quiet=false){
   const tools=new Map(),lastDiff=new Map(),toolKey=e=>e.toolId??e.data?.callId??null;
   // The gateway and the completion check repeat the upstream's words as an error; its card already shows them.
   const upstreamSaid=new Set(events.filter(e=>e.type==='upstream-error').map(e=>`${e.turnId}\u0000${e.message}`));
+  const lastTurnEndId=events.findLast(e=>e.type==='turn-end')?.id??null;
   for(const e of events){
     if(toolKey(e)&&['tool-start','tool-output','tool-end'].includes(e.type)){
       const t=tools.get(toolKey(e))??{outputs:[]};
@@ -1054,6 +1192,7 @@ function renderChat(quiet=false){
       add(`end:${e.id}`,turnEndBlock(e));
       // Its own block: the transcript keeps one element per block.
       const total=sessionTotalHtml(metrics.totalUntil(Date.parse(e.at??'')));if(total)add(`total:${e.id}`,total);
+      if(e.id===lastTurnEndId){const effLine=sessionEfficiencyHtml(effSessions.get(state.sessionId)?.sessionStats);if(effLine)add(`eff:${e.id}`,effLine);}
     }
   }
   if(state.historyLoading)add('loading','<div class="empty-chat">正在读取会话记录…</div>');
@@ -1150,13 +1289,15 @@ function paintMenu(){
   if(!menu)return;
   const el=$('#popover');
   el.className=`popover ${menu.kind}-menu`;
-  el.innerHTML=menu.kind==='model'?modelMenuHtml():menu.kind==='env'?envMenuHtml():menu.kind==='folder'?folderMenuHtml():menu.kind==='permission'?permissionMenuHtml():menu.kind==='file'?fileMenuHtml():menu.kind==='link'?linkMenuHtml():menu.kind==='edit'?editMenuHtml():menu.kind==='sessions'?sessionsMenuHtml():sessionMenuHtml();
+  el.innerHTML=menu.kind==='model'?modelMenuHtml():menu.kind==='budget'?budgetMenuHtml():menu.kind==='env'?envMenuHtml():menu.kind==='folder'?folderMenuHtml():menu.kind==='permission'?permissionMenuHtml():menu.kind==='file'?fileMenuHtml():menu.kind==='link'?linkMenuHtml():menu.kind==='edit'?editMenuHtml():menu.kind==='sessions'?sessionsMenuHtml():sessionMenuHtml();
   bind('#menu-search','input',e=>{state.menuSearch=e.target.value;const list=$('#menu-list');if(list)list.innerHTML=modelListHtml();});
+  bind('#eff-budget-input','keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();void action(()=>saveBudgetFromMenu(false));}});
   bindNativeInputs();
   if(menu.kind==='model')syncNativeChoice();
   placeMenu();
   $('#popover .menu-item.selected')?.scrollIntoView({block:'nearest'});
   $('#menu-search')?.focus();
+  if(menu.kind==='budget')$('#eff-budget-input')?.focus();
 }
 function placeMenu(){
   if(!menu)return;
@@ -1726,6 +1867,8 @@ function refreshSettingsLive(){
     if(box)patchHtml(box,updateSectionHtml(state.snapshot?.updates));
     else renderSettings();
   }else if(state.settings==='startup'){
+    const active=document.activeElement;
+    if(active?.closest?.('#startup-settings')&&active.tagName==='INPUT'&&active.type!=='checkbox')return;
     const box=$('#startup-settings');
     if(box)patchHtml(box,startupSectionsHtml(state.snapshot?.preferences?.startup));
     else renderSettings();
@@ -1740,6 +1883,29 @@ function modal(title,body,confirm,{confirm:confirmText='保存',danger=false}={}
   el.showModal();
   bind('#modal-cancel','click',()=>el.close());
   bind('#modal-confirm','click',()=>void action(async()=>{await confirm();el.close();}));
+}
+function confirmDialog(title,body,{confirm:confirmText='确认',cancel:cancelText='取消',danger=false}={}){
+  return new Promise(resolve=>{
+    const el=$('#modal');
+    let settled=false;
+    const finish=ok=>{if(settled)return;settled=true;el.removeEventListener('close',onClose);resolve(ok);};
+    const onClose=()=>finish(false);
+    el.className='';guideOpen=false;
+    el.innerHTML=`<h2>${esc(title)}</h2><div class="modal-body">${body}</div><div class="modal-actions"><button id="modal-cancel" class="btn">${esc(cancelText)}</button><button id="modal-confirm" class="btn ${danger?'danger-solid':'primary'}">${esc(confirmText)}</button></div>`;
+    el.addEventListener('close',onClose);
+    el.showModal();
+    bind('#modal-cancel','click',()=>{finish(false);el.close();});
+    bind('#modal-confirm','click',()=>{finish(true);el.close();});
+  });
+}
+async function callWithLowBalanceConfirm(method,args,modelName){
+  const first=await call(method,args);
+  if(!isLowBalanceConfirmation(first))return{cancelled:false,confirmed:false,value:first};
+  const dlg=formatLowBalanceDialog(first,modelName);
+  const ok=await confirmDialog(dlg.title,`<p class="modal-text">${esc(dlg.body)}</p>`,{confirm:dlg.confirmText,cancel:dlg.cancelText});
+  if(!ok)return{cancelled:true,confirmed:false,value:null};
+  const value=await call(method,{...args,confirmLowBalance:true});
+  return{cancelled:false,confirmed:true,value};
 }
 /* ---------- app updates ---------- */
 const sizeText=n=>!Number.isFinite(n)||n<=0?'':n>=1073741824?`${(n/1073741824).toFixed(2)} GB`:n>=1048576?`${(n/1048576).toFixed(1)} MB`:`${Math.max(1,Math.round(n/1024))} KB`;
@@ -1905,19 +2071,27 @@ async function submit(){
     }
     const token=sessionEpoch,projectId=state.projectId,draftKey=views.draftKey(state);
     submitting=true;
+    let lowBalanceConfirmed=false;
     try{
       if(!s){
-        const model=currentModel();
-        s=await call('session:create',{projectId,runtimeId:state.runtimeId,selection:{modelKey:state.modelKey,identity:model?.identity,reasoning:state.reasoning||undefined,contextTokens:state.modelKey==='native'?null:state.contextTokens,contextBudget:state.contextBudget,nativeModel:state.nativeModel||undefined}});
+        const model=currentModel(),chip=budgetChipState(null);
+        const createArgs={projectId,runtimeId:state.runtimeId,selection:{modelKey:state.modelKey,identity:model?.identity,reasoning:state.reasoning||undefined,contextTokens:state.modelKey==='native'?null:state.contextTokens,contextBudget:state.contextBudget,nativeModel:state.nativeModel||undefined},...(chip.visible&&chip.limitCredits!=null?{budgetCredits:chip.limitCredits}:{})};
+        const created=await callWithLowBalanceConfirm('session:create',createArgs,model?.name??state.modelKey);
+        if(created.cancelled)return;
+        lowBalanceConfirmed=created.confirmed;
+        s=created.value;
+        if(s.effBudget)effOf(s.id).budget=s.effBudget;
+        state.draftBudget=undefined;state.preflight=null;lastPreflightKey=null;
         views.drafts.delete(draftKey);
         if(token===sessionEpoch&&projectId===state.projectId){
           state.sessionId=s.id;state.events=[];state.historyLoading=null;state.draft='';metrics.clear();
           await snapshot();
           if(token===sessionEpoch&&state.sessionId===s.id){renderFolders();renderTopbar();renderView();renderRightTabs();}
+          void loadSessionEff(s.id,token);
         }
       }
       views.drafts.delete(projectId+':'+s.id);
-      // The backend moves sent attachments into the session; a failed send puts them back.
+      // The backend moves sent attachments into the session; a failed or cancelled send puts them back.
       const taken=pending.take(draftKey);
       if(state.sessionId===s.id){
         state.draft='';
@@ -1925,10 +2099,25 @@ async function submit(){
         if(prompt){prompt.value='';autosize(prompt);}
         renderTray();
       }
-      const sent=call('session:prompt',{sessionId:s.id,text,...(attachments.length?{attachments}:{}),...(delivery?{delivery}:{})});
+      const promptArgs={sessionId:s.id,text,...(attachments.length?{attachments}:{}),...(delivery?{delivery}:{}),...(lowBalanceConfirmed?{confirmLowBalance:true}:{})};
+      const modelName=modelOf(s.selection)?.name??s.selection?.modelKey;
+      const sent=callWithLowBalanceConfirm('session:prompt',promptArgs,modelName);
       submitting=false;
-      let result;
-      try{result=await sent;}catch(error){for(const item of taken)pending.add(projectId+':'+s.id,item);markDiscarded([]);if(state.sessionId===s.id)renderTray();throw error;}
+      let outcome;
+      try{outcome=await sent;}catch(error){for(const item of taken)pending.add(projectId+':'+s.id,item);markDiscarded([]);if(state.sessionId===s.id)renderTray();throw error;}
+      if(outcome.cancelled){
+        const key=projectId+':'+s.id;
+        for(const item of taken)pending.add(key,item);
+        if(text)views.drafts.set(key,text);
+        if(state.sessionId===s.id){
+          state.draft=text;
+          const prompt=$('#prompt');
+          if(prompt){prompt.value=text;autosize(prompt);}
+          renderTray();syncDraftMark();
+        }
+        return;
+      }
+      const result=outcome.value;
       // The backend may keep a mid-turn message for later (e.g. the turn is still connecting); say where it went.
       if(delivery==='steer'&&result?.delivery==='queue')toast(result.note||'这一刻还不能插话，已改为排队，本轮结束后发送');
       else if(delivery==='queue'&&result?.delivery==='queue')toast('已排队，本轮结束后自动发送');
@@ -1954,12 +2143,14 @@ async function openSession(id){
   if(state.settings)closeSettings();
   stashDraft();
   const s=state.snapshot.sessions.find(x=>x.id===id);
+  rateAlertSessions.delete(id);
   activateProject(s.projectId);
   state.sessionId=id;
   views.loadDraft(state);
   state.events=[];state.historyLoading={token,events:[]};
   metrics.clear();
   renderAll();
+  void loadSessionEff(id,token);
   let events;
   try{events=await call('session:events',{sessionId:id});}
   catch(error){
@@ -1992,9 +2183,10 @@ function newSession(projectId=state.projectId){
   stashDraft();
   if(projectId&&projectId!==state.projectId)activateProject(projectId);
   if(projectId&&ui.collapsed.includes(projectId)){ui.collapsed=ui.collapsed.filter(x=>x!==projectId);saveUi();}
-  state.sessionId=null;state.historyLoading=null;state.events=[];metrics.clear();
+  state.sessionId=null;state.historyLoading=null;state.events=[];state.draftBudget=undefined;state.preflight=null;lastPreflightKey=null;metrics.clear();
   views.loadDraft(state);
   renderAll();
+  schedulePreflight(true);
   $('#prompt')?.focus();
 }
 async function addProject(){
@@ -2028,6 +2220,7 @@ function archiveSession(id){
   if(!s)return;
   modal('归档会话',`<p>“${esc(s.title)}”会从列表中隐藏，会话记录仍保留在工作区数据目录里。</p>`,async()=>{
     await call('session:archive',{sessionId:id});
+    effSessions.delete(id);rateAlertSessions.delete(id);
     if(state.sessionId===id){state.sessionId=null;state.events=[];metrics.clear();views.loadDraft(state);}
     await snapshot();renderAll();
   },{confirm:'归档',danger:true});
@@ -2344,6 +2537,11 @@ document.addEventListener('click',e=>{
     case'folder-chip':menu?.kind==='folder'?closeMenu():openMenu(hit('#folder-chip'),'folder');break;
     case'env-chip':menu?.kind==='env'?closeMenu():openMenu(hit('#env-chip'),'env');break;
     case'model-chip':menu?.kind==='model'?closeMenu():openMenu(hit('#model-chip'),'model');break;
+    case'budget-chip':menu?.kind==='budget'?closeMenu():openMenu(hit('#budget-chip'),'budget');break;
+    case'eff-budget-save':void action(()=>saveBudgetFromMenu(false));break;
+    case'eff-budget-unset':void action(()=>saveBudgetFromMenu(true));break;
+    case'eff-continue-budget':void action(()=>continueBudget(hit('#eff-continue-budget')));break;
+    case'eff-adjust-budget':openMenu(hit('#budget-chip')??hit('#eff-adjust-budget'),'budget');break;
     case'perm-chip':menu?.kind==='permission'?closeMenu():openMenu(hit('#perm-chip'),'permission');break;
     case'session-more':menu?.kind==='session'?closeMenu():openMenu(hit('#session-more'),'session');break;
     case'menu-rename':closeMenu();renameSession();break;
@@ -2465,6 +2663,26 @@ document.addEventListener('change',e=>{
     });
     return;
   }
+  if(t.matches?.('[data-economy-number]')){
+    const key=t.dataset.economyNumber,raw=t.value.trim(),val=Number(raw);
+    const prev=state.snapshot?.preferences?.startup?.requestEconomy?.[key];
+    if(!raw||!Number.isSafeInteger(val)||val<0){
+      if(prev!=null)t.value=String(prev);
+      toast('请输入大于等于 0 的整数',true);
+      return;
+    }
+    void action(async()=>{
+      try{
+        const next=await call('preference:startup',economyNumberPatch(key,val));
+        if(state.snapshot?.preferences)state.snapshot.preferences.startup=next;
+        refreshSettingsLive();
+      }catch(error){
+        if(prev!=null)t.value=String(prev);
+        throw error;
+      }
+    });
+    return;
+  }
   if(t.matches?.('[data-svc-autostart]')){const id=t.dataset.svcAutostart,enabled=t.checked;void action(async()=>{try{await call('bridgeService:autostart',{id,enabled});toast(enabled?'已开启开机启动':'已关闭开机启动');}finally{await serviceCall(null,null);}});}
 });
 
@@ -2479,6 +2697,7 @@ async function refreshFromBackend(){
     const wasChecking=state.snapshot?.startup?.environments==='checking',stamp=catalogStamp();
     await snapshot();
     if(menu?.kind==='model'&&!state.menuSearch&&catalogStamp()!==stamp){const list=$('#menu-list');if(list)list.innerHTML=modelListHtml();}
+    if(!session()&&catalogStamp()!==stamp)schedulePreflight(true);
     if(wasChecking&&state.snapshot.startup?.environments!=='checking'){
       capCache.clear();
       if(!guideShown&&!state.snapshot.runtimes.some(usable))openGuide();
@@ -2555,6 +2774,46 @@ window.workbench.onEvent(event=>{
     }
     return;
   }
+  if(event.type==='eff:budget-updated'){
+    const budget=event.budget??event.data?.budget;
+    if(event.sessionId&&budget!==undefined){
+      effOf(event.sessionId).budget=budget;
+      if(event.sessionId===state.sessionId){renderComposerControls();renderBanner();}
+    }
+    return;
+  }
+  if(event.type==='eff:budget-exhausted'){
+    const budget=event.budget??event.data?.budget;
+    if(event.sessionId){
+      const entry=effOf(event.sessionId);
+      entry.budget=budget?{...budget,state:'exhausted'}:{...(entry.budget??{}),state:'exhausted'};
+      if(event.sessionId===state.sessionId){renderComposerControls();renderBanner();}
+    }
+    return;
+  }
+  if(event.type==='eff:rate-alert'){
+    const payload=event.creditsPerMinute!==undefined?event:event.data;
+    if(event.sessionId===state.sessionId){
+      const msg=formatRateAlert(payload);
+      if(msg)toast(msg,{warn:true,duration:8000});
+    }else if(event.sessionId){
+      rateAlertSessions.add(event.sessionId);
+      renderFolders();
+    }
+    return;
+  }
+  if(event.type==='eff:turn-stats'){
+    const turnId=event.turnId??event.data?.turnId;
+    const stats=event.stats??event.data?.stats;
+    const sessionStats=event.sessionStats??event.data?.sessionStats;
+    if(event.sessionId){
+      const entry=effOf(event.sessionId);
+      if(turnId&&stats)entry.turnStats.set(turnId,stats);
+      if(sessionStats!==undefined)entry.sessionStats=sessionStats;
+      if(event.sessionId===state.sessionId)scheduleChat();
+    }
+    return;
+  }
   if(event.sessionId){
     // Every session's events reach the renderer, so background sessions get a precise status too.
     activity.feed(event);
@@ -2581,6 +2840,7 @@ async function start(){
     await snapshot();
     lastBusy=busy(session());
     renderAll();tick();
+    if(!session())schedulePreflight(true);
     // First run means no folders and no conversations yet; people upgrading keep their workspace undisturbed.
     const firstRun=state.snapshot.onboarding?.show&&!state.snapshot.projects.length&&!state.snapshot.sessions.length;
     const scanning=state.snapshot.startup?.environments==='checking';

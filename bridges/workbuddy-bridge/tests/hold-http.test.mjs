@@ -27,3 +27,17 @@ test('native transport fails closed when an upstream response changes model iden
  const f=await fixture(t),r=toolRequest(),p=f.transport.chat(r,new AbortController().signal).then(r=>r.text());await waitFor(()=>f.sessions[0]?.prompts.length);
  f.sessions[0].emit({type:'assistant',message:{id:'bad',model:'other-model',content:[]}});const wire=await p;assert.match(wire,/model_mismatch/);assert.doesNotMatch(wire,/\[DONE\]/);assert.equal(f.lane.stats().busy,0);
 });
+test('hold runtime accepts the hyphenated model alias reported by the official runtime',async t=>{
+ const f=await fixture(t,{},s=>{s.options.model='hy4-flash-free';}),r={...toolRequest(),model:'hy4flash-free'};
+ const response=await f.transport.chat(r,new AbortController().signal);
+ const pending=(async()=>{const rows=[];for await(const event of sseEvents(response.body))rows.push(event);return rows;})();
+ await waitFor(()=>f.sessions[0]?.prompts.length);const s=f.sessions[0];
+ s.emit({type:'stream_event',event:{type:'message_start',message:{id:'alias',model:'hy4-flash-free',usage:{input_tokens:100,output_tokens:1}}}});
+ s.emit({type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:'alias ok'}}});
+ s.emit({type:'stream_event',event:{type:'message_delta',delta:{stop_reason:'end_turn'},usage:{input_tokens:100,output_tokens:5}}});
+ s.emit({type:'assistant',message:{id:'alias',model:'hy4-flash-free',content:[{type:'text',text:'alias ok'}]}});
+ s.emit({type:'result',subtype:'success',is_error:false,result:'alias ok',modelUsage:{'hy4-flash-free':{}}});
+ const events=await pending;assert.equal(events.at(-1),'[DONE]');assert.ok(!events.some(e=>e.includes('model_mismatch')),events.join('\n'));
+ const content=events.filter(e=>e!=='[DONE]').map(e=>JSON.parse(e)).flatMap(c=>c.choices??[]).map(c=>c.delta?.content??'').join('');
+ assert.equal(content,'alias ok');
+});

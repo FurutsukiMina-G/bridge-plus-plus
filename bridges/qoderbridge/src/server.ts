@@ -175,7 +175,8 @@ export async function createBridgeServer(config: Config, options: {
       if (req.method !== 'POST' || url.pathname !== '/v1/chat/completions')
         return await earlyFailure('route', 404);
       const raw = await body(req);
-      const request = ChatRequest.parse(raw);
+      const request:ChatRequest = ChatRequest.parse(raw);
+      request.cleanArguments=config.cleanArguments;
       taskRequest = request;
       const spec = bridgeModel(request.model);
       if (!spec) throw new Error(`Unknown model: ${request.model}`);

@@ -3665,7 +3665,7 @@ var SessionMetrics = class {
         estimated = true;
       }
       if (usage.window) this.window = usage.window;
-      this.requests.push({ ...usage, at: t, turnId: event.turnId ?? null, rate, rateEstimated: estimated, auxiliary: event.data?.auxiliary === true });
+      this.requests.push({ ...usage, at: t, turnId: event.turnId ?? null, rate, rateEstimated: estimated, auxiliary: event.data?.auxiliary === true, estimatedCredits: count(event.eff?.estimatedCredits) });
     } else if (event.type === "native-event" && event.name === "request/context" && count(event.data?.contextWindow)) this.window = event.data.contextWindow;
     else if (event.type === "turn-end") this.segment = null;
   }
@@ -3731,6 +3731,7 @@ var SessionMetrics = class {
     const sum = (key) => rows.every((r) => r[key] !== null) ? rows.reduce((n, r) => n + r[key], 0) : null;
     const known = rows.filter((r) => r.cached !== null && r.input > 0), mainKnown = known.filter((r) => !r.auxiliary), cachedRows = mainKnown.length ? mainKnown : known;
     const priced = rows.filter((r) => r.credits !== null);
+    const est = rows.filter((r) => r.estimatedCredits !== null);
     return {
       requests: rows.length,
       input: sum("input"),
@@ -3738,7 +3739,8 @@ var SessionMetrics = class {
       cacheRatio: cachedRows.length ? cachedRows.reduce((n, r) => n + r.cached, 0) / cachedRows.reduce((n, r) => n + r.input, 0) : null,
       cacheStatus: cachedRows.some((r) => r.cacheStatus === "estimated") ? "estimated" : cachedRows.length ? "reported" : "not_reported",
       credits: priced.length ? priced.reduce((n, r) => n + r.credits, 0) : null,
-      creditsPartial: priced.length > 0 && priced.length < rows.length
+      creditsPartial: priced.length > 0 && priced.length < rows.length,
+      estimatedCredits: est.length ? est.reduce((n, r) => n + r.estimatedCredits, 0) : null
     };
   }
 };
@@ -4209,16 +4211,16 @@ function foldRuns(blocks) {
   return out;
 }
 function foldSummary(run, running2) {
-  const tools = run.filter((b) => b.work.tool).map((b) => b.work.tool), statuses = tools.map((t) => toolStatus(t, running2));
-  const failed = statuses.filter((s) => s === "failed").length, live = tools.findLast((t, i2) => statuses[i2] === "running");
+  const tools2 = run.filter((b) => b.work.tool).map((b) => b.work.tool), statuses = tools2.map((t) => toolStatus(t, running2));
+  const failed = statuses.filter((s) => s === "failed").length, live = tools2.findLast((t, i2) => statuses[i2] === "running");
   const status = live ? "running" : failed ? "failed" : statuses.includes("stopped") ? "stopped" : "done";
-  const title = `${tools.length} \u6B21\u5DE5\u5177\u8C03\u7528`;
+  const title = `${tools2.length} \u6B21\u5DE5\u5177\u8C03\u7528`;
   if (live) {
     const now = toolActivity(live.start ?? live.end);
     return { status, title, detail: now.detail ? `${now.long} \xB7 ${now.detail}` : now.long };
   }
   const counts = /* @__PURE__ */ new Map();
-  for (const t of tools) {
+  for (const t of tools2) {
     const kind = toolActivity(t.start ?? t.end).short;
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
   }
@@ -4352,11 +4354,12 @@ function upstreamHtml(e, count2 = 1, now = Date.now()) {
 }
 function stopLabel(reason) {
   if (!reason) return "";
+  if (reason.code === "EFF_BUDGET_EXHAUSTED") return "\u9884\u7B97\u7528\u5B8C";
   if (reason.kind === "upstream") return upstreamTitle(reason);
   return { cancelled: "\u4F60\u5DF2\u505C\u6B62", runtime: "\u539F\u751F\u8FDB\u7A0B\u4E2D\u65AD", unfinished: "\u6A21\u578B\u6CA1\u6709\u7ED9\u51FA\u7ED3\u679C" }[reason.kind] ?? "";
 }
 function stopNote(reason, shown = /* @__PURE__ */ new Set()) {
-  if (!reason?.message || reason.kind === "cancelled" || shown.has(reason.message)) return "";
+  if (!reason?.message || reason.kind === "cancelled" || reason.code === "EFF_BUDGET_EXHAUSTED" || shown.has(reason.message)) return "";
   const reset = resetText(reason.resetAt);
   return reset ? `${reason.message}\uFF08${reset}\uFF09` : reason.message;
 }
@@ -18956,10 +18959,30 @@ function budgetCheck(raw, { min = 4096, max } = {}) {
   return { ok: true, value, text: `= ${value.toLocaleString()} tokens` };
 }
 
+// app/services/request-economy.mjs
+var ECONOMY_DEFAULTS = Object.freeze({
+  batchRules: true,
+  nudges: true,
+  sanitize: true,
+  truncate: true,
+  shape: true,
+  threshold: 5e4,
+  head: 2e4,
+  tail: 1e4
+});
+var common = { Read: "read", Grep: "search", Glob: "search", Edit: "edit", MultiEdit: "edit", NotebookEdit: "edit", Write: "write", TodoWrite: "plan", TodoList: "plan" };
+var tools = {
+  claude: { ...common, Bash: "cmd", PowerShell: "cmd" },
+  kimi: { ...common, ReadFile: "read", WriteFile: "write", StrReplaceFile: "edit", Shell: "cmd", SetTodoList: "plan" },
+  codex: { apply_patch: "edit", update_plan: "plan" },
+  dsh: { read: "read", grep: "search", glob: "search", edit: "edit", write: "write", pwsh: "cmd", todo: "plan", todo_write: "plan", todowrite: "plan" }
+};
+
 // app/services/startup-preferences.mjs
 var object = (value) => value && typeof value === "object" && !Array.isArray(value);
 var bool = (value, fallback) => typeof value === "boolean" ? value : fallback;
 var DEFAULT_STARTUP_PREFERENCES = Object.freeze({
+  requestEconomy: ECONOMY_DEFAULTS,
   refreshCatalogOnStart: Object.freeze({ qoder: false, workbuddy: false, antigravity: false, services: false }),
   checkEnvironmentsOnStart: false,
   backgroundUpdateChecks: Object.freeze({ app: true, environments: true }),
@@ -18970,6 +18993,7 @@ var DEFAULT_STARTUP_PREFERENCES = Object.freeze({
 var STARTUP_PRESETS = Object.freeze({
   cold: DEFAULT_STARTUP_PREFERENCES,
   balanced: Object.freeze({
+    requestEconomy: ECONOMY_DEFAULTS,
     refreshCatalogOnStart: Object.freeze({ qoder: false, workbuddy: false, antigravity: false, services: false }),
     checkEnvironmentsOnStart: false,
     backgroundUpdateChecks: Object.freeze({ app: true, environments: true }),
@@ -18978,6 +19002,7 @@ var STARTUP_PRESETS = Object.freeze({
     prewarmSources: Object.freeze({ qoder: false, workbuddy: false })
   }),
   warm: Object.freeze({
+    requestEconomy: ECONOMY_DEFAULTS,
     refreshCatalogOnStart: Object.freeze({ qoder: true, workbuddy: true, antigravity: true, services: true }),
     checkEnvironmentsOnStart: true,
     backgroundUpdateChecks: Object.freeze({ app: true, environments: true }),
@@ -18994,6 +19019,7 @@ function normalizeStartupPreferences(value) {
   const workers = object(raw.keepWarmWorkers) ? raw.keepWarmWorkers : {};
   const prewarm = object(raw.prewarmSources) ? raw.prewarmSources : {};
   return {
+    requestEconomy: { ...ECONOMY_DEFAULTS, ...raw.requestEconomy },
     refreshCatalogOnStart: {
       qoder: bool(refresh.qoder, DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.qoder),
       workbuddy: bool(refresh.workbuddy, DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.workbuddy),
@@ -19028,7 +19054,7 @@ var GROUPS = {
   keepWarmWorkers: ["qoder", "workbuddy"],
   prewarmSources: ["qoder", "workbuddy"]
 };
-var TOP_KEYS = /* @__PURE__ */ new Set(["preset", "checkEnvironmentsOnStart", ...Object.keys(GROUPS)]);
+var TOP_KEYS = /* @__PURE__ */ new Set(["preset", "requestEconomy", "checkEnvironmentsOnStart", ...Object.keys(GROUPS)]);
 
 // app/ui/startup.js
 var esc7 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -19080,6 +19106,18 @@ var SECTIONS = [
     ]
   }
 ];
+var ECONOMY_TOGGLES = [
+  { key: "batchRules", title: "\u6279\u91CF\u8C03\u7528\u63D0\u793A", desc: "\u5728\u63D0\u793A\u91CC\u8981\u6C42\u6A21\u578B\u628A\u80FD\u540C\u65F6\u505A\u7684\u8BFB\u3001\u641C\u3001\u6539\u4E00\u6B21\u53D1\u51FA" },
+  { key: "nudges", title: "\u8FDE\u7EED\u5355\u6B21\u64CD\u4F5C\u63D0\u9192", desc: "\u6A21\u578B\u8FDE\u7EED 3 \u6B21\u53EA\u6539\u4E00\u5904\u6216\u53EA\u8BFB\u4E00\u5904\u65F6\uFF0C\u63D0\u9192\u5B83\u628A\u5269\u4E0B\u7684\u4E00\u6B21\u53D1\u51FA" },
+  { key: "sanitize", title: "\u6E05\u7406\u7A7A\u53C2\u6570", desc: '\u53BB\u6389\u5DE5\u5177\u8C03\u7528\u91CC\u7A7A\u5B57\u7B26\u4E32\u7684\u53EF\u9009\u53C2\u6570\uFF08\u907F\u514D Grep \u7684 type:"" \u4E00\u7C7B\u5931\u8D25\uFF09' },
+  { key: "truncate", title: "\u8D85\u5927\u5DE5\u5177\u7ED3\u679C\u622A\u65AD", desc: "\u8D85\u5927\u5DE5\u5177\u7ED3\u679C\u53EA\u4FDD\u7559\u5F00\u5934\u548C\u7ED3\u5C3E" },
+  { key: "shape", title: "\u8BB0\u5F55\u8C03\u7528\u5F62\u6001", desc: "\u8BB0\u5F55\u6BCF\u6B21\u8BF7\u6C42\u7684\u8C03\u7528\u5F62\u6001\uFF0C\u7528\u4E8E\u6548\u7387\u7EDF\u8BA1" }
+];
+var ECONOMY_NUMBERS = [
+  { key: "threshold", label: "\u622A\u65AD\u9608\u503C", unit: "\u5B57\u7B26", fallback: ECONOMY_DEFAULTS.threshold },
+  { key: "head", label: "\u4FDD\u7559\u5F00\u5934", unit: "\u5B57\u7B26", fallback: ECONOMY_DEFAULTS.head },
+  { key: "tail", label: "\u4FDD\u7559\u7ED3\u5C3E", unit: "\u5B57\u7B26", fallback: ECONOMY_DEFAULTS.tail }
+];
 function readPath(prefs, path2) {
   const parts = path2.split(".");
   let current = prefs;
@@ -19092,12 +19130,35 @@ function startupPatchFromPath(path2, enabled) {
   if (parts.length === 2) return { [parts[0]]: { [parts[1]]: enabled === true } };
   throw new Error("\u65E0\u6548\u7684\u542F\u52A8\u914D\u7F6E\u8DEF\u5F84");
 }
+function economyNumberPatch(key, value) {
+  return { requestEconomy: { [key]: value } };
+}
+function startupComparable(prefs) {
+  const { requestEconomy: _ignored, ...rest } = normalizeStartupPreferences(prefs);
+  return JSON.stringify(rest);
+}
 function activeStartupPreset(prefs) {
-  const normalized = JSON.stringify(normalizeStartupPreferences(prefs));
+  const normalized = startupComparable(prefs);
   for (const [id, preset] of Object.entries(STARTUP_PRESETS)) {
-    if (JSON.stringify(normalizeStartupPreferences(preset)) === normalized) return id;
+    if (startupComparable(preset) === normalized) return id;
   }
   return null;
+}
+function requestEconomySectionHtml(rawEconomy) {
+  const eco = { ...ECONOMY_DEFAULTS, ...rawEconomy };
+  const rows = ECONOMY_TOGGLES.map((item) => {
+    const checked = eco[item.key] === true;
+    return `<label class="startup-row"><span class="startup-row-text"><b>${esc7(item.title)}</b><small>${esc7(item.desc)}</small></span><span class="startup-switch"><input type="checkbox" data-startup-toggle="requestEconomy.${esc7(item.key)}" ${checked ? "checked" : ""}><span class="startup-slider" aria-hidden="true"></span></span></label>`;
+  }).join("");
+  const disabled = !eco.truncate;
+  const nums = ECONOMY_NUMBERS.map((item) => {
+    const value = Number.isSafeInteger(eco[item.key]) ? eco[item.key] : item.fallback;
+    return `<label class="economy-num-field${disabled ? " disabled" : ""}"><span>${esc7(item.label)}</span><span class="economy-num-input"><input type="number" min="0" step="1000" data-economy-number="${esc7(item.key)}" value="${esc7(value)}" ${disabled ? "disabled" : ""}><small>${esc7(item.unit)}</small></span></label>`;
+  }).join("");
+  return `<section class="startup-group">
+    <div class="startup-group-head"><h2>\u8BF7\u6C42\u4F18\u5316</h2><p>\u51CF\u5C11\u4E0D\u5FC5\u8981\u7684\u5F80\u8FD4\u4E0E\u4E0A\u4E0B\u6587\u81A8\u80C0\uFF1B\u6539\u52A8\u7ACB\u5373\u4FDD\u5B58\u5E76\u4F5C\u7528\u4E8E\u540E\u7EED\u8BF7\u6C42\u3002</p></div>
+    <div class="startup-list">${rows}<div class="economy-numbers${disabled ? " disabled" : ""}">${nums}</div></div>
+  </section>`;
 }
 function startupSectionsHtml(rawPrefs) {
   const prefs = normalizeStartupPreferences(rawPrefs ?? DEFAULT_STARTUP_PREFERENCES);
@@ -19118,7 +19179,7 @@ function startupSectionsHtml(rawPrefs) {
     ${section.note ? `<div class="startup-note">${icon("info")}<span>${esc7(section.note)}</span></div>` : ""}
   </section>`).join("");
   return `<div class="startup-presets-head"><h2>\u9884\u8BBE\u6A21\u5F0F</h2>${preset ? "" : '<span class="startup-custom-tag">\u81EA\u5B9A\u4E49\u7EC4\u5408</span>'}</div>
-    <div class="startup-presets">${presetCards}</div>${groups}`;
+    <div class="startup-presets">${presetCards}</div>${groups}${requestEconomySectionHtml(prefs.requestEconomy)}`;
 }
 function startupPageHtml(rawPrefs) {
   return `<div class="settings-head"><h1>\u542F\u52A8\u4E0E\u8D44\u6E90</h1><p>\u9009\u62E9\u54EA\u4E9B\u8FD0\u884C\u73AF\u5883\u3001\u6A21\u578B\u6E90\u548C\u540E\u53F0\u4EFB\u52A1\u63D0\u524D\u542F\u52A8\uFF0C\u54EA\u4E9B\u7528\u5230\u65F6\u518D\u542F\u52A8\u3002\u5F00\u5173\u7ACB\u5373\u4FDD\u5B58\uFF1B\u6B63\u5728\u8FD0\u884C\u7684\u4EFB\u52A1\u4E0D\u4F1A\u88AB\u6253\u65AD\u3002</p></div>
@@ -19139,6 +19200,189 @@ function rangeBetween(order, from, to) {
   const a3 = order.indexOf(from), b = order.indexOf(to);
   if (a3 < 0 || b < 0) return to === void 0 ? [] : [to];
   return a3 <= b ? order.slice(a3, b + 1) : order.slice(b, a3 + 1);
+}
+
+// app/ui/eff-view.js
+var SOURCE_LABELS = { workbuddy: "WorkBuddy", qoder: "Qoder", antigravity: "Antigravity" };
+var isNum = (v2) => typeof v2 === "number" && Number.isFinite(v2);
+var isNonNeg = (v2) => isNum(v2) && v2 >= 0;
+var isPos = (v2) => isNum(v2) && v2 > 0;
+function effSourceName(source) {
+  return SOURCE_LABELS[source] ?? (typeof source === "string" && source ? source : "");
+}
+function formatCredits(value) {
+  if (!isNum(value)) return "";
+  if (Math.abs(value) >= 100) return String(Math.round(value));
+  return String(Number(value.toFixed(Math.abs(value) < 10 ? 2 : 1)));
+}
+function formatBudgetNumber(value) {
+  if (!isNum(value)) return "";
+  return String(Number(value.toFixed(2)));
+}
+function formatBalanceAmount(value) {
+  if (!isNum(value)) return "";
+  if (Math.abs(value) >= 1e3 || Number.isInteger(value)) return Math.round(value).toLocaleString("en-US");
+  return Number(value.toFixed(1)).toLocaleString("en-US");
+}
+function parseBudgetInput(raw) {
+  const text3 = String(raw ?? "").trim();
+  if (!text3) return { ok: false, value: null, error: "\u8BF7\u8F93\u5165\u9884\u7B97\u79EF\u5206" };
+  if (!/^\d+(?:\.\d{1,2})?$/.test(text3)) return { ok: false, value: null, error: "\u8BF7\u8F93\u5165\u6B63\u6570\uFF0C\u6700\u591A\u4E24\u4F4D\u5C0F\u6570" };
+  const value = Number(text3);
+  if (!Number.isFinite(value) || value < 1) return { ok: false, value: null, error: "\u9884\u7B97\u6700\u5C0F\u4E3A 1 \u79EF\u5206" };
+  return { ok: true, value, error: null };
+}
+function formatBudgetChip({ mode = "new", preflightBudget = null, draftBudget = void 0, budget = null } = {}) {
+  if (mode === "new") {
+    if (!preflightBudget || preflightBudget.supported !== true) {
+      return { visible: false, text: "", tone: "normal", progress: null, required: false, accentBorder: false, title: "", limitCredits: null, spentCredits: null, remainingCredits: null };
+    }
+    const required2 = preflightBudget.required === true;
+    const fallback = isPos(preflightBudget.defaultCredits) ? preflightBudget.defaultCredits : 300;
+    const credits = draftBudget === void 0 ? required2 ? fallback : null : required2 && draftBudget == null ? fallback : draftBudget;
+    const hasCredits = isPos(credits);
+    const text4 = hasCredits ? `\u9884\u7B97 ${formatBudgetNumber(credits)}` : "\u9884\u7B97 \u4E0D\u9650";
+    const title2 = hasCredits ? `\u672C\u6BB5\u989D\u5EA6 ${formatBudgetNumber(credits)} \u79EF\u5206${required2 ? "\uFF08\u9AD8\u500D\u7387\u6A21\u578B\u5FC5\u8BBE\uFF09" : ""}\uFF0C\u70B9\u51FB\u8C03\u6574` : "\u672A\u8BBE\u9884\u7B97\uFF0C\u70B9\u51FB\u8BBE\u7F6E\u6BCF\u6BB5\u989D\u5EA6";
+    return { visible: true, text: text4, tone: "normal", progress: null, required: required2, accentBorder: required2, title: title2, limitCredits: hasCredits ? credits : null, spentCredits: 0, remainingCredits: hasCredits ? credits : null };
+  }
+  if (!budget || budget.state === "unsupported") {
+    return { visible: false, text: "", tone: "normal", progress: null, required: false, accentBorder: false, title: "", limitCredits: null, spentCredits: null, remainingCredits: null };
+  }
+  const required = budget.required === true;
+  if (budget.state === "unset") {
+    return { visible: true, text: "\u9884\u7B97 \u4E0D\u9650", tone: "normal", progress: null, required, accentBorder: false, title: "\u5F53\u524D\u4F1A\u8BDD\u672A\u8BBE\u9884\u7B97\uFF0C\u70B9\u51FB\u8BBE\u7F6E\u6BCF\u6BB5\u989D\u5EA6", limitCredits: null, spentCredits: null, remainingCredits: null };
+  }
+  const limit = isPos(budget.limitCredits) ? budget.limitCredits : isPos(budget.grantedCredits) ? budget.grantedCredits : null;
+  const granted = isPos(budget.grantedCredits) ? budget.grantedCredits : limit;
+  const rawSpent = isNonNeg(budget.spentCredits) ? budget.spentCredits : 0;
+  const segmentBase = granted != null && limit != null && granted > limit ? granted - limit : 0;
+  const segmentSpent = Math.max(0, rawSpent - segmentBase);
+  const remaining = isNonNeg(budget.remainingCredits) ? budget.remainingCredits : granted != null ? Math.max(0, granted - rawSpent) : limit != null ? Math.max(0, limit - segmentSpent) : 0;
+  const unknown = isPos(budget.coverage?.unknownRequests) ? Math.round(budget.coverage.unknownRequests) : 0;
+  const baseTitle = limit != null ? `\u672C\u6BB5\u989D\u5EA6 ${formatBudgetNumber(limit)} \u79EF\u5206 \xB7 \u5DF2\u7528 ${formatCredits(segmentSpent)}\uFF08\u4F30\u7B97\uFF09 \xB7 \u5269\u4F59 ${formatCredits(remaining)}` : `\u5DF2\u7528 ${formatCredits(segmentSpent)}\uFF08\u4F30\u7B97\uFF09`;
+  const title = unknown > 0 ? `${baseTitle}
+\u6709 ${unknown} \u4E2A\u8BF7\u6C42\u65E0\u6CD5\u8BA1\u4EF7\uFF0C\u5B9E\u9645\u53EF\u80FD\u66F4\u591A` : baseTitle;
+  if (budget.state === "exhausted") {
+    return { visible: true, text: "\u9884\u7B97\u5DF2\u7528\u5B8C", tone: "red", progress: 1, required, accentBorder: false, title, limitCredits: limit, spentCredits: segmentSpent, remainingCredits: 0 };
+  }
+  const ratio = limit ? segmentSpent / limit : 0;
+  const tone = ratio >= 1 ? "red" : ratio >= 0.8 ? "amber" : "normal";
+  const progress = Math.max(0, Math.min(1, ratio));
+  const text3 = limit != null ? `\u5DF2\u7528 ${formatCredits(segmentSpent)} / ${formatBudgetNumber(limit)}` : `\u5DF2\u7528 ${formatCredits(segmentSpent)}`;
+  return { visible: true, text: text3, tone, progress, required, accentBorder: false, title, limitCredits: limit, spentCredits: segmentSpent, remainingCredits: remaining };
+}
+function formatPreflightLine(preflight) {
+  if (!preflight || preflight.needsModelSelection) return "";
+  const parts = [];
+  const est = preflight.estimate;
+  if (est?.status === "ok" && isNonNeg(est.lowCredits) && isNonNeg(est.highCredits)) {
+    const low = formatCredits(est.lowCredits), high = formatCredits(est.highCredits);
+    const range = low === high ? low : `${low}\u2013${high}`;
+    const samples = isPos(est.samples) ? Math.round(est.samples) : null;
+    const basis = est.basis === "tier" ? "\u540C\u4EF7\u4F4D" : "\u540C\u6A21\u578B\u540C\u73AF\u5883";
+    const note = samples != null ? `\uFF08${basis} ${samples} \u8F6E\uFF09` : "";
+    parts.push(`\u9884\u8BA1\u6BCF\u8F6E ${range} \u79EF\u5206${note}`);
+  } else if (est?.status === "no_data") {
+    parts.push("\u6682\u65E0\u5386\u53F2\u53EF\u9884\u4F30");
+  }
+  const bal = preflight.balance;
+  if (bal && bal.state !== "not_applicable") {
+    const src = effSourceName(bal.source);
+    if (bal.state === "unavailable") {
+      parts.push(src ? `${src} \u4F59\u989D\u672A\u77E5` : "\u4F59\u989D\u672A\u77E5");
+    } else if (isNum(bal.amount)) {
+      parts.push(`${src ? `${src} ` : ""}\u4F59\u989D ${formatBalanceAmount(bal.amount)}`);
+    }
+  }
+  return parts.join(" \xB7 ");
+}
+function formatBudgetExhaustedBanner(budget) {
+  if (!budget || budget.state !== "exhausted") return { visible: false, text: "", continueLabel: "", limitCredits: null };
+  const limit = isPos(budget.limitCredits) ? budget.limitCredits : isPos(budget.grantedCredits) ? budget.grantedCredits : null;
+  const limitText = limit != null ? formatBudgetNumber(limit) : null;
+  return {
+    visible: true,
+    text: limitText ? `\u672C\u6BB5\u9884\u7B97 ${limitText} \u79EF\u5206\u5DF2\u7528\u5B8C\uFF0C\u672C\u8F6E\u5DF2\u505C\u4E0B\u3002` : "\u672C\u6BB5\u9884\u7B97\u5DF2\u7528\u5B8C\uFF0C\u672C\u8F6E\u5DF2\u505C\u4E0B\u3002",
+    continueLabel: limitText ? `\u7EE7\u7EED\uFF08\u518D\u7ED9 ${limitText}\uFF09` : "\u7EE7\u7EED",
+    limitCredits: limit
+  };
+}
+function formatRateAlert(payload) {
+  const rate = payload?.creditsPerMinute;
+  if (!isNum(rate)) return "";
+  const minutes = isPos(payload?.windowMs) ? Math.round(payload.windowMs / 6e4) : 10;
+  return `\u79EF\u5206\u6D88\u8017\u8F83\u5FEB\uFF1A\u6700\u8FD1 ${minutes} \u5206\u949F\u5E73\u5747 ${rate.toFixed(1)} \u79EF\u5206/\u5206\u949F`;
+}
+function isLowBalanceConfirmation(result) {
+  return !!result && typeof result === "object" && result.status === "confirmation_required" && result.code === "EFF_LOW_BALANCE";
+}
+function formatLowBalanceDialog(result, modelName2) {
+  const threshold = isPos(result?.threshold) ? result.threshold : 500;
+  const source = effSourceName(result?.source) || "\u8D26\u6237";
+  const balance = isNum(result?.balance) ? formatBalanceAmount(result.balance) : "\u672A\u77E5";
+  const model = modelName2 || result?.modelName || result?.modelKey || "\u5F53\u524D\u6A21\u578B";
+  return {
+    title: `\u4F59\u989D\u4F4E\u4E8E ${formatBalanceAmount(threshold)}`,
+    body: `${source} \u4F59\u989D\u53EA\u5269 ${balance} \u79EF\u5206\u3002\u4ECD\u8981\u7528 ${model} \u53D1\u9001\u5417\uFF1F`,
+    cancelText: "\u53D6\u6D88",
+    confirmText: "\u4ECD\u7136\u53D1\u9001"
+  };
+}
+function formatTurnEstimatedCredits(reportedCredits, estimatedCredits) {
+  if (reportedCredits != null || !isNonNeg(estimatedCredits)) return "";
+  return `\u2248\u4F30\u7B97 ${formatCredits(estimatedCredits)} \u79EF\u5206`;
+}
+var EFF_TOOLTIPS = {
+  calls: "\u6BCF\u8BF7\u6C42\u8C03\u7528\u6570\uFF1A\u5E73\u5747\u6BCF\u6B21\u4E3B\u8BF7\u6C42\u53D1\u51FA\u7684\u5DE5\u5177\u8C03\u7528\u6B21\u6570\uFF0C\u8D8A\u9AD8\u8BF4\u660E\u5408\u5E76\u5EA6\u8D8A\u597D\u3002",
+  singleEdit: "\u8FDE\u7EED\u5355\u6539\uFF1A\u76F8\u90BB\u4E24\u6B21\u4E3B\u56DE\u590D\u90FD\u53EA\u505A\u5355\u6B21\u7F16\u8F91\u7684\u6BD4\u4F8B\uFF0C\u8D85\u8FC7 30% \u65F6\u6807\u4E3A\u7425\u73C0\u8272\u63D0\u9192\u3002",
+  avgContext: "\u5E73\u5747\u4E0A\u4E0B\u6587\uFF1A\u672C\u4F1A\u8BDD\u4E3B\u8BF7\u6C42\u7684\u5E73\u5747\u8F93\u5165\u4E0A\u4E0B\u6587\u5927\u5C0F\uFF08\u542B\u7F13\u5B58\uFF09\u3002",
+  maxContext: "\u5CF0\u503C\uFF1A\u672C\u4F1A\u8BDD\u5355\u6B21\u4E3B\u8BF7\u6C42\u8FBE\u5230\u7684\u6700\u5927\u8F93\u5165\u4E0A\u4E0B\u6587\u3002",
+  credits: "\u4F30\u7B97\u79EF\u5206\uFF1A\u6309\u6A21\u578B\u500D\u7387\u548C\u5F53\u524D\u8D39\u7387\u4F30\u7B97\u7684\u4F1A\u8BDD\u603B\u6D88\u8017\u53CA\u5E73\u5747\u6BCF\u8BF7\u6C42\u6D88\u8017\u3002",
+  nudges: "\u63D0\u793A\u6B21\u6570\uFF1A\u68C0\u6D4B\u5230\u8FDE\u7EED\u5355\u6B21\u64CD\u4F5C\u6216\u91CD\u590D\u5931\u8D25\u65F6\uFF0C\u5411\u6A21\u578B\u6CE8\u5165\u5408\u5E76\u63D0\u9192\u7684\u6B21\u6570\u3002",
+  truncated: "\u622A\u65AD\u5B57\u6570\uFF1A\u8D85\u5927\u5DE5\u5177\u7ED3\u679C\u7701\u7565\u4E2D\u95F4\u5185\u5BB9\u540E\u7D2F\u8BA1\u7701\u4E0B\u7684\u5B57\u7B26\u6570\u3002"
+};
+function formatEfficiencyLine(stats) {
+  if (!stats || typeof stats !== "object") return null;
+  const segments = [];
+  if (isNum(stats.avgCallsPerMainRequest)) {
+    segments.push({ key: "calls", text: `\u6BCF\u8BF7\u6C42 ${stats.avgCallsPerMainRequest.toFixed(1)} \u4E2A\u8C03\u7528`, warn: false });
+  }
+  if (isNum(stats.consecutiveSingleEditRatio)) {
+    segments.push({
+      key: "singleEdit",
+      text: `\u8FDE\u7EED\u5355\u6539 ${Math.round(stats.consecutiveSingleEditRatio * 100)}%`,
+      warn: stats.consecutiveSingleEditRatio > 0.3
+    });
+  }
+  if (isNonNeg(stats.avgContextTokens)) {
+    segments.push({ key: "avgContext", text: `\u5E73\u5747\u4E0A\u4E0B\u6587 ${compactTokens2(stats.avgContextTokens)}`, warn: false });
+  }
+  if (isNonNeg(stats.maxContextTokens)) {
+    segments.push({ key: "maxContext", text: `\u5CF0\u503C ${compactTokens2(stats.maxContextTokens)}`, warn: false });
+  }
+  if (isNonNeg(stats.estimatedCredits)) {
+    const per = isNonNeg(stats.creditsPerRequest) ? `\uFF08${formatCredits(stats.creditsPerRequest)}/\u8BF7\u6C42\uFF09` : "";
+    segments.push({ key: "credits", text: `\u4F30\u7B97 ${formatCredits(stats.estimatedCredits)} \u79EF\u5206${per}`, warn: false });
+  }
+  if (isPos(stats.nudgeCount)) {
+    segments.push({ key: "nudges", text: `\u63D0\u793A ${Math.round(stats.nudgeCount)} \u6B21`, warn: false });
+  }
+  if (isPos(stats.truncatedChars)) {
+    segments.push({ key: "truncated", text: `\u622A\u65AD ${compactTokens2(stats.truncatedChars)} \u5B57`, warn: false });
+  }
+  if (!segments.length) return null;
+  const text3 = segments.map((s) => s.text).join(" \xB7 ");
+  const tooltip = segments.map((s) => EFF_TOOLTIPS[s.key]).join("\n");
+  return { segments, text: text3, fullText: `\u6548\u7387 ${text3}`, tooltip };
+}
+function effErrorMessage(error, context = "") {
+  const code = error?.code;
+  if (code === "EFF_SESSION_BUSY") {
+    return context === "continue" ? "\u4E0A\u4E00\u8F6E\u8FD8\u5728\u6536\u5C3E\uFF0C\u7A0D\u540E\u518D\u70B9" : "\u8FD0\u884C\u4E2D\u4E0D\u80FD\u6539\u989D\u5EA6\uFF0C\u672C\u8F6E\u7ED3\u675F\u540E\u518D\u6539";
+  }
+  if (code === "EFF_RESUME_UNAVAILABLE") return "\u8FD9\u4E2A\u4F1A\u8BDD\u7684\u4E0A\u4E0B\u6587\u5DF2\u7ECF\u7EED\u4E0D\u4E0A\uFF0C\u8BF7\u65B0\u5F00\u4F1A\u8BDD";
+  if (code === "EFF_BUDGET_REQUIRED") return "\u8FD9\u4E2A\u6A21\u578B\u500D\u7387\u8F83\u9AD8\uFF0C\u5FC5\u987B\u8BBE\u9884\u7B97";
+  return error?.message || "\u64CD\u4F5C\u5931\u8D25";
 }
 
 // app/ui/app.js
@@ -19165,6 +19409,8 @@ var state = {
   contextTokens: null,
   contextBudget: null,
   nativeModel: "",
+  preflight: null,
+  draftBudget: void 0,
   tree: /* @__PURE__ */ new Map(),
   expanded: /* @__PURE__ */ new Set(),
   file: null,
@@ -19195,6 +19441,12 @@ var activity = new ActivityTracker();
 var stopping = /* @__PURE__ */ new Set();
 var nativeCatalog = /* @__PURE__ */ new Map();
 var showAll = /* @__PURE__ */ new Set();
+var effSessions = /* @__PURE__ */ new Map();
+var rateAlertSessions = /* @__PURE__ */ new Set();
+var effOf = (id) => {
+  if (!effSessions.has(id)) effSessions.set(id, { budget: null, sessionStats: null, turnStats: /* @__PURE__ */ new Map() });
+  return effSessions.get(id);
+};
 var olderOpen = /* @__PURE__ */ new Set();
 var selected = /* @__PURE__ */ new Set();
 var selectAnchor = null;
@@ -19216,6 +19468,9 @@ var toastTimer;
 var chatTimer;
 var refreshTimer;
 var tickTimer;
+var preflightTimer = null;
+var preflightSeq = 0;
+var lastPreflightKey = null;
 var sessionEpoch = 0;
 var fileEpoch = 0;
 var rightEpoch = 0;
@@ -19258,12 +19513,15 @@ async function call(method, args = {}) {
   }
   return result.value;
 }
-function toast(text3, error = false) {
+function toast(text3, option = false) {
   clearTimeout(toastTimer);
   const el = $2("#toast");
-  el.innerHTML = `${icon(error ? "alert" : "check")}<span>${esc8(text3)}</span>`;
-  el.className = `toast${error ? " error" : ""}`;
-  toastTimer = setTimeout(() => el.classList.add("hidden"), error ? 7e3 : Math.max(3600, text3.length * 110));
+  const opts = typeof option === "object" && option ? option : { error: option === true };
+  const error = opts.error === true, warn = opts.warn === true;
+  el.innerHTML = `${icon(error || warn ? "alert" : "check")}<span>${esc8(text3)}</span>`;
+  el.className = `toast${error ? " error" : warn ? " warn" : ""}`;
+  const duration = Number.isFinite(opts.duration) ? opts.duration : error ? 7e3 : Math.max(3600, text3.length * 110);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), duration);
 }
 async function action(fn) {
   try {
@@ -19422,6 +19680,7 @@ function selectModel(key) {
   if (key === "native") {
     const defaults2 = saved["native:" + state.runtimeId] ?? (saved.native?.runtimeId === state.runtimeId ? saved.native : null);
     Object.assign(state, { reasoning: defaults2?.reasoning ?? "", contextTokens: null, contextBudget: null, nativeModel: defaults2?.nativeModel ?? "" });
+    schedulePreflight();
     return;
   }
   const defaults = saved[key];
@@ -19429,6 +19688,7 @@ function selectModel(key) {
   state.contextTokens = model?.contexts.some((c) => c.tokens === defaults?.contextTokens) ? defaults.contextTokens : defaultContext(model);
   state.contextBudget = validBudget(model, defaults?.contextBudget, state.contextTokens) ? defaults.contextBudget : null;
   state.nativeModel = model?.boundRuntime ? model.id : "";
+  schedulePreflight();
 }
 function selectRuntime(runtimeId) {
   if (!usable(runtime(runtimeId))) {
@@ -19446,11 +19706,15 @@ function selectRuntime(runtimeId) {
   if (current && current !== "native" && compatible(runtimeId, currentModel())) {
     ui.models = { ...ui.models, [runtimeId]: current };
     saveUi();
+    schedulePreflight();
     return true;
   }
   const key = fallbackModel(runtimeId);
   if (key) selectModel(key);
-  else state.modelKey = null;
+  else {
+    state.modelKey = null;
+    schedulePreflight();
+  }
   return true;
 }
 function modelLabel(selection, model) {
@@ -19542,7 +19806,7 @@ function renderSidebarFrame() {
 function sessionRow(s) {
   return `<button class="session-row${s.id === state.sessionId ? " active" : ""}${selected.has(s.id) ? " selected" : ""}" data-session="${s.id}" aria-selected="${selected.has(s.id)}" title="${esc8(s.title)}${s.lastFailure?.message ? `
 \u4E0A\u4E00\u8F6E\u4E2D\u65AD\uFF1A${esc8(s.lastFailure.message)}` : ""}">
-    <span class="dot ${esc8(s.status)}"></span><span class="session-title">${esc8(s.title)}</span>
+    <span class="dot ${esc8(s.status)}"></span><span class="session-title">${esc8(s.title)}</span>${rateAlertSessions.has(s.id) ? '<span class="rate-alert-dot" title="\u79EF\u5206\u6D88\u8017\u8F83\u5FEB" aria-label="\u79EF\u5206\u6D88\u8017\u8F83\u5FEB"></span>' : ""}
     <span class="session-meta">${esc8(runtime(s.runtimeId)?.short ?? s.runtimeId)} \xB7 ${busy(s) ? `<span class="session-activity" data-activity="${s.id}">${esc8(activityOf(s).short)}</span>` : ago2(s.updatedAt)}</span>
     <span class="row-action" data-archive="${s.id}" title="\u5F52\u6863">${icon("archive")}</span></button>`;
 }
@@ -19623,6 +19887,10 @@ async function deleteSessions(ids, { fromSelection = false } = {}) {
     selected.clear();
     selectAnchor = null;
   } else for (const id of gone) selected.delete(id);
+  for (const id of gone) {
+    effSessions.delete(id);
+    rateAlertSessions.delete(id);
+  }
   if (gone.has(state.sessionId)) {
     state.sessionId = null;
     state.events = [];
@@ -19647,7 +19915,11 @@ function archiveSessions(ids) {
     return;
   }
   modal(`\u5F52\u6863 ${ok.length} \u4E2A\u4F1A\u8BDD`, `<p>\u8FD9\u4E9B\u4F1A\u8BDD\u4F1A\u4ECE\u5217\u8868\u4E2D\u9690\u85CF\uFF0C\u4F1A\u8BDD\u8BB0\u5F55\u4ECD\u4FDD\u7559\u5728\u5DE5\u4F5C\u533A\u6570\u636E\u76EE\u5F55\u91CC\uFF1B\u4EE5\u540E\u53EF\u4EE5\u5728 \u8BBE\u7F6E \u203A \u901A\u7528 \u91CC\u4E00\u5E76\u5220\u9664\u3002</p>`, async () => {
-    for (const s of ok) await call("session:archive", { sessionId: s.id });
+    for (const s of ok) {
+      await call("session:archive", { sessionId: s.id });
+      effSessions.delete(s.id);
+      rateAlertSessions.delete(s.id);
+    }
     if (ok.some((s) => s.id === state.sessionId)) {
       state.sessionId = null;
       state.events = [];
@@ -19705,7 +19977,7 @@ function autosize(el) {
 function mountComposer() {
   const slot = $2(".composer-slot");
   if (!slot) return;
-  slot.innerHTML = `<div class="composer${session() ? "" : " centered"}"><div id="composer-banner"></div><div class="queue-strip" id="queue-strip" hidden></div><div class="composer-box"><div class="slash-menu" id="slash-menu" hidden></div><div class="attach-tray" id="attach-tray" hidden></div><textarea id="prompt" rows="1" aria-label="\u4EFB\u52A1" spellcheck="false"></textarea><div class="composer-row" id="composer-controls"></div><div class="drop-hint" id="drop-hint" hidden></div></div><div class="composer-footer" id="composer-footer"></div></div>`;
+  slot.innerHTML = `<div class="composer${session() ? "" : " centered"}"><div id="composer-banner"></div><div class="queue-strip" id="queue-strip" hidden></div><div class="composer-box"><div class="slash-menu" id="slash-menu" hidden></div><div class="attach-tray" id="attach-tray" hidden></div><textarea id="prompt" rows="1" aria-label="\u4EFB\u52A1" spellcheck="false"></textarea><div class="composer-row" id="composer-controls"></div><div class="composer-preflight" id="composer-preflight" hidden></div><div class="drop-hint" id="drop-hint" hidden></div></div><div class="composer-footer" id="composer-footer"></div></div>`;
   const prompt = $2("#prompt");
   prompt.value = state.draft;
   prompt.addEventListener("input", (e) => {
@@ -19751,6 +20023,7 @@ function mountComposer() {
     void addFiles(files);
   });
   renderComposerControls();
+  renderPreflight();
   renderBanner();
   renderFooter();
   renderTray();
@@ -19923,9 +20196,7 @@ async function sendQueuedNow() {
   for (const q2 of [...s.queue]) items.push(await dequeue(s, q2.id));
   const text3 = items.map((x2) => x2.text).filter(Boolean).join("\n\n"), attachments = items.flatMap((x2) => x2.attachments ?? []);
   const now = session(), delivery = busy(now) ? "queue" : void 0;
-  try {
-    await call("session:prompt", { sessionId: s.id, text: text3, ...attachments.length ? { attachments: attachments.map((a3) => a3.id) } : {}, ...delivery ? { delivery } : {} });
-  } catch (error) {
+  const restore = () => {
     const key = attachKey();
     state.draft = [state.draft.trim(), text3].filter(Boolean).join("\n");
     for (const a3 of attachments) pending.add(key, { status: "ready", name: a3.name, kind: a3.kind, size: a3.size, attachment: a3 });
@@ -19936,6 +20207,15 @@ async function sendQueuedNow() {
     }
     renderTray();
     syncDraftMark();
+  };
+  try {
+    const res = await callWithLowBalanceConfirm("session:prompt", { sessionId: s.id, text: text3, ...attachments.length ? { attachments: attachments.map((a3) => a3.id) } : {}, ...delivery ? { delivery } : {} }, modelOf(s.selection)?.name ?? s.selection?.modelKey);
+    if (res.cancelled) {
+      restore();
+      return;
+    }
+  } catch (error) {
+    restore();
     throw error;
   }
   await snapshot();
@@ -20090,15 +20370,157 @@ function renderComposerControls() {
   const chipTitle = modelTitle(selection, model, !!s) + (s?.selectionNext ? `
 \u5DF2\u6392\u961F\uFF08\u672C\u8F6E\u7ED3\u675F\u540E\u5E94\u7528\uFF09\uFF1A${paramsText(s.selectionNext)}` : "");
   const modelChip = `<button class="chip-btn model-chip${s?.selectionNext ? " has-queued" : ""}" id="model-chip" data-value="${esc8(selection.modelKey ?? "")}" title="${esc8(chipTitle)}">${icon("layers")}<span class="chip-text">${modelLabel(selection, model)}</span>${s?.selectionNext ? `<span class="queued-dot" aria-label="\u53C2\u6570\u4FEE\u6539\u5DF2\u6392\u961F"></span>` : ""}${icon("chevronDown", "caret")}</button>`;
+  const budgetChip = budgetChipHtml(s);
   const permChip = permissionChipHtml(s, env);
   const waiting = !running2 && !!env?.checking;
   const choice = running2 && s.interject?.steer === true ? `<div class="delivery-seg" role="radiogroup" aria-label="\u8FD0\u884C\u4E2D\u53D1\u9001\u65B9\u5F0F"><button role="radio" aria-checked="${steer}" class="${steer ? "on" : ""}" data-delivery="steer" title="\u63D2\u8FDB\u6B63\u5728\u8FD0\u884C\u7684\u8FD9\u4E00\u8F6E\uFF0C\u6A21\u578B\u4E0B\u4E00\u6B65\u5C31\u80FD\u770B\u5230">\u63D2\u8BDD</button><button role="radio" aria-checked="${!steer}" class="${steer ? "" : "on"}" data-delivery="queue" title="\u7B49\u8FD9\u4E00\u8F6E\u7ED3\u675F\u540E\u518D\u53D1\u9001">\u6392\u961F</button></div>` : "";
   const actions = running2 ? `<div class="run-actions">${choice}<button class="send stop" id="stop-run" title="\u505C\u6B62\u672C\u8F6E" aria-label="\u505C\u6B62\u672C\u8F6E">${icon("stop")}</button><button class="send run-send" id="send" title="${esc8(sendTitle(s))}" aria-label="${steer ? "\u63D2\u8BDD" : "\u6392\u961F"}">${icon("arrowUp")}</button></div>` : `<button class="send" id="send" title="${waiting ? "\u6B63\u5728\u68C0\u6D4B\u8FD0\u884C\u73AF\u5883\uFF0C\u7A0D\u7B49\u51E0\u79D2" : "\u53D1\u9001 (Enter)"}" aria-label="\u53D1\u9001" ${p && envOk && !waiting ? "" : "disabled"}>${icon("arrowUp")}</button>`;
-  el.innerHTML = `<div class="composer-left">${attachButtonHtml()}${folder}${envChip}<span class="chip-sep">${icon("chevronRight")}</span>${modelChip}${permChip}</div>${actions}`;
+  el.innerHTML = `<div class="composer-left">${attachButtonHtml()}${folder}${envChip}<span class="chip-sep">${icon("chevronRight")}</span>${modelChip}${budgetChip}${permChip}</div>${actions}`;
   $2(".composer-box")?.classList.toggle("running", running2);
   syncDraftMark();
   renderQueue();
   if (menu && !$2("#popover").classList.contains("hidden")) placeMenu();
+}
+function budgetChipState(s) {
+  if (s) {
+    const raw = effSessions.get(s.id)?.budget;
+    const m = modelOf(s.selection);
+    const budget = raw ? { ...raw, required: raw.required === true || Number(m?.pricing?.base) >= 0.5 } : null;
+    return formatBudgetChip({ mode: "session", budget });
+  }
+  return formatBudgetChip({ mode: "new", preflightBudget: state.preflight?.budget, draftBudget: state.draftBudget });
+}
+function budgetChipHtml(s) {
+  const chip = budgetChipState(s);
+  if (!chip.visible) return "";
+  const cls = ["chip-btn", "budget-chip", chip.accentBorder ? "required" : "", chip.tone !== "normal" ? chip.tone : ""].filter(Boolean).join(" ");
+  const bar = chip.progress != null ? `<span class="budget-bar" aria-hidden="true"><i style="width:${Math.round(chip.progress * 100)}%"></i></span>` : "";
+  return `<button class="${cls}" id="budget-chip" title="${esc8(chip.title)}"><span class="chip-text">${esc8(chip.text)}</span>${bar}</button>`;
+}
+function budgetMenuHtml() {
+  const s = session(), chip = budgetChipState(s);
+  const current = chip.limitCredits ?? (s ? 300 : state.preflight?.budget?.defaultCredits ?? 300);
+  const required = chip.required === true;
+  return `<div class="menu-label">\u79EF\u5206\u9884\u7B97</div><div class="budget-pop-body">
+    <input id="eff-budget-input" class="budget-pop-input" type="number" step="50" min="1" placeholder="\u4F8B\u5982 300" value="${esc8(current ?? "")}" autocomplete="off">
+    <div class="budget-pop-hint">\u5230\u4E0A\u9650\u65F6\u505C\u4E0B\u672C\u8F6E\uFF1B\u70B9\u7EE7\u7EED\u518D\u7ED9\u4E00\u6BB5\u540C\u6837\u7684\u989D\u5EA6</div>
+    ${required ? '<div class="budget-pop-note">\u8FD9\u4E2A\u6A21\u578B\u500D\u7387\u8F83\u9AD8\uFF0C\u5FC5\u987B\u8BBE\u9884\u7B97</div>' : ""}
+    <div class="budget-pop-actions"><button class="btn sm" id="eff-budget-unset" ${required ? "disabled" : ""}>\u4E0D\u8BBE\u9884\u7B97</button><button class="btn primary sm" id="eff-budget-save">\u4FDD\u5B58</button></div>
+  </div>`;
+}
+async function saveBudgetFromMenu(unset = false) {
+  const s = session(), chip = budgetChipState(s);
+  if (unset && chip.required) {
+    toast("\u8FD9\u4E2A\u6A21\u578B\u500D\u7387\u8F83\u9AD8\uFF0C\u5FC5\u987B\u8BBE\u9884\u7B97", true);
+    return;
+  }
+  let value = null;
+  if (!unset) {
+    const parsed = parseBudgetInput($2("#eff-budget-input")?.value);
+    if (!parsed.ok) {
+      toast(parsed.error, true);
+      return;
+    }
+    value = parsed.value;
+  }
+  if (!s) {
+    state.draftBudget = value;
+    closeMenu();
+    renderComposerControls();
+    return;
+  }
+  try {
+    const updated = await call("session:eff-set-budget", { sessionId: s.id, limitCredits: value });
+    effOf(s.id).budget = updated;
+    closeMenu();
+    renderComposerControls();
+    renderBanner();
+  } catch (error) {
+    toast(effErrorMessage(error, "budget"), true);
+  }
+}
+function renderPreflight() {
+  const el = $2("#composer-preflight");
+  if (!el) return;
+  if (session()) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  const text3 = formatPreflightLine(state.preflight);
+  el.hidden = !text3;
+  el.textContent = text3;
+}
+function schedulePreflight(force = false) {
+  if (session()) {
+    clearTimeout(preflightTimer);
+    preflightTimer = null;
+    return;
+  }
+  const runtimeId = state.runtimeId, modelKey = state.modelKey;
+  const key = `${runtimeId ?? ""}|${modelKey ?? ""}`;
+  if (!force && key === lastPreflightKey) return;
+  lastPreflightKey = key;
+  clearTimeout(preflightTimer);
+  if (!runtimeId) {
+    state.preflight = null;
+    renderComposerControls();
+    renderPreflight();
+    return;
+  }
+  const seq = ++preflightSeq;
+  preflightTimer = setTimeout(async () => {
+    preflightTimer = null;
+    if (session() || seq !== preflightSeq) return;
+    try {
+      const res = await call("session:eff-preflight", { ...modelKey ? { modelKey } : {}, runtimeId });
+      if (session() || seq !== preflightSeq || state.runtimeId !== runtimeId || state.modelKey !== modelKey) return;
+      state.preflight = res ?? null;
+    } catch {
+      if (session() || seq !== preflightSeq) return;
+      state.preflight = null;
+    }
+    renderComposerControls();
+    renderPreflight();
+  }, 300);
+}
+async function loadSessionEff(id, token) {
+  try {
+    const res = await call("session:eff-read", { sessionId: id });
+    if (!res) return;
+    const entry = effOf(id);
+    if (res.budget !== void 0) entry.budget = res.budget;
+    if (res.session !== void 0) entry.sessionStats = res.session;
+    if (res.lastTurn?.turnId && res.lastTurn.stats) entry.turnStats.set(res.lastTurn.turnId, res.lastTurn.stats);
+    if (token === sessionEpoch && state.sessionId === id) {
+      renderComposerControls();
+      renderBanner();
+      scheduleChat();
+    }
+  } catch {
+  }
+}
+async function continueBudget(button) {
+  const s = session();
+  if (!s) return;
+  if (button) button.disabled = true;
+  try {
+    const modelName2 = modelOf(s.selection)?.name ?? s.selection?.modelKey;
+    const res = await callWithLowBalanceConfirm("session:eff-continue", { sessionId: s.id }, modelName2);
+    if (res.cancelled) return;
+    const entry = effOf(s.id);
+    entry.budget = res.value?.budget ?? (entry.budget ? { ...entry.budget, state: "active" } : null);
+    await snapshot();
+    if (state.sessionId === s.id) {
+      renderComposerControls();
+      renderBanner();
+      renderFooter();
+    }
+  } catch (error) {
+    toast(effErrorMessage(error, "continue"), true);
+  } finally {
+    if (button) button.disabled = false;
+  }
 }
 var permissionIcons = { ask: "shield", "auto-review": "shieldCheck", auto: "zap", readonly: "lock" };
 var permissionScopes = { "exec-json": "\u539F\u751F\u6A21\u578B", "app-server": "\u7B2C\u4E09\u65B9\u6A21\u578B" };
@@ -20202,8 +20624,10 @@ function renderBanner() {
   }
   const limit = s && !busy(s) ? limitNotice(s.lastFailure) : "";
   if (limit) notes.push(limit);
+  const exhausted = s ? formatBudgetExhaustedBanner(effSessions.get(s.id)?.budget) : { visible: false };
+  const exhaustedBanner = exhausted.visible ? `<div class="banner warn" id="eff-budget-banner">${icon("alert")}<span>${esc8(exhausted.text)}</span><span class="banner-actions"><button class="btn primary sm" id="eff-continue-budget">${esc8(exhausted.continueLabel)}</button><button class="btn sm" id="eff-adjust-budget">\u8C03\u6574\u989D\u5EA6</button></span></div>` : "";
   const queued = s?.selectionNext ? `<div class="banner" id="queued-params-banner">${icon("clock")}<span>\u53C2\u6570\u4FEE\u6539\u5DF2\u6392\u961F\uFF1A${esc8(paramsText(s.selectionNext))}\uFF0C\u672C\u8F6E\u7ED3\u675F\u540E\u81EA\u52A8\u5E94\u7528\u3002</span><span class="banner-actions"><button class="btn sm" id="cancel-queued-params">\u53D6\u6D88</button></span></div>` : "";
-  el.innerHTML = queued + notes.map((text3) => `<div class="banner">${icon("info")}<span>${esc8(text3)}</span></div>`).join("");
+  el.innerHTML = exhaustedBanner + queued + notes.map((text3) => `<div class="banner">${icon("info")}<span>${esc8(text3)}</span></div>`).join("");
 }
 function ringSvg(ratio) {
   const r = 8.5, c = 2 * Math.PI * r, level = ratio == null ? "none" : ratio >= 0.85 ? "high" : ratio >= 0.6 ? "mid" : "low";
@@ -20416,6 +20840,11 @@ function turnEndBlock(e) {
   if (t?.output != null) parts.push(`\u8F93\u51FA ${compact(t.output)}`);
   if (t?.cacheRatio != null) parts.push(`\u7F13\u5B58 ${t.cacheStatus === "estimated" ? "\u2248" : ""}${pct(t.cacheRatio)}`);
   if (t?.credits != null) parts.push(`\u79EF\u5206 ${t.creditsPartial ? "\u2265" : ""}${creditText(t.credits)}`);
+  else {
+    const estCredits = effSessions.get(state.sessionId)?.turnStats?.get(e.turnId)?.estimatedCredits ?? t?.estimatedCredits;
+    const estText = formatTurnEstimatedCredits(t?.credits, estCredits);
+    if (estText) parts.push(estText);
+  }
   parts.push(...turnExtras(e.stats));
   return `<div class="turn-end ${esc8(e.status)}"><span>${parts.map(esc8).join(" \xB7 ")}</span></div>`;
 }
@@ -20430,6 +20859,12 @@ function sessionTotalHtml(total) {
   ];
   const tip = "\u8FD9\u4E2A\u4F1A\u8BDD\u5230\u672C\u8F6E\u7ED3\u675F\u4E3A\u6B62\u7684\u5168\u90E8\u8BF7\u6C42\uFF0C\u5305\u62EC\u81EA\u52A8\u5BA1\u67E5\u3001\u6807\u9898\u3001\u957F\u671F\u8981\u6C42\u8BC6\u522B\u8FD9\u4E9B\u8F85\u52A9\u8BF7\u6C42\u3002\u79EF\u5206\u662F Qoder \u6309\u8BF7\u6C42\u56DE\u62A5\u7684\u5B9E\u9645\u6263\u5206\uFF08\u5DF2\u542B\u6298\u6263\uFF09\uFF1BWorkBuddy \u4E0D\u6309\u8BF7\u6C42\u56DE\u62A5\u79EF\u5206\uFF0C\u4E0D\u7B97\u5728\u5185\u3002";
   return `<div class="turn-total" title="${esc8(tip)}">\u672C\u4F1A\u8BDD\u7D2F\u8BA1 ${parts.map(esc8).join(" \xB7 ")}</div>`;
+}
+function sessionEfficiencyHtml(stats) {
+  const info = formatEfficiencyLine(stats);
+  if (!info) return "";
+  const body = info.segments.map((seg) => seg.warn ? `<span class="eff-warn">${esc8(seg.text)}</span>` : esc8(seg.text)).join(" \xB7 ");
+  return `<div class="turn-efficiency" title="${esc8(info.tooltip)}">\u6548\u7387 ${body}</div>`;
 }
 function renderChat(quiet = false) {
   const chat = $2("#chat"), scroller = $2("#scroller");
@@ -20448,15 +20883,16 @@ function renderChat(quiet = false) {
   const steers = new Map(events.filter((e) => e.type === "steer-state").map((e) => [e.steerId, e]));
   const liveTurn = running2 ? events.findLast((e) => e.type === "user" && e.delivery !== "steer")?.turnId : null;
   const livePlan = liveTurn ? events.findLast((e) => e.type === "plan" && e.turnId === liveTurn)?.id : null;
-  const tools = /* @__PURE__ */ new Map(), lastDiff = /* @__PURE__ */ new Map(), toolKey = (e) => e.toolId ?? e.data?.callId ?? null;
+  const tools2 = /* @__PURE__ */ new Map(), lastDiff = /* @__PURE__ */ new Map(), toolKey = (e) => e.toolId ?? e.data?.callId ?? null;
   const upstreamSaid = new Set(events.filter((e) => e.type === "upstream-error").map((e) => `${e.turnId}\0${e.message}`));
+  const lastTurnEndId = events.findLast((e) => e.type === "turn-end")?.id ?? null;
   for (const e of events) {
     if (toolKey(e) && ["tool-start", "tool-output", "tool-end"].includes(e.type)) {
-      const t = tools.get(toolKey(e)) ?? { outputs: [] };
+      const t = tools2.get(toolKey(e)) ?? { outputs: [] };
       if (e.type === "tool-start") t.start ??= e;
       else if (e.type === "tool-end") t.end = e;
       else t.outputs.push(e);
-      tools.set(toolKey(e), t);
+      tools2.set(toolKey(e), t);
     } else if (e.type === "diff") lastDiff.set(e.turnId ?? "none", e);
   }
   for (const e of events) {
@@ -20473,7 +20909,7 @@ function renderChat(quiet = false) {
         add(`tool:${e.id}`, () => toolBlock(e.id, t2, running2, names), { tool: t2 });
         continue;
       }
-      const t = tools.get(key);
+      const t = tools2.get(key);
       if (t.rendered) continue;
       t.rendered = true;
       add(`tool:${key}`, () => toolBlock(key, t, running2, names), { tool: t });
@@ -20508,6 +20944,10 @@ function renderChat(quiet = false) {
       add(`end:${e.id}`, turnEndBlock(e));
       const total = sessionTotalHtml(metrics.totalUntil(Date.parse(e.at ?? "")));
       if (total) add(`total:${e.id}`, total);
+      if (e.id === lastTurnEndId) {
+        const effLine = sessionEfficiencyHtml(effSessions.get(state.sessionId)?.sessionStats);
+        if (effLine) add(`eff:${e.id}`, effLine);
+      }
     }
   }
   if (state.historyLoading) add("loading", '<div class="empty-chat">\u6B63\u5728\u8BFB\u53D6\u4F1A\u8BDD\u8BB0\u5F55\u2026</div>');
@@ -20651,17 +21091,24 @@ function paintMenu() {
   if (!menu) return;
   const el = $2("#popover");
   el.className = `popover ${menu.kind}-menu`;
-  el.innerHTML = menu.kind === "model" ? modelMenuHtml() : menu.kind === "env" ? envMenuHtml() : menu.kind === "folder" ? folderMenuHtml() : menu.kind === "permission" ? permissionMenuHtml() : menu.kind === "file" ? fileMenuHtml() : menu.kind === "link" ? linkMenuHtml() : menu.kind === "edit" ? editMenuHtml() : menu.kind === "sessions" ? sessionsMenuHtml() : sessionMenuHtml();
+  el.innerHTML = menu.kind === "model" ? modelMenuHtml() : menu.kind === "budget" ? budgetMenuHtml() : menu.kind === "env" ? envMenuHtml() : menu.kind === "folder" ? folderMenuHtml() : menu.kind === "permission" ? permissionMenuHtml() : menu.kind === "file" ? fileMenuHtml() : menu.kind === "link" ? linkMenuHtml() : menu.kind === "edit" ? editMenuHtml() : menu.kind === "sessions" ? sessionsMenuHtml() : sessionMenuHtml();
   bind("#menu-search", "input", (e) => {
     state.menuSearch = e.target.value;
     const list = $2("#menu-list");
     if (list) list.innerHTML = modelListHtml();
+  });
+  bind("#eff-budget-input", "keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      void action(() => saveBudgetFromMenu(false));
+    }
   });
   bindNativeInputs();
   if (menu.kind === "model") syncNativeChoice();
   placeMenu();
   $2("#popover .menu-item.selected")?.scrollIntoView({ block: "nearest" });
   $2("#menu-search")?.focus();
+  if (menu.kind === "budget") $2("#eff-budget-input")?.focus();
 }
 function placeMenu() {
   if (!menu) return;
@@ -21392,6 +21839,8 @@ function refreshSettingsLive() {
     if (box) patchHtml(box, updateSectionHtml(state.snapshot?.updates));
     else renderSettings();
   } else if (state.settings === "startup") {
+    const active = document.activeElement;
+    if (active?.closest?.("#startup-settings") && active.tagName === "INPUT" && active.type !== "checkbox") return;
     const box = $2("#startup-settings");
     if (box) patchHtml(box, startupSectionsHtml(state.snapshot?.preferences?.startup));
     else renderSettings();
@@ -21408,6 +21857,41 @@ function modal(title, body, confirm, { confirm: confirmText = "\u4FDD\u5B58", da
     await confirm();
     el.close();
   }));
+}
+function confirmDialog(title, body, { confirm: confirmText = "\u786E\u8BA4", cancel: cancelText = "\u53D6\u6D88", danger = false } = {}) {
+  return new Promise((resolve) => {
+    const el = $2("#modal");
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      el.removeEventListener("close", onClose);
+      resolve(ok);
+    };
+    const onClose = () => finish(false);
+    el.className = "";
+    guideOpen = false;
+    el.innerHTML = `<h2>${esc8(title)}</h2><div class="modal-body">${body}</div><div class="modal-actions"><button id="modal-cancel" class="btn">${esc8(cancelText)}</button><button id="modal-confirm" class="btn ${danger ? "danger-solid" : "primary"}">${esc8(confirmText)}</button></div>`;
+    el.addEventListener("close", onClose);
+    el.showModal();
+    bind("#modal-cancel", "click", () => {
+      finish(false);
+      el.close();
+    });
+    bind("#modal-confirm", "click", () => {
+      finish(true);
+      el.close();
+    });
+  });
+}
+async function callWithLowBalanceConfirm(method, args, modelName2) {
+  const first = await call(method, args);
+  if (!isLowBalanceConfirmation(first)) return { cancelled: false, confirmed: false, value: first };
+  const dlg = formatLowBalanceDialog(first, modelName2);
+  const ok = await confirmDialog(dlg.title, `<p class="modal-text">${esc8(dlg.body)}</p>`, { confirm: dlg.confirmText, cancel: dlg.cancelText });
+  if (!ok) return { cancelled: true, confirmed: false, value: null };
+  const value = await call(method, { ...args, confirmLowBalance: true });
+  return { cancelled: false, confirmed: true, value };
 }
 var sizeText = (n) => !Number.isFinite(n) || n <= 0 ? "" : n >= 1073741824 ? `${(n / 1073741824).toFixed(2)} GB` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 var releaseDate = (iso) => {
@@ -21638,10 +22122,19 @@ async function submit() {
     }
     const token = sessionEpoch, projectId = state.projectId, draftKey = views.draftKey(state);
     submitting = true;
+    let lowBalanceConfirmed = false;
     try {
       if (!s) {
-        const model = currentModel();
-        s = await call("session:create", { projectId, runtimeId: state.runtimeId, selection: { modelKey: state.modelKey, identity: model?.identity, reasoning: state.reasoning || void 0, contextTokens: state.modelKey === "native" ? null : state.contextTokens, contextBudget: state.contextBudget, nativeModel: state.nativeModel || void 0 } });
+        const model = currentModel(), chip = budgetChipState(null);
+        const createArgs = { projectId, runtimeId: state.runtimeId, selection: { modelKey: state.modelKey, identity: model?.identity, reasoning: state.reasoning || void 0, contextTokens: state.modelKey === "native" ? null : state.contextTokens, contextBudget: state.contextBudget, nativeModel: state.nativeModel || void 0 }, ...chip.visible && chip.limitCredits != null ? { budgetCredits: chip.limitCredits } : {} };
+        const created = await callWithLowBalanceConfirm("session:create", createArgs, model?.name ?? state.modelKey);
+        if (created.cancelled) return;
+        lowBalanceConfirmed = created.confirmed;
+        s = created.value;
+        if (s.effBudget) effOf(s.id).budget = s.effBudget;
+        state.draftBudget = void 0;
+        state.preflight = null;
+        lastPreflightKey = null;
         views.drafts.delete(draftKey);
         if (token === sessionEpoch && projectId === state.projectId) {
           state.sessionId = s.id;
@@ -21656,6 +22149,7 @@ async function submit() {
             renderView();
             renderRightTabs();
           }
+          void loadSessionEff(s.id, token);
         }
       }
       views.drafts.delete(projectId + ":" + s.id);
@@ -21669,17 +22163,36 @@ async function submit() {
         }
         renderTray();
       }
-      const sent = call("session:prompt", { sessionId: s.id, text: text3, ...attachments.length ? { attachments } : {}, ...delivery ? { delivery } : {} });
+      const promptArgs = { sessionId: s.id, text: text3, ...attachments.length ? { attachments } : {}, ...delivery ? { delivery } : {}, ...lowBalanceConfirmed ? { confirmLowBalance: true } : {} };
+      const modelName2 = modelOf(s.selection)?.name ?? s.selection?.modelKey;
+      const sent = callWithLowBalanceConfirm("session:prompt", promptArgs, modelName2);
       submitting = false;
-      let result;
+      let outcome;
       try {
-        result = await sent;
+        outcome = await sent;
       } catch (error) {
         for (const item of taken) pending.add(projectId + ":" + s.id, item);
         markDiscarded([]);
         if (state.sessionId === s.id) renderTray();
         throw error;
       }
+      if (outcome.cancelled) {
+        const key = projectId + ":" + s.id;
+        for (const item of taken) pending.add(key, item);
+        if (text3) views.drafts.set(key, text3);
+        if (state.sessionId === s.id) {
+          state.draft = text3;
+          const prompt = $2("#prompt");
+          if (prompt) {
+            prompt.value = text3;
+            autosize(prompt);
+          }
+          renderTray();
+          syncDraftMark();
+        }
+        return;
+      }
+      const result = outcome.value;
       if (delivery === "steer" && result?.delivery === "queue") toast(result.note || "\u8FD9\u4E00\u523B\u8FD8\u4E0D\u80FD\u63D2\u8BDD\uFF0C\u5DF2\u6539\u4E3A\u6392\u961F\uFF0C\u672C\u8F6E\u7ED3\u675F\u540E\u53D1\u9001");
       else if (delivery === "queue" && result?.delivery === "queue") toast("\u5DF2\u6392\u961F\uFF0C\u672C\u8F6E\u7ED3\u675F\u540E\u81EA\u52A8\u53D1\u9001");
       await snapshot();
@@ -21709,6 +22222,7 @@ async function openSession(id) {
   if (state.settings) closeSettings();
   stashDraft();
   const s = state.snapshot.sessions.find((x2) => x2.id === id);
+  rateAlertSessions.delete(id);
   activateProject(s.projectId);
   state.sessionId = id;
   views.loadDraft(state);
@@ -21716,6 +22230,7 @@ async function openSession(id) {
   state.historyLoading = { token, events: [] };
   metrics.clear();
   renderAll();
+  void loadSessionEff(id, token);
   let events;
   try {
     events = await call("session:events", { sessionId: id });
@@ -21753,9 +22268,13 @@ function newSession(projectId = state.projectId) {
   state.sessionId = null;
   state.historyLoading = null;
   state.events = [];
+  state.draftBudget = void 0;
+  state.preflight = null;
+  lastPreflightKey = null;
   metrics.clear();
   views.loadDraft(state);
   renderAll();
+  schedulePreflight(true);
   $2("#prompt")?.focus();
 }
 async function addProject() {
@@ -21792,6 +22311,8 @@ function archiveSession(id) {
   if (!s) return;
   modal("\u5F52\u6863\u4F1A\u8BDD", `<p>\u201C${esc8(s.title)}\u201D\u4F1A\u4ECE\u5217\u8868\u4E2D\u9690\u85CF\uFF0C\u4F1A\u8BDD\u8BB0\u5F55\u4ECD\u4FDD\u7559\u5728\u5DE5\u4F5C\u533A\u6570\u636E\u76EE\u5F55\u91CC\u3002</p>`, async () => {
     await call("session:archive", { sessionId: id });
+    effSessions.delete(id);
+    rateAlertSessions.delete(id);
     if (state.sessionId === id) {
       state.sessionId = null;
       state.events = [];
@@ -22508,6 +23029,21 @@ document.addEventListener("click", (e) => {
     case "model-chip":
       menu?.kind === "model" ? closeMenu() : openMenu(hit("#model-chip"), "model");
       break;
+    case "budget-chip":
+      menu?.kind === "budget" ? closeMenu() : openMenu(hit("#budget-chip"), "budget");
+      break;
+    case "eff-budget-save":
+      void action(() => saveBudgetFromMenu(false));
+      break;
+    case "eff-budget-unset":
+      void action(() => saveBudgetFromMenu(true));
+      break;
+    case "eff-continue-budget":
+      void action(() => continueBudget(hit("#eff-continue-budget")));
+      break;
+    case "eff-adjust-budget":
+      openMenu(hit("#budget-chip") ?? hit("#eff-adjust-budget"), "budget");
+      break;
     case "perm-chip":
       menu?.kind === "permission" ? closeMenu() : openMenu(hit("#perm-chip"), "permission");
       break;
@@ -22846,6 +23382,26 @@ document.addEventListener("change", (e) => {
     });
     return;
   }
+  if (t.matches?.("[data-economy-number]")) {
+    const key = t.dataset.economyNumber, raw = t.value.trim(), val = Number(raw);
+    const prev = state.snapshot?.preferences?.startup?.requestEconomy?.[key];
+    if (!raw || !Number.isSafeInteger(val) || val < 0) {
+      if (prev != null) t.value = String(prev);
+      toast("\u8BF7\u8F93\u5165\u5927\u4E8E\u7B49\u4E8E 0 \u7684\u6574\u6570", true);
+      return;
+    }
+    void action(async () => {
+      try {
+        const next = await call("preference:startup", economyNumberPatch(key, val));
+        if (state.snapshot?.preferences) state.snapshot.preferences.startup = next;
+        refreshSettingsLive();
+      } catch (error) {
+        if (prev != null) t.value = String(prev);
+        throw error;
+      }
+    });
+    return;
+  }
   if (t.matches?.("[data-svc-autostart]")) {
     const id = t.dataset.svcAutostart, enabled = t.checked;
     void action(async () => {
@@ -22877,6 +23433,7 @@ async function refreshFromBackend() {
       const list = $2("#menu-list");
       if (list) list.innerHTML = modelListHtml();
     }
+    if (!session() && catalogStamp() !== stamp) schedulePreflight(true);
     if (wasChecking && state.snapshot.startup?.environments !== "checking") {
       capCache.clear();
       if (!guideShown && !state.snapshot.runtimes.some(usable)) openGuide();
@@ -22968,6 +23525,52 @@ window.workbench.onEvent((event) => {
     }
     return;
   }
+  if (event.type === "eff:budget-updated") {
+    const budget = event.budget ?? event.data?.budget;
+    if (event.sessionId && budget !== void 0) {
+      effOf(event.sessionId).budget = budget;
+      if (event.sessionId === state.sessionId) {
+        renderComposerControls();
+        renderBanner();
+      }
+    }
+    return;
+  }
+  if (event.type === "eff:budget-exhausted") {
+    const budget = event.budget ?? event.data?.budget;
+    if (event.sessionId) {
+      const entry = effOf(event.sessionId);
+      entry.budget = budget ? { ...budget, state: "exhausted" } : { ...entry.budget ?? {}, state: "exhausted" };
+      if (event.sessionId === state.sessionId) {
+        renderComposerControls();
+        renderBanner();
+      }
+    }
+    return;
+  }
+  if (event.type === "eff:rate-alert") {
+    const payload = event.creditsPerMinute !== void 0 ? event : event.data;
+    if (event.sessionId === state.sessionId) {
+      const msg = formatRateAlert(payload);
+      if (msg) toast(msg, { warn: true, duration: 8e3 });
+    } else if (event.sessionId) {
+      rateAlertSessions.add(event.sessionId);
+      renderFolders();
+    }
+    return;
+  }
+  if (event.type === "eff:turn-stats") {
+    const turnId = event.turnId ?? event.data?.turnId;
+    const stats = event.stats ?? event.data?.stats;
+    const sessionStats = event.sessionStats ?? event.data?.sessionStats;
+    if (event.sessionId) {
+      const entry = effOf(event.sessionId);
+      if (turnId && stats) entry.turnStats.set(turnId, stats);
+      if (sessionStats !== void 0) entry.sessionStats = sessionStats;
+      if (event.sessionId === state.sessionId) scheduleChat();
+    }
+    return;
+  }
   if (event.sessionId) {
     activity.feed(event);
     queueActivity(event.sessionId);
@@ -23000,6 +23603,7 @@ async function start() {
     lastBusy = busy(session());
     renderAll();
     tick();
+    if (!session()) schedulePreflight(true);
     const firstRun = state.snapshot.onboarding?.show && !state.snapshot.projects.length && !state.snapshot.sessions.length;
     const scanning = state.snapshot.startup?.environments === "checking";
     if (!guideShown && (firstRun || !scanning && !state.snapshot.runtimes.some(usable))) openGuide();

@@ -336,7 +336,7 @@ export class NativeLane{
   private finishStep(session:Session,response:Response){
     const calls:Call[]=response.announced.map(announced=>{const complete=response.complete.get(announced.id);const tool=exposedToolName(session.table,announced.name);
       const input=complete?.input??{};let valid=!!complete&&!!tool,error:string|undefined;
-      if(valid&&!tool!.validate(input)){valid=false;error=(tool!.validate.errors??[]).map(e=>`${e.instancePath||'/'} ${e.message??'invalid'}`).join('; ');
+      if(valid&&!tool!.validate(this.config.cleanArguments?.(input,tool!.inputSchema)??input)){valid=false;error=(tool!.validate.errors??[]).map(e=>`${e.instancePath||'/'} ${e.message??'invalid'}`).join('; ');
         stepResultError(error);}
       return{id:announced.id,exposed:tool?.exposed??announced.name.replace(/^mcp__host__/,''),host:tool?.host??announced.name,input,valid,...(error?{error}:{})};});
     const step:Step={responseId:response.id,calls,hostCalls:[],text:response.text,results:new Map(),handlers:[],postToolUse:0,posted:new Set(),stopAfter:false,followUp:null};
@@ -495,6 +495,8 @@ export class NativeLane{
   }
   async infer(request:ChatRequest,hooks:Hooks={}){
     if(request.max_tokens===undefined&&request.max_completion_tokens!==undefined)request={...request,max_tokens:request.max_completion_tokens};
+    const promptRequest=request;
+    if(request.bridge_nudge)request={...request,messages:request.messages.slice(0,-1)};
     const table=hostToolTable(request),reasoning=hooks.reasoningEffort??this.config.reasoning??null;
     const contract:RequestContract=[pinnedFunction(request),request.tool_choice==='required',request.parallel_tool_calls===false,reasoning,request.max_tokens];
     const signal=AbortSignal.any([AbortSignal.timeout(this.config.timeout),...(hooks.signal?[hooks.signal]:[])]);let session:Session|undefined,warmStart=false,window:'new'|'results'|'continue'='new',rebuildReason:string|undefined;
@@ -547,10 +549,10 @@ export class NativeLane{
     const started=performance.now();let usage=new NativeUsage(),resultMessage:SDKMessage|undefined,meta={window,warmStart,calls:0,hostCalls:0,invalidRounds:0,handoffStop:false,oversized:0,trailing:0,policyStart:session.runtime.policyCalls.length};
     try{
       signal.throwIfAborted();let matched:ReturnType<typeof matchResults>=null;
-      if(window==='new')this.push(session,fullPrompt(request,choiceRequirement(request,session.pinned)));
-      else if(window==='continue')this.push(session,deltaPrompt(request.messages.slice(session.hostMessages.length),session.lastFinalText,choiceRequirement(request,session.pinned)));
+      if(window==='new')this.push(session,fullPrompt(promptRequest,choiceRequirement(request,session.pinned)));
+      else if(window==='continue')this.push(session,deltaPrompt(promptRequest.messages.slice(session.hostMessages.length),session.lastFinalText,choiceRequirement(request,session.pinned)));
       else{
-        const delta=request.messages.slice(session.hostMessages.length);matched=matchResults(session.step!,delta);if(!matched)throw new WindowError('Host results do not match the pending native calls.','native');
+        const delta=promptRequest.messages.slice(session.hostMessages.length);matched=matchResults(session.step!,delta);if(!matched)throw new WindowError('Host results do not match the pending native calls.','native');
         const step=session.step!,large:Array<{id:string;host:string;text:string}>=[];
         for(const[id,result]of matched!.results){
           // The receipt path counts characters only: image bytes never count against the text limit.

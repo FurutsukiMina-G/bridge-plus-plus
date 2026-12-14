@@ -9,6 +9,7 @@ import {existsSync} from 'node:fs';
 import {mkdir,writeFile,rm} from 'node:fs/promises';
 import {workbuddyFileStamp} from './windows-install.mjs';
 import {DECISION_INSTRUCTIONS,decisionInput,compileTools,safeToolName,decisionIssueSummary} from './decision.mjs';
+import {sameModelId} from './protocol.mjs';
 import {DecisionOutput} from './decision-output.mjs';
 import {BridgeError,publicError,workbuddyLoginFailure} from './errors.mjs';
 import {runtimePath} from './contain.mjs';
@@ -54,16 +55,11 @@ export function sdkOptions(cfg,credential,body,dir,controller,onDenied,onStderr=
     // with <CODEBUDDY_CONFIG_DIR>/projects/<escaped cwd>. Turn every memory layer off here so
     // all runtime-start paths (chat, warm, hold) inherit it.
     CODEBUDDY_CODE_DISABLE_AUTO_MEMORY:'1',CODEBUDDY_MEMORY_ENABLED:'0',CODEBUDDY_TYPED_MEMORY_ENABLED:'0',CODEBUDDY_TEAM_MEMORY_ENABLED:'0',
-    // The runtime also compacts its own history and then writes "read the full transcript at
-    // <CODEBUDDY_CONFIG_DIR>/projects/<escaped cwd>/<session>.jsonl" into the model context.
-    // Context is the host's job. The pre-message path is hard off here (the env value wins over
-    // the product feature flag); the emergency path is forced and ignores settings, so the only
-    // lever left is its trigger, held at the model's own window by threshold=100% and the
-    // largest window the runtime accepts. Compaction can then only happen at a real overflow.
-    // Both of those env levers only raise a threshold, so the product switch itself is also
-    // turned off below (--settings autoCompactEnabled=false, on by default in the runtime).
-    // Measured with .runtime/cc-work/f4/comp.mjs: control (no switches, small window) compacts
-    // and injects the transcript path; this configuration does not.
+    // The runtime compacts its own history and then points the model at a transcript file. Context
+    // is the host's job, so the pre-message path is off and the emergency trigger sits at the
+    // largest window the runtime accepts with threshold=100%. The CLI takes the smaller of this and
+    // the session window, and a session left at the model's default window (300K for 1M models)
+    // compacted there, so the native window is also seeded through --settings below.
     CODEBUDDY_PRE_MESSAGE_COMPACT:'0',
     CODEBUDDY_AUTOCOMPACT_PCT_OVERRIDE:'100',CODEBUDDY_AUTO_COMPACT_WINDOW:'1000000',
     ...(process.env.WORKBUDDY_FULL_RUNTIME==='1'?{}:LEAN_RUNTIME_ENV),
@@ -72,9 +68,7 @@ export function sdkOptions(cfg,credential,body,dir,controller,onDenied,onStderr=
   // Native turns stop at the first host call; the denial text becomes that call's interim result.
   const tools=native?hostTools(body):[],denial=native?(cfg.forwardedMessage??FORWARDED):'Host-owned tools';
   return {model:body.model,cwd:dir,tools:[],disallowedTools:DENIED_TOOLS,settingSources:[],strictMcpConfig:true,
-    // Only this one key: --settings is the documented CLI channel and the runtime reads it at the
-    // highest priority, so no project or user settings file can re-enable compaction either.
-    extraArgs:{settings:JSON.stringify({autoCompactEnabled:false})},
+    extraArgs:{settings:JSON.stringify({autoCompactEnabled:false,...body.bridge_native_context_window?{contextWindow:body.bridge_native_context_window}:{}})},
     mcpServers:tools.length?{[HOST]:hostServer(tools)}:{},agents:{},
     canUseTool:async name=>{onDenied(name);return {behavior:'deny',message:native?denial:'Only the external host can execute tools'};},
     hooks:{PreToolUse:[{hooks:[async input=>{onDenied(input?.tool_name);return {continue:false,stopReason:native?denial:'Only the external host executes tools',hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:denial}};}]}]},
@@ -190,8 +184,7 @@ export class SdkTransport {
             onUsage:snapshot=>{metrics.knownUsage=snapshot.client_usage;metrics.usageAccounting=snapshot.accounting;},
             onText:text=>{shown+=text;send(chunk({content:text}));},onThinking:text=>send(chunk({reasoning_content:text}))});
           Object.assign(metrics,completed.report,{native:completed.report.native,warmStart:completed.report.warm_start,knownUsage:completed.report.client_usage,
-            localReplay:completed.report.local_response_replay,historyMode:completed.report.history_mode,lastPromptTokens:completed.report.client_usage?.prompt_tokens??null,
-            usageAccounting:completed.usage?.snapshot().accounting??usageAccounting([])});
+            localReplay:completed.report.local_response_replay,historyMode:completed.report.history_mode,lastPromptTokens:completed.report.client_usage?.prompt_tokens??null});
           const {reply}=completed;
           if(!reply)throw new BridgeError(completed.report.stage==='upstream_stalled'?504:completed.report.error_status??502,
             completed.report.error_code??completed.report.stage,completed.report.error??'WorkBuddy native request failed',completed.report.login_failure);
@@ -204,9 +197,10 @@ export class SdkTransport {
             }
             this.metrics.hostCalls+=reply.calls.length;
           }
-          const terminal=chunk({},reply.kind==='tool_calls'?'tool_calls':reply.finish,completed.report.client_usage);if(completed.report.client_usage)terminal.bridge_usage={accounting:metrics.usageAccounting,correction_calls:completed.report.native.invalid_calls};send(terminal);send('[DONE]');this.metrics.completed++;
+          const terminal=chunk({},reply.kind==='tool_calls'?'tool_calls':reply.finish,completed.report.client_usage);if(metrics.usageAccounting.attempts)terminal.bridge_usage={accounting:metrics.usageAccounting,correction_calls:completed.report.native.invalid_calls};send(terminal);send('[DONE]');this.metrics.completed++;
         }catch(error){const reason=requestSignal.aborted?requestSignal.reason:await this.loginFailure(error,credential)??error;const safe=publicError(reason,{diagnostic:redactSecrets(reason?.message??String(reason),credential)});
-          if(metrics.knownUsage)send({id,created,model:body.model,object:'chat.completion.chunk',choices:[],usage:metrics.knownUsage});
+          if(metrics.usageAccounting?.attempts)send({id,created,model:body.model,object:'chat.completion.chunk',choices:[],usage:metrics.knownUsage,
+            bridge_usage:{accounting:metrics.usageAccounting,correction_calls:metrics.native?.invalid_calls??0}});
           send(safe.body);this.metrics.lastFailure={code:safe.body.error.code};
         }finally{if(!closed){closed=true;sink.close();}}
       })();
@@ -215,7 +209,16 @@ export class SdkTransport {
   }
   async chat(body,signal,context={}){
     // Compile BEFORE spawning a runtime or making a billable request.
-    const validators=compileTools(body.tools);const credential=await this.auth.get();signal.throwIfAborted();
+    const compiled=compileTools(body.tools),clean=this.cfg.cleanArguments;
+    const validators=clean?new Map([...compiled].map(([name,validate])=>{
+      const check=args=>{
+        const ok=validate(clean(args,validate.schema));
+        check.errors=validate.errors;
+        return ok;
+      };
+      return [name,check];
+    })):compiled;
+    const credential=await this.auth.get();signal.throwIfAborted();
     if(nativeEligible(body,this.cfg))return this.chatHold(body,credential,signal,context);
     const native=['native','replay'].includes(this.cfg.toolMode)&&nativeSupported(body.tools),mode=native?'replay':'json';
     const failureKey=digest({body,uid:credential.uid,domain:credential.domain,mode});
@@ -227,7 +230,9 @@ export class SdkTransport {
       const response=new Response('data: '+JSON.stringify(cachedFailure.body)+'\n\n',{headers:{'content-type':'text/event-stream'}});
       response.bridgeMetrics={localReplay:true,historyMode:'replay',sentMessageCount:0,promptCharacters:0,toolMode:mode,mode,client_usage:null,client_cache_usage:'omitted',localReplayReason:'local-rejection-replay',harness_tool_count:body.tools?.length??0,available_tool_definition_chars:JSON.stringify(body.tools??[]).length,sent_tool_definition_chars:0,attempts:[]};return response;
     }
-    const lease=await this.pool.acquire(body,credential,signal,{mode});const {record,metrics}=lease;
+    const history=body.bridge_nudge?{...body,messages:body.messages.slice(0,-1)}:body;
+    const lease=await this.pool.acquire(history,credential,signal,{mode});const {record,metrics}=lease;
+    if(body.bridge_nudge)lease.messages.push(body.messages.at(-1));
     Object.assign(metrics,{mode,toolMode:mode,harness_tool_count:body.tools?.length??0,available_tool_definition_chars:JSON.stringify(body.tools??[]).length,sent_tool_definition_chars:lease.toolsReused?0:JSON.stringify(body.tools??[]).length,attempts:[],firstTextMs:null,firstThinkingMs:null,firstModelEventMs:null,warmStart:false,runtimeReadyMs:null});
     metrics.native={mode,window:lease.replay?'continue':lease.reused?(lease.messages.some(m=>m.role==='tool')?'results':'continue'):'new',calls:0,host_calls:0,invalid_calls:0,handoff_stop:false,oversized_results:0,rebuild_reason:metrics.rebuild_reason??null,tools_changed:null,warm_start:false,warm_miss_reason:null};
     let prompt;try{prompt=native?nativeInput(body,{messages:lease.messages,delta:lease.reused,batching:this.cfg.nativeBatching!==false}):decisionInput(body,{messages:lease.messages,toolsReused:lease.toolsReused,delta:lease.reused});
@@ -314,7 +319,7 @@ export class SdkTransport {
                   if(m.type==='assistant'||m.type==='result'||m.event?.usage||m.event?.message?.usage)snapshotUsage();
                   if(m.type==='system'&&m.subtype==='init'){
                     if(m.model==='unknown')throw new BridgeError(502,'sdk_incomplete','Official WorkBuddy runtime started without the prompt (model "unknown"); the message was not delivered');
-                    if(m.model!==body.model)throw new BridgeError(502,'model_mismatch',`Official WorkBuddy runtime selected ${String(m.model).slice(0,60)} instead of ${body.model}`);
+                    if(!sameModelId(m.model,body.model))throw new BridgeError(502,'model_mismatch',`Official WorkBuddy runtime selected ${String(m.model).slice(0,60)} instead of ${body.model}`);
                     const servers=m.mcp_servers??[],hosted=native&&hostTools(body).length>0;
                     if(m.plugins?.length||m.skills?.length||servers.some(s=>!hosted||s.name!==HOST))throw new BridgeError(502,'isolation_failed','Official runtime loaded external tools, plugins or skills');
                     if(hosted&&servers.find(s=>s.name===HOST)?.status!=='connected')throw new BridgeError(502,'native_tools_unavailable','Official runtime did not connect the host function server; set WORKBUDDY_TOOL_MODE=json to use the text protocol');
@@ -322,7 +327,7 @@ export class SdkTransport {
                     initialized=true;if(typeof m.session_id==='string')record.sessionId=m.session_id;
                   }
                   if(m.type==='assistant'){
-                    if(m.message?.model!==body.model)throw new BridgeError(502,'model_mismatch','Official WorkBuddy response used a different model');
+                    if(!sameModelId(m.message?.model,body.model))throw new BridgeError(502,'model_mismatch',`Official WorkBuddy response used ${String(m.message?.model).slice(0,60)} instead of ${body.model}`);
                     for(const b of m.message.content??[]){
                       if(b.type==='thinking'&&typeof b.thinking==='string')assistantThinking+=b.thinking.length;
                       if(b.type==='text'&&typeof b.text==='string'){assistantText+=b.text.length;hasVisibleText||=!!b.text.trim();}
@@ -344,7 +349,7 @@ export class SdkTransport {
                       const partial=event.delta.partial_json??'';open.json+=partial;toolArgumentCharacters+=partial.length;metrics.toolArgumentCharacters=toolArgumentCharacters;}
                     else if(open&&['content_block_stop','message_delta','message_stop'].includes(event?.type))closeCall();
                     if(!initialized)throw new BridgeError(502,'sdk_incomplete','SDK streamed output before verifying runtime initialization');
-                    if(event?.message?.model&&event.message.model!==body.model)throw new BridgeError(502,'model_mismatch','SDK streamed a different model');
+                    if(event?.message?.model&&!sameModelId(event.message.model,body.model))throw new BridgeError(502,'model_mismatch',`SDK streamed ${String(event.message.model).slice(0,60)} instead of ${body.model}`);
                     const delta=event?.delta;
                     const visible=delta?.type==='text_delta'?delta.text:event?.type==='content_block_start'&&event.content_block?.type==='text'?event.content_block.text:null;
                     if(delta?.type==='thinking_delta'){
@@ -385,7 +390,7 @@ export class SdkTransport {
                 const login=workbuddyLoginFailure(result,message,runtimeStderr);if(login)throw login;
                 throw new BridgeError(502,'sdk_incomplete',message||'Official WorkBuddy runtime did not return a successful terminal result');
               }
-              if(result?.modelUsage&&Object.keys(result.modelUsage).some(model=>model!==body.model))throw new BridgeError(502,'model_mismatch','SDK usage reported another model');
+              if(result?.modelUsage&&Object.keys(result.modelUsage).some(model=>!sameModelId(model,body.model)))throw new BridgeError(502,'model_mismatch',`SDK usage reported ${Object.keys(result.modelUsage).filter(model=>!sameModelId(model,body.model)).join(',').slice(0,80)} instead of ${body.model}`);
               const text=native?gate.text||texts.join('')||String(result?.result??''):'';
               try{
                 if(native){
@@ -449,7 +454,11 @@ export class SdkTransport {
                 if(!callId)callId=`call_${randomUUID().replaceAll('-','')}`;
                 used.add(callId);return {id:callId,type:'function',function:{name:call.name,arguments:JSON.stringify(call.arguments)}};
               });
-              message.tool_calls=calls;
+              message.tool_calls=clean?calls.map((call,i)=>{
+                const args=decision.calls[i].arguments;
+                const input=clean(args,compiled.get(call.function.name).schema);
+                return input===args?call:{...call,function:{...call.function,arguments:JSON.stringify(input)}};
+              }):calls;
               calls.forEach((call,index)=>{
                 const args=call.function.arguments;
                 if(args.length<=32768){const delta={tool_calls:[{index,...call}]};send(chunk(delta));deltas.push(delta);return;}

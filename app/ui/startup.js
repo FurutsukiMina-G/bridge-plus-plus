@@ -1,5 +1,6 @@
 import {icon} from './icons.js';
 import {DEFAULT_STARTUP_PREFERENCES,STARTUP_PRESETS,normalizeStartupPreferences} from '../services/startup-preferences.mjs';
+import {ECONOMY_DEFAULTS} from '../services/request-economy.mjs';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 
@@ -53,6 +54,20 @@ const SECTIONS=[
   }
 ];
 
+const ECONOMY_TOGGLES=[
+  {key:'batchRules',title:'批量调用提示',desc:'在提示里要求模型把能同时做的读、搜、改一次发出'},
+  {key:'nudges',title:'连续单次操作提醒',desc:'模型连续 3 次只改一处或只读一处时，提醒它把剩下的一次发出'},
+  {key:'sanitize',title:'清理空参数',desc:'去掉工具调用里空字符串的可选参数（避免 Grep 的 type:"" 一类失败）'},
+  {key:'truncate',title:'超大工具结果截断',desc:'超大工具结果只保留开头和结尾'},
+  {key:'shape',title:'记录调用形态',desc:'记录每次请求的调用形态，用于效率统计'}
+];
+
+const ECONOMY_NUMBERS=[
+  {key:'threshold',label:'截断阈值',unit:'字符',fallback:ECONOMY_DEFAULTS.threshold},
+  {key:'head',label:'保留开头',unit:'字符',fallback:ECONOMY_DEFAULTS.head},
+  {key:'tail',label:'保留结尾',unit:'字符',fallback:ECONOMY_DEFAULTS.tail}
+];
+
 function readPath(prefs,path){
   const parts=path.split('.');
   let current=prefs;
@@ -67,12 +82,38 @@ export function startupPatchFromPath(path,enabled){
   throw new Error('无效的启动配置路径');
 }
 
+export function economyNumberPatch(key,value){
+  return {requestEconomy:{[key]:value}};
+}
+
+function startupComparable(prefs){
+  const {requestEconomy:_ignored,...rest}=normalizeStartupPreferences(prefs);
+  return JSON.stringify(rest);
+}
+
 export function activeStartupPreset(prefs){
-  const normalized=JSON.stringify(normalizeStartupPreferences(prefs));
+  const normalized=startupComparable(prefs);
   for(const [id,preset]of Object.entries(STARTUP_PRESETS)){
-    if(JSON.stringify(normalizeStartupPreferences(preset))===normalized)return id;
+    if(startupComparable(preset)===normalized)return id;
   }
   return null;
+}
+
+function requestEconomySectionHtml(rawEconomy){
+  const eco={...ECONOMY_DEFAULTS,...rawEconomy};
+  const rows=ECONOMY_TOGGLES.map(item=>{
+    const checked=eco[item.key]===true;
+    return`<label class="startup-row"><span class="startup-row-text"><b>${esc(item.title)}</b><small>${esc(item.desc)}</small></span><span class="startup-switch"><input type="checkbox" data-startup-toggle="requestEconomy.${esc(item.key)}" ${checked?'checked':''}><span class="startup-slider" aria-hidden="true"></span></span></label>`;
+  }).join('');
+  const disabled=!eco.truncate;
+  const nums=ECONOMY_NUMBERS.map(item=>{
+    const value=Number.isSafeInteger(eco[item.key])?eco[item.key]:item.fallback;
+    return`<label class="economy-num-field${disabled?' disabled':''}"><span>${esc(item.label)}</span><span class="economy-num-input"><input type="number" min="0" step="1000" data-economy-number="${esc(item.key)}" value="${esc(value)}" ${disabled?'disabled':''}><small>${esc(item.unit)}</small></span></label>`;
+  }).join('');
+  return`<section class="startup-group">
+    <div class="startup-group-head"><h2>请求优化</h2><p>减少不必要的往返与上下文膨胀；改动立即保存并作用于后续请求。</p></div>
+    <div class="startup-list">${rows}<div class="economy-numbers${disabled?' disabled':''}">${nums}</div></div>
+  </section>`;
 }
 
 export function startupSectionsHtml(rawPrefs){
@@ -94,7 +135,7 @@ export function startupSectionsHtml(rawPrefs){
     ${section.note?`<div class="startup-note">${icon('info')}<span>${esc(section.note)}</span></div>`:''}
   </section>`).join('');
   return`<div class="startup-presets-head"><h2>预设模式</h2>${preset?'':'<span class="startup-custom-tag">自定义组合</span>'}</div>
-    <div class="startup-presets">${presetCards}</div>${groups}`;
+    <div class="startup-presets">${presetCards}</div>${groups}${requestEconomySectionHtml(prefs.requestEconomy)}`;
 }
 
 export function startupPageHtml(rawPrefs){

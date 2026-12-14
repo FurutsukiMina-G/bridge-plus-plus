@@ -53,7 +53,7 @@ async function step(name,task){if(!timing)return task();const start=ms();timing.
 async function writeTiming(label){if(timing)await writeFile(join(app.getPath('userData'),'startup-timing.json'),JSON.stringify({label,version:app.getVersion(),at:new Date().toISOString(),...timing},null,1)).catch(error=>console.error('写入启动计时失败：'+error.message));}
 let window,store,providers,gateway,sessions,runtimes,media,modelServices,environments,sourceComponents,appUpdates,closing=false,dirtyEditors=false,exitCode=0;const terminals=new Terminals(),nativeWindows=new Set(),nativeMediaCatalog=new NativeMediaCatalog(),boot=new BootState();
 let commandPromptOpen=false,qaCommandResponse=null,qaClipboardWrite=null;
-const environmentMethods=new Set(['session:create','session:commands','runtime:commands','session:prompt','session:rebind','session:rebind-cancel','session:permission','runtime:refresh','runtime:permission','runtime:configure','native:models','native:open','environment:check','environment:install','environment:update','environment:configure','provider:refresh']);
+const environmentMethods=new Set(['session:create','session:commands','runtime:commands','session:prompt','session:rebind','session:rebind-cancel','session:permission','session:eff-preflight','session:eff-continue','runtime:refresh','runtime:permission','runtime:configure','native:models','native:open','environment:check','environment:install','environment:update','environment:configure','provider:refresh']);
 const attachmentCapabilityService=new AttachmentCapabilities({runtimes:()=>runtimes,sessions:()=>sessions,providers:()=>providers,cwd:()=>store.root,catalog:nativeMediaCatalog});
 const attachmentCapabilities=(runtimeId,selection)=>attachmentCapabilityService.forSelection(runtimeId,selection);
 const send=(name,data)=>{if(window&&!window.isDestroyed())window.webContents.send(name,data);};
@@ -152,7 +152,11 @@ const methods={
     const {events,liveSeq}=await store.events(key,{display:true});
     return {events:events.map(e=>usageForDisplay(e,source)),liveSeq};
   },
-  async 'session:prompt'({sessionId,text='',attachments=[],delivery}){return sessions.prompt(id(sessionId),text,attachments,{delivery});},
+  async 'session:prompt'({sessionId,text='',attachments=[],delivery,confirmLowBalance}){return sessions.prompt(id(sessionId),text,attachments,{delivery,confirmLowBalance});},
+  async 'session:eff-preflight'(args){return sessions.effPreflight(args);},
+  async 'session:eff-read'({sessionId}){return sessions.effRead(id(sessionId));},
+  async 'session:eff-set-budget'({sessionId,limitCredits=null}){return sessions.effSetBudget(id(sessionId),limitCredits);},
+  async 'session:eff-continue'({sessionId,confirmLowBalance}){return sessions.continueBudget(id(sessionId),{confirmLowBalance});},
   async 'session:dequeue'({sessionId,queueId}){return sessions.dequeue(id(sessionId),id(queueId));},
   async 'attachment:capabilities'({runtimeId,selection}){return attachmentCapabilities(id(runtimeId),selection);},
   async 'attachment:stage'({projectId,name,data}){return media.stage({projectId:id(projectId),name,data});},

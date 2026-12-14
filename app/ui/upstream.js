@@ -38,13 +38,14 @@ export function upstreamHtml(e,count=1,now=Date.now()){
 /** The short cause on the line that closes a turn. */
 export function stopLabel(reason){
   if(!reason)return'';
+  if(reason.code==='EFF_BUDGET_EXHAUSTED')return'预算用完';
   if(reason.kind==='upstream')return upstreamTitle(reason);
   return{cancelled:'你已停止',runtime:'原生进程中断',unfinished:'模型没有给出结果'}[reason.kind]??'';
 }
 
 /** The full cause, unless the transcript already says it just above; stopping it yourself needs no explaining. */
 export function stopNote(reason,shown=new Set()){
-  if(!reason?.message||reason.kind==='cancelled'||shown.has(reason.message))return'';
+  if(!reason?.message||reason.kind==='cancelled'||reason.code==='EFF_BUDGET_EXHAUSTED'||shown.has(reason.message))return'';
   const reset=resetText(reason.resetAt);
   return reset?`${reason.message}（${reset}）`:reason.message;
 }

@@ -88,7 +88,7 @@ export function referencedToolNames(messages){
   for(const message of Array.isArray(messages)?messages:[])visit(message?.content);
   return names;
 }
-export function anthropicToChat(body,{images=false}={}){
+export function anthropicToChat(body,{images=false,nudge=null}={}){
   if(!body||typeof body!=='object'||!Array.isArray(body.messages))throw new Error('Anthropic messages 必须是非空数组');
   const omitted=new Set(),messages=[];
   if(body.system){
@@ -96,7 +96,7 @@ export function anthropicToChat(body,{images=false}={}){
     if(content)messages.push({role:'system',content});
   }
   for(const message of body.messages){
-    const content=message?.content,blocks=typeof content==='string'||content==null?[{type:'text',text:content??''}]:content;
+    const content=nudge&&message===body.messages.at(-1)?message.content.slice(0,-1):message?.content,blocks=typeof content==='string'||content==null?[{type:'text',text:content??''}]:content;
     if(!Array.isArray(blocks))throw new Error('Message content must be text or content parts');
     if(message.role==='system'){messages.push({role:'system',content:normalContent(blocks,false,omitted)});continue;}
     if(message.role==='user'){
@@ -126,6 +126,7 @@ export function anthropicToChat(body,{images=false}={}){
     }
     throw new Error('Unsupported Anthropic message role: '+String(message?.role));
   }
+  if(nudge)messages.push({role:'user',content:body.messages.at(-1).content.at(-1).text});
   // Deferred tools stay out until a ToolSearch result has loaded them, as on the Anthropic API; dropping them for
   // good made every loaded tool (WebFetch, MCP tools…) unknown to the upstream runtime when the model called it.
   const loaded=referencedToolNames(body.messages);

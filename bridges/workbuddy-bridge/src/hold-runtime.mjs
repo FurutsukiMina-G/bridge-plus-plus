@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {BridgeError,workbuddyLoginFailure} from './errors.mjs';
 import {NATIVE_SYSTEM} from './hold-prompt.mjs';
 import {abortable} from './context.mjs';
+import {sameModelId} from './protocol.mjs';
 /** V2 stream() ends at each result. A single reader owns each turn; send() is serialized
  * after the previous stream drains, because the SDK discards buffered events in send(). */
 export async function openHoldRuntime(cfg,binding,lane,createSession,makeOptions){
@@ -39,15 +40,15 @@ export async function openHoldRuntime(cfg,binding,lane,createSession,makeOptions
       }
       if(message.type==='system'&&message.subtype==='init'){
         if(message.model==='unknown')throw new BridgeError(502,'sdk_incomplete','Official WorkBuddy runtime started without the prompt (model "unknown"); the message was not delivered');
-        if(message.model!==body.model)throw new BridgeError(502,'model_mismatch',`Official WorkBuddy runtime selected ${String(message.model).slice(0,60)} instead of ${body.model}`);
+        if(!sameModelId(message.model,body.model))throw new BridgeError(502,'model_mismatch',`Official WorkBuddy runtime selected ${String(message.model).slice(0,60)} instead of ${body.model}`);
         if(message.plugins?.length||message.skills?.length||(message.mcp_servers??[]).some(s=>s.name!=='host'))throw new BridgeError(502,'isolation_failed','Official runtime loaded external tools, plugins or skills');
         initialized=true;
         if(!(message.mcp_servers??[]).some(s=>s.name==='host'&&s.status==='connected'))throw new BridgeError(502,'native_tools_unavailable','Official runtime did not connect the host function server');
       }
       if(!initialized&&['assistant','stream_event'].includes(message.type))throw new BridgeError(502,'sdk_incomplete','SDK streamed output before verified runtime initialization');
       const model=message.type==='assistant'?message.message?.model:message.event?.message?.model;
-      if(model&&model!==body.model)throw new BridgeError(502,'model_mismatch','Official WorkBuddy response used a different model');
-      if(message.type==='result'&&message.modelUsage&&Object.keys(message.modelUsage).some(model=>model!==body.model))throw new BridgeError(502,'model_mismatch','SDK usage reported another model');
+      if(model&&!sameModelId(model,body.model))throw new BridgeError(502,'model_mismatch',`Official WorkBuddy response used ${String(model).slice(0,60)} instead of ${body.model}`);
+      if(message.type==='result'&&message.modelUsage&&Object.keys(message.modelUsage).some(model=>!sameModelId(model,body.model)))throw new BridgeError(502,'model_mismatch',`SDK usage reported ${Object.keys(message.modelUsage).filter(model=>!sameModelId(model,body.model)).join(',').slice(0,80)} instead of ${body.model}`);
       if(message.type==='error')throw new BridgeError(502,'upstream_failure','Official WorkBuddy stream returned an error');
       return true;
     };

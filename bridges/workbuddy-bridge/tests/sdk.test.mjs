@@ -48,6 +48,20 @@ test('WORKBUDDY_FULL_RUNTIME=1 omits only the lean runtime switches',t=>{
 test('SDK keeps host system in input data, uses exact model, retains official system and denies local tools',async t=>{let options,prompt;const transport=await fixture(t,async function*(p){({options,prompt}=p);yield {type:'system',subtype:'init',model,mcp_servers:[]};yield {type:'assistant',message:{model,content:[{type:'text',text:'{"action":"final","content":"ok"}'}]}};yield {type:'result',subtype:'success',is_error:false,result:'{"action":"final","content":"ok"}',usage:{input_tokens:50,output_tokens:2},modelUsage:{[model]:{}}};});const r=await transport.chat(body,new AbortController().signal);const text=await r.text();assert.match(text,/'__never__'|"content":"ok"/);assert.match(prompt,/DeepSeek Harness/);assert.equal(typeof options.systemPrompt,'string');assert.match(options.systemPrompt,/final answer directly/);assert.deepEqual(options.tools,[]);assert.deepEqual(options.settingSources,[]);assert.equal(options.fallbackModel,undefined);assert.equal(options.env.CODEBUDDY_CODE_DISABLE_AUTO_MEMORY,'1');const stop=await options.hooks.PreToolUse[0].hooks[0]({});assert.equal(stop.continue,false);assert.equal((await options.canUseTool('Read',{})).behavior,'deny');});
 test('11128 thrown by official SDK is reported once, without switching model or blindly retrying',async t=>{let calls=0;const transport=await fixture(t,async function*(){calls++;throw new Error('HTTP 400 code 11128 Illegal API invocation from an unapproved channel');});const text=await (await transport.chat(body,new AbortController().signal)).text();assert.match(text,/workbuddy_11128/);assert.ok(!text.includes('[DONE]'));assert.equal(calls,1);assert.equal(transport.metrics.lastFailure.code,'workbuddy_11128');});
 test('native tool output, plugin contamination and model fallback fail closed',async t=>{for(const bad of [{type:'system',subtype:'init',model:'glm-5.3'},{type:'system',subtype:'init',model,plugins:[{name:'unexpected'}]},{type:'stream_event',event:{type:'content_block_start',content_block:{type:'tool_use',name:'Read'}}}]){const transport=await fixture(t,async function*(){yield bad;});const text=await (await transport.chat(body,new AbortController().signal)).text();assert.match(text,/model_mismatch|isolation_failed|native_tool_blocked/);assert.ok(!text.includes('[DONE]'));}});
+test('hy4 runtime aliases pass the init, stream, assistant and usage checks; another model still fails',async t=>{
+  const hy4={...body,model:'hy4flash-free'},answer='{"action":"final","content":"ok"}';
+  const transport=await fixture(t,async function*(){
+    yield {type:'system',subtype:'init',model:'HY4-Flash_Free',mcp_servers:[]};
+    yield {type:'stream_event',event:{type:'message_start',message:{id:'alias',model:'hy4-flash-free',usage:{input_tokens:20,output_tokens:1}}}};
+    yield {type:'assistant',message:{model:'hy4-flash-free',content:[{type:'text',text:answer}]}};
+    yield {type:'result',subtype:'success',is_error:false,result:answer,usage:{input_tokens:20,output_tokens:2},modelUsage:{'hy4-flash-free':{}}};
+  });
+  const wire=await (await transport.chat(hy4,new AbortController().signal)).text();
+  assert.ok(!wire.includes('model_mismatch'),wire);assert.match(wire,/\[DONE\]/);
+  const other=await fixture(t,async function*(){yield {type:'system',subtype:'init',model:'hy4-flash-free',mcp_servers:[]};});
+  const failed=await (await other.chat({...body,model:'deepseek-v4.1-flash'},new AbortController().signal)).text();
+  assert.match(failed,/model_mismatch/);assert.ok(!failed.includes('[DONE]'));
+});
 const readTools=[{type:'function',function:{name:'read',parameters:{type:'object',properties:{file_path:{type:'string'}},required:['file_path'],additionalProperties:false}}}];
 const dsmlCall=path=>`<｜｜DSML｜｜ invoke name="read"><｜｜DSML｜｜ parameter name="file_path" string="true">${path}</｜｜DSML｜｜ parameter></｜｜DSML｜｜ invoke>`;
 test('real failure shape crosses the SDK transport as two calls after one inference, without local execution',async t=>{

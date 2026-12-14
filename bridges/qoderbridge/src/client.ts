@@ -18,6 +18,8 @@ export interface Config extends Selection {
   decisionContract?: {full:string;continuation:string};
   /** Preserve native tool grammars and descriptions instead of compacting them. */
   fullToolDetails?: boolean;
+  nativeBatchRules?:string;
+  cleanArguments?:(args:unknown,schema:unknown)=>unknown;
   guardDecision?: (decision:import('./compat.js').Decision,request:import('./compat.js').ChatRequest)=>void;
   canStreamFinal?: (text:string)=>boolean;
   sessionSettings?: string;

@@ -77,12 +77,23 @@ export function unfinishedTask({intent,text='',plan=[]}){
   if(next)return {reason:'phase_summary',pending:0,canContinue:true};
   return null;
 }
+function continuationBody(){
+  return 'Continue the SAME original task in this SAME native session and selected model. All original user restrictions and native permission decisions remain in force; this is not a new task or additional authorization. '+
+    'Previously completed tool actions already ran: use their results and do not repeat their side effects. Reconcile and update the existing plan truthfully; never mark unperformed work completed just to end the turn. '+
+    'Perform the remaining permitted work with the declared native tools and produce the requested deliverable. Do not end with another announcement or phase summary. '+
+    'If blocked or needing a user decision, state the blocker or ask the user and stop. Do not bypass permissions or invent observations.';
+}
 export function taskContinuationPrompt(attempt,issue){
   return `[Bridge++ task continuation ${attempt}/${TASK_CONTINUATION_LIMIT}]\n`+
     'The native model turn ended, but the original user task is still unfinished. '+
     (issue.pending?`${issue.pending} entries in the existing native plan remain open. `:'The last reply described a next phase rather than delivering the requested result. ')+
-    'Continue the SAME original task in this SAME native session and selected model. All original user restrictions and native permission decisions remain in force; this is not a new task or additional authorization. '+
-    'Previously completed tool actions already ran: use their results and do not repeat their side effects. Reconcile and update the existing plan truthfully; never mark unperformed work completed just to end the turn. '+
-    'Perform the remaining permitted work with the declared native tools and produce the requested deliverable. Do not end with another announcement or phase summary. '+
-    'If blocked or needing a user decision, state the blocker or ask the user and stop. Do not bypass permissions or invent observations.';
+    continuationBody();
+}
+export function budgetContinuationPrompt(plan=[]){
+  const entries=planEntries(Array.isArray(plan)?{entries:plan}:plan);
+  const pending=entries.filter(e=>!['completed','done','cancelled','canceled','blocked'].includes(String(e?.status??'').toLowerCase())).length;
+  return '[Bridge++ budget continuation]\n'+
+    'The previous turn stopped because its credit budget segment ran out, and the user has approved and topped up the budget (用户已续额). '+
+    (pending?`${pending} entries in the existing native plan remain open. `:'')+
+    continuationBody();
 }

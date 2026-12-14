@@ -76,7 +76,7 @@ export class SessionMetrics{
       else if(segment&&segment.last-segment.first>=400){rate=segment.tokens/((segment.last-segment.first)/1000);estimated=true;}
       if(usage.window)this.window=usage.window;
       // The gateway marks tool-less requests (auto-review, titles, summaries): they carry their own small context.
-      this.requests.push({...usage,at:t,turnId:event.turnId??null,rate,rateEstimated:estimated,auxiliary:event.data?.auxiliary===true});
+      this.requests.push({...usage,at:t,turnId:event.turnId??null,rate,rateEstimated:estimated,auxiliary:event.data?.auxiliary===true,estimatedCredits:count(event.eff?.estimatedCredits)});
     }else if(event.type==='native-event'&&event.name==='request/context'&&count(event.data?.contextWindow))this.window=event.data.contextWindow;
     else if(event.type==='turn-end')this.segment=null;
   }
@@ -144,9 +144,11 @@ export class SessionMetrics{
     const known=rows.filter(r=>r.cached!==null&&r.input>0),mainKnown=known.filter(r=>!r.auxiliary),cachedRows=mainKnown.length?mainKnown:known;
     // Credits are the source's own metering; a request that reported none keeps the sum a lower bound.
     const priced=rows.filter(r=>r.credits!==null);
+    const est=rows.filter(r=>r.estimatedCredits!==null);
     return{requests:rows.length,input:sum('input'),output:sum('output'),
       cacheRatio:cachedRows.length?cachedRows.reduce((n,r)=>n+r.cached,0)/cachedRows.reduce((n,r)=>n+r.input,0):null,
       cacheStatus:cachedRows.some(r=>r.cacheStatus==='estimated')?'estimated':cachedRows.length?'reported':'not_reported',
-      credits:priced.length?priced.reduce((n,r)=>n+r.credits,0):null,creditsPartial:priced.length>0&&priced.length<rows.length};
+      credits:priced.length?priced.reduce((n,r)=>n+r.credits,0):null,creditsPartial:priced.length>0&&priced.length<rows.length,
+      estimatedCredits:est.length?est.reduce((n,r)=>n+r.estimatedCredits,0):null};
   }
 }

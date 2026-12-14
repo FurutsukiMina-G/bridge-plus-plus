@@ -53,23 +53,30 @@ export const reviewAuthority=context=>JSON.stringify([context.project,context.cw
 // Nonstreaming review leaves time for cold startup and falls back to manual confirmation on expiry.
 export function createClaudeReviewer({endpoint,model,fetch:fetchImpl=globalThis.fetch,now=()=>Date.now(),timeoutMs=180000,maxTurns=CLAUDE_REVIEW_MAX_TURNS,maxChars=CLAUDE_REVIEW_MAX_CHARS}={}){
   if(typeof fetchImpl!=='function')throw new Error('自动审查需要可用的 fetch');
-  const cache=new Map();
-  const keyOf=(tool,input)=>{try{return `${tool}\n${JSON.stringify(input??{})}`;}catch{return null;}};
+  const commandCache=new Map(),inputCache=new Map();
   let laneId=randomBytes(8).toString('hex'),history=[],historyChars=0,inFlight=false,authority,revision=0;
   const resetLane=()=>{history=[];historyChars=0;laneId=randomBytes(8).toString('hex');};
   return {
     async review(request,context={},signal){
-      const tool=request?.tool_name??'',input=request?.input??{},key=keyOf(tool,input);
+      const tool=request?.tool_name??'',input=request?.input??{};
       signal?.throwIfAborted();
       const nextAuthority=reviewAuthority(context);
-      if(nextAuthority!==authority){authority=nextAuthority;revision++;cache.clear();resetLane();}
+      if(nextAuthority!==authority){authority=nextAuthority;revision++;inputCache.clear();resetLane();}
       const currentRevision=revision;
       const resetCurrentLane=()=>{if(currentRevision===revision)resetLane();};
-      if(key){const hit=cache.get(key);if(hit){if(hit.expires>now()){if(hit.result.decision!=='allow')resetLane();return {...hit.result,cached:true};}cache.delete(key);}}
       // A long input is shown head and tail with an explicit marker, so nothing hides past the cut,
       // and a truncated call is never allowed without the user: the reviewer did not see all of it.
       const full=textOf(input),truncated=full.length>INPUT_LIMIT;
+      const command=typeof input.command==='string',cache=command?commandCache:inputCache;
+      const key=command
+        ?JSON.stringify([context.cwd??request?.cwd??context.project,input.command.trim(),context.permissionPolicy,tool])
+        :JSON.stringify([tool,full]);
       if(truncated)resetLane();
+      else{
+        const hit=cache.get(key);
+        if(hit?.expires>now())return {...hit.result,cached:true};
+        if(hit)cache.delete(key);
+      }
       const payload={
         project:textOf(context.project),
         cwd:textOf(context.cwd??context.project),
@@ -125,7 +132,7 @@ export function createClaudeReviewer({endpoint,model,fetch:fetchImpl=globalThis.
           historyChars+=userContent.length+rawReply.length;
         }else resetLane();
       }
-      if(key&&result.decision!=='ask')cache.set(key,{result:{decision:result.decision,risk:result.risk,reason:result.reason},expires:now()+CLAUDE_REVIEW_CACHE_MS});
+      if(result.decision==='allow')cache.set(key,{result:{decision:result.decision,risk:result.risk,reason:result.reason},expires:now()+CLAUDE_REVIEW_CACHE_MS});
       return result;
     },
   };
