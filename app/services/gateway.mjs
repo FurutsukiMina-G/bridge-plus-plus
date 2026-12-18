@@ -182,8 +182,10 @@ export class Gateway {
     const includeUsage=body.stream_options?.include_usage===true;
     if(body.stream)body.stream_options={...body.stream_options,include_usage:true};
     if(this.onEffRequest){
+      const capOf=value=>Number.isSafeInteger(value)&&value>0?value:null;
+      const requestOutputCap=capOf(body.max_completion_tokens)??capOf(body.max_tokens);
       try{
-        effLease=this.onEffRequest({bindingId:sessionId??null,turnId:turnId??null,source,runtimeId,modelKey:selected.model.key,pricing:selected.model.pricing,multiplier:selected.model.pricing?.base??null,startedAt:new Date().toISOString(),auxiliary,reportKind,standalone:Boolean(this.service)});
+        effLease=this.onEffRequest({bindingId:sessionId??null,turnId:turnId??null,source,runtimeId,modelKey:selected.model.key,pricing:selected.model.pricing,multiplier:selected.model.pricing?.base??null,startedAt:new Date().toISOString(),auxiliary,reportKind,standalone:Boolean(this.service),identity:selected.model.identity??selected.variant?.identity??null,reasoning:typeof selected.selection.reasoning==='string'?selected.selection.reasoning:null,contextWindow:selected.selection.contextBudget??selected.variant?.contextWindow??selected.model.contextMaximum??null,requestOutputCap,modelOutputCap:selected.model.maxOutputTokens??null});
         effLease?.assertCanSend?.();
       }catch(error){
         await effLease?.end?.({sent:false,usageSeen:false});
@@ -196,6 +198,7 @@ export class Gateway {
     try{effLease?.assertCanSend?.();}catch(error){send(error.status??402,{error:{code:error.code??'EFF_BUDGET_EXHAUSTED',message:error.message,automatic_retry:false}});return;}
     if(runtimeId==='dsh')this.lastDshSource=source;
     effSent=true;
+    effLease?.markSent?.();
     const upstream=await this.fetchGeneration(worker.url+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${worker.key}`,'x-bridge-request-kind':reportKind},body:JSON.stringify(body),signal:controller.signal});
     const requestId=upstream.headers.get(source==='qoder'?'x-qoderbridge-request-id':'x-request-id');
     if(sessionId&&turnId&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId??'')){
@@ -203,7 +206,7 @@ export class Gateway {
       catch{/* Without durable attribution the feedback exporter omits the report. */}
     }
     res.writeHead(upstream.status,{'content-type':upstream.headers.get('content-type')??'application/json','cache-control':'no-store'});
-    await relayCompletion(upstream,res,{economy,signal:controller.signal,includeUsage,auxiliary,toolsCount,reportKind,model:body.model,contextWindow:selected.selection.contextBudget??selected.variant.contextWindow,started,sanitizeError:error=>failureValue(error,[this.key,worker.key]),onUsage:async event=>{
+    await relayCompletion(upstream,res,{economy,signal:controller.signal,includeUsage,auxiliary,toolsCount,reportKind,model:body.model,contextWindow:selected.selection.contextBudget??selected.variant.contextWindow,started,sanitizeError:error=>failureValue(error,[this.key,worker.key]),onReasoningChars:count=>{if(effLease?.bill&&Number.isFinite(count)&&count>0)effLease.bill.reasoningChars+=count;},onUsage:async event=>{
       if(event?.type==='usage'&&event.scope==='request'){
         effUsageSeen=true;
         if(event.shape&&!event.data?.shape)event={...event,data:{...event.data,shape:event.shape}};

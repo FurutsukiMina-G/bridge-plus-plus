@@ -76,7 +76,9 @@ export class SessionMetrics{
       else if(segment&&segment.last-segment.first>=400){rate=segment.tokens/((segment.last-segment.first)/1000);estimated=true;}
       if(usage.window)this.window=usage.window;
       // The gateway marks tool-less requests (auto-review, titles, summaries): they carry their own small context.
-      this.requests.push({...usage,at:t,turnId:event.turnId??null,rate,rateEstimated:estimated,auxiliary:event.data?.auxiliary===true,estimatedCredits:count(event.eff?.estimatedCredits)});
+      this.requests.push({...usage,at:t,turnId:event.turnId??null,rate,rateEstimated:estimated,auxiliary:event.data?.auxiliary===true,
+        estimatedCredits:count(event.eff?.estimatedTotalCredits)??count(event.eff?.estimatedCredits),
+        hasImputation:event.eff?.hasImputation===true});
     }else if(event.type==='native-event'&&event.name==='request/context'&&count(event.data?.contextWindow))this.window=event.data.contextWindow;
     else if(event.type==='turn-end')this.segment=null;
   }
@@ -149,6 +151,7 @@ export class SessionMetrics{
       cacheRatio:cachedRows.length?cachedRows.reduce((n,r)=>n+r.cached,0)/cachedRows.reduce((n,r)=>n+r.input,0):null,
       cacheStatus:cachedRows.some(r=>r.cacheStatus==='estimated')?'estimated':cachedRows.length?'reported':'not_reported',
       credits:priced.length?priced.reduce((n,r)=>n+r.credits,0):null,creditsPartial:priced.length>0&&priced.length<rows.length,
-      estimatedCredits:est.length?est.reduce((n,r)=>n+r.estimatedCredits,0):null};
+      estimatedCredits:est.length?est.reduce((n,r)=>n+r.estimatedCredits,0):null,
+      hasImputation:rows.some(r=>r.hasImputation===true)};
   }
 }

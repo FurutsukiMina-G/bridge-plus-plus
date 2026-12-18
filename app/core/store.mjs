@@ -99,10 +99,10 @@ export class Store extends EventEmitter {
     const snapshot=structuredClone(this.state);
     delete snapshot.deletedSessionJournals;delete snapshot.sessionCleanup;
     snapshot.preferences.startup=normalizeStartupPreferences(snapshot.preferences.startup);
-    if(snapshot.eff&&typeof snapshot.eff==='object')delete snapshot.eff.history;
+    if(snapshot.eff&&typeof snapshot.eff==='object'){delete snapshot.eff.history;delete snapshot.eff.modelRates;delete snapshot.eff.calibrationCandidates;}
     for(const session of snapshot.sessions){
       if(session.eff&&typeof session.eff==='object'){
-        delete session.eff.lastUsageId;delete session.eff.lastTurnId;delete session.eff.rateAlertAt;delete session.eff.samplesByPair;delete session.eff.stats;delete session.eff.lastTurn;
+        delete session.eff.lastUsageId;delete session.eff.lastTurnId;delete session.eff.rateAlertAt;delete session.eff.samplesByPair;delete session.eff.stats;delete session.eff.lastTurn;delete session.eff.reconciliation;
       }
     }
     return snapshot;

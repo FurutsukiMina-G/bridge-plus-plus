@@ -101,6 +101,20 @@ test('pending prefers the previous complete version and excludes the target',asy
   await put(record,RECORD('healthy','5.12.3'));
   assert.equal(resolveWindowsWorkbuddyInstall({env})?.version,'5.12.3','activated');
 });
+test('WorkBuddy 5.13 bare completion marker resolves the standard executable of the previous version',async t=>{
+  const base=await temp(t),local=join(base,'local'),root=join(local,'Programs','WorkBuddy'),env=envFor(local,join(base,'pf'));
+  const previous=await version(root,'5.13.1',{manifest:{versioned:true}});await version(root,'5.13.2',{manifest:{versioned:true}});
+  await put(join(root,'activation.record'),RECORD('pending','5.13.2','5.13.1'));
+  const found=resolveWindowsWorkbuddyInstall({env});
+  assert.equal(found?.version,'5.13.1');
+  assert.equal(found.executable,join(previous,'WorkBuddy-app.exe'));
+  assert.equal(found.cliPath,cliIn(previous));
+  // The marker alone is not enough: the standard executable must exist, and versioned:false is no marker.
+  const b2=await temp(t),l2=join(b2,'local'),r2=join(l2,'Programs','WorkBuddy');
+  await version(r2,'5.13.1',{manifest:{versioned:true},exe:null});await version(r2,'5.13.0',{manifest:{versioned:false}});
+  await put(join(r2,'activation.record'),RECORD('pending','5.13.2','5.13.1'));
+  assert.equal(resolveWindowsWorkbuddyInstall({env:envFor(l2,join(b2,'pf'))}),undefined);
+});
 test('scan ignores junctions on the versions directory and version entries',async t=>{
   const base=await temp(t),local=join(base,'local'),root=join(local,'Programs','WorkBuddy'),outside=join(base,'outside');
   await version(outside,'7.0.0');

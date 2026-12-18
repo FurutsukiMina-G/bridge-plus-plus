@@ -422,6 +422,9 @@ test('Gateway single hook deduplicates Anthropic/Responses hops, records missing
   assert.equal(read1.session.coverage.pricedRequests,2);
   const expectedCredits=((100_000*0.11*inRate+200*0.11*outRate)/1e6)*2;
   assert.ok(Math.abs(read1.budget.spentCredits-expectedCredits)<1e-9);
+  assert.ok(read1.budget.budgetUsedCredits>read1.budget.spentCredits);
+  assert.equal(read1.session.credits.hasImputation,true);
+  assert.equal(read1.session.credits.syntheticRequests,1);
 
   // Restart: change rate and reopen store -> stored ledger rows keep original credits (never repriced)
   await store.mutate(st=>{st.eff.rates.workbuddy.inPerM=100;});
@@ -431,6 +434,9 @@ test('Gateway single hook deduplicates Anthropic/Responses hops, records missing
   manager=new Sessions(store,providers,null,[{id:'claude',installed:true,status:'ready'}],{constructors:{claude:FakeAdapter}});
   const read2=await manager.effRead(s.id);
   assert.ok(Math.abs(read2.budget.spentCredits-expectedCredits)<1e-9,'replayed credits must not be repriced');
+  assert.ok(Math.abs(read2.budget.budgetUsedCredits-read1.budget.budgetUsedCredits)<1e-9,'replayed total must not be repriced');
+  assert.equal(read2.session.credits.hasImputation,true);
+  assert.equal(read2.session.credits.syntheticRequests,1);
   assert.equal(read2.session.mainRequests,2);
   assert.equal(read2.session.auxiliaryRequests,1);
 });

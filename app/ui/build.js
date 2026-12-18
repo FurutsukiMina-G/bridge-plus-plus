@@ -3665,7 +3665,16 @@ var SessionMetrics = class {
         estimated = true;
       }
       if (usage.window) this.window = usage.window;
-      this.requests.push({ ...usage, at: t, turnId: event.turnId ?? null, rate, rateEstimated: estimated, auxiliary: event.data?.auxiliary === true, estimatedCredits: count(event.eff?.estimatedCredits) });
+      this.requests.push({
+        ...usage,
+        at: t,
+        turnId: event.turnId ?? null,
+        rate,
+        rateEstimated: estimated,
+        auxiliary: event.data?.auxiliary === true,
+        estimatedCredits: count(event.eff?.estimatedTotalCredits) ?? count(event.eff?.estimatedCredits),
+        hasImputation: event.eff?.hasImputation === true
+      });
     } else if (event.type === "native-event" && event.name === "request/context" && count(event.data?.contextWindow)) this.window = event.data.contextWindow;
     else if (event.type === "turn-end") this.segment = null;
   }
@@ -3740,7 +3749,8 @@ var SessionMetrics = class {
       cacheStatus: cachedRows.some((r) => r.cacheStatus === "estimated") ? "estimated" : cachedRows.length ? "reported" : "not_reported",
       credits: priced.length ? priced.reduce((n, r) => n + r.credits, 0) : null,
       creditsPartial: priced.length > 0 && priced.length < rows.length,
-      estimatedCredits: est.length ? est.reduce((n, r) => n + r.estimatedCredits, 0) : null
+      estimatedCredits: est.length ? est.reduce((n, r) => n + r.estimatedCredits, 0) : null,
+      hasImputation: rows.some((r) => r.hasImputation === true)
     };
   }
 };
@@ -19207,6 +19217,102 @@ var SOURCE_LABELS = { workbuddy: "WorkBuddy", qoder: "Qoder", antigravity: "Anti
 var isNum = (v2) => typeof v2 === "number" && Number.isFinite(v2);
 var isNonNeg = (v2) => isNum(v2) && v2 >= 0;
 var isPos = (v2) => isNum(v2) && v2 > 0;
+var CREDIT_BASIS_LABELS = {
+  actual: ["\u5B9E\u6263", "\u5DF2\u6309\u5B9E\u6263\u8BA1\u5165"],
+  actual_plus_estimate: ["\u5B9E\u6263+\u5F85\u7ED3", "\u5DF2\u786E\u8BA4\u5B9E\u6263 + \u5F85\u7ED3\u7B97\u4F30\u7B97"],
+  estimate: ["\u4F30\u7B97", "\u6682\u6309\u4F30\u7B97\u8BA1\u5165"],
+  reported: ["\u5B9E\u62A5", "\u6309\u4E0A\u6E38\u5B9E\u62A5\u8BA1\u5165"],
+  free: ["\u514D\u8D39", "\u660E\u786E\u514D\u8D39"],
+  unknown: ["\u672A\u77E5", "\u8D39\u7528\u6682\u4E0D\u53EF\u786E\u5B9A"]
+};
+function formatCreditBasis(basis, { detailed = false } = {}) {
+  const pair = CREDIT_BASIS_LABELS[basis];
+  return pair ? pair[detailed ? 1 : 0] : "";
+}
+var CREDIT_REASONS = {
+  no_anchor: ["\u7F3A\u5C11\u8D77\u59CB\u4F59\u989D\uFF0C\u6682\u6309\u4F30\u7B97", "\u65E0\u8D77\u59CB\u4F59\u989D"],
+  balance_unavailable: ["\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6\u4F59\u989D\uFF0C\u6682\u6309\u4F30\u7B97", "\u4F59\u989D\u4E0D\u53EF\u7528"],
+  stale_balance: ["\u4F59\u989D\u5FEB\u7167\u5DF2\u8FC7\u671F\uFF0C\u6682\u6309\u4F30\u7B97", "\u4F59\u989D\u5DF2\u8FC7\u671F"],
+  settlement_pending: ["\u4F59\u989D\u901A\u5E38\u5EF6\u8FDF 1\u20133 \u5206\u949F\u7ED3\u7B97", "\u5F85\u7ED3\u7B97"],
+  concurrent_sessions: ["\u540C\u6E90\u6709\u5176\u4ED6\u4F1A\u8BDD\u5728\u8FD0\u884C\uFF0C\u65E0\u6CD5\u533A\u5206\u5B9E\u6263", "\u540C\u6E90\u591A\u4F1A\u8BDD"],
+  previous_session_pending: ["\u4E0A\u4E00\u4F1A\u8BDD\u53EF\u80FD\u4ECD\u6709\u5F85\u7ED3\u7B97\u8D39\u7528\uFF0C\u6682\u6309\u4F30\u7B97", "\u4E0A\u4F1A\u8BDD\u5F85\u7ED3\u7B97"],
+  unattributed_request: ["\u6709\u65E0\u6CD5\u5F52\u5C5E\u7684\u540C\u6E90\u8BF7\u6C42\uFF0C\u6682\u6309\u4F30\u7B97", "\u6709\u672A\u5F52\u5C5E\u8BF7\u6C42"],
+  native_activity: ["\u68C0\u6D4B\u5230\u539F\u751F\u5BA2\u6237\u7AEF\u6D3B\u52A8\uFF0C\u65E0\u6CD5\u533A\u5206\u5B9E\u6263", "\u6709\u539F\u751F\u5BA2\u6237\u7AEF\u6D3B\u52A8"],
+  account_changed: ["\u8D26\u53F7\u3001\u5957\u9910\u6216\u7B7E\u5230\u72B6\u6001\u53D8\u5316\uFF0C\u5F53\u524D\u533A\u95F4\u65E0\u6CD5\u5BF9\u8D26", "\u8D26\u53F7\u6216\u5957\u9910\u53D8\u5316"],
+  balance_increased: ["\u4F59\u989D\u589E\u52A0\uFF0C\u5F53\u524D\u533A\u95F4\u65E0\u6CD5\u5BF9\u8D26", "\u4F59\u989D\u6709\u589E\u52A0"],
+  non_monotonic_snapshot: ["\u4F59\u989D\u65F6\u95F4\u987A\u5E8F\u5F02\u5E38\uFF0C\u6682\u6309\u4F30\u7B97", "\u4F59\u989D\u65F6\u95F4\u5F02\u5E38"],
+  mixed_turns: ["\u8FD9\u6BB5\u4F59\u989D\u8986\u76D6\u591A\u8F6E\uFF0C\u4EC5\u63D0\u4F9B\u4F1A\u8BDD\u7EA7\u5B9E\u6263", "\u591A\u8F6E\u5408\u5E76\u7ED3\u7B97"],
+  mixed_segments: ["\u4F59\u989D\u8DE8\u8D8A\u9884\u7B97\u6BB5\uFF0C\u6682\u6309\u4F30\u7B97", "\u8DE8\u9884\u7B97\u6BB5"],
+  process_restart: ["\u91CD\u542F\u671F\u95F4\u7684\u4F59\u989D\u53D8\u5316\u65E0\u6CD5\u5F52\u5C5E\uFF0C\u6682\u6309\u4F30\u7B97", "\u91CD\u542F\u4E2D\u65AD\u5BF9\u8D26"],
+  legacy_history: ["\u5386\u53F2\u8BB0\u5F55\u7F3A\u5C11\u5BF9\u8D26\u6570\u636E\uFF0C\u6682\u6309\u4F30\u7B97", "\u5386\u53F2\u65E0\u5BF9\u8D26"],
+  unpriced_usage: ["\u90E8\u5206\u8BF7\u6C42\u7F3A\u5C11\u6709\u6548\u8BA1\u4EF7\u4FE1\u606F", "\u90E8\u5206\u65E0\u6CD5\u8BA1\u4EF7"],
+  unsupported_source: ["\u8BE5\u6765\u6E90\u4E0D\u652F\u6301\u4F1A\u8BDD\u4F59\u989D\u5BF9\u8D26", "\u4E0D\u652F\u6301\u5BF9\u8D26"]
+};
+function formatCreditReason(reason, { short = false } = {}) {
+  const pair = CREDIT_REASONS[reason];
+  return pair ? pair[short ? 1 : 0] : "";
+}
+function isUncalibrated(obj) {
+  if (obj?.calibration === "uncalibrated") return true;
+  return obj?.calibration === "mixed" && Array.isArray(obj.uncalibratedModelKeys) && obj.uncalibratedModelKeys.length > 0;
+}
+var DISCREPANCY_CAUSES = {
+  actual_higher: "\u5B9E\u6263\u660E\u663E\u9AD8\u4E8E\u4F30\u7B97\uFF0C\u53EF\u80FD\u539F\u56E0\uFF1A\u8BE5\u6A21\u578B\u7F13\u5B58\u547D\u4E2D\u4EF7\u6216\u8F93\u51FA\u4EF7\u4E0E\u5F53\u524D\u53C2\u6570\u4E0D\u540C\u3001\u601D\u8003\u7528\u91CF\u672A\u4E0A\u62A5\uFF0C\u6216\u5B58\u5728\u88AB\u5207\u65AD\u7684\u8BF7\u6C42\u3002",
+  estimate_higher: "\u4F30\u7B97\u660E\u663E\u9AD8\u4E8E\u5B9E\u6263\uFF0C\u53EF\u80FD\u539F\u56E0\uFF1A\u6A21\u578B\u5B9E\u9645\u6298\u6263\u66F4\u9AD8\u3001\u601D\u8003\u7528\u91CF\u5DF2\u5305\u542B\u5728\u8F93\u51FA\u4E2D\uFF0C\u6216\u90E8\u5206\u4E2D\u65AD\u8BF7\u6C42\u672A\u6263\u8D39\u3002"
+};
+function formatDiscrepancyNote(obj) {
+  if (obj?.discrepancyWarning !== true) return { warn: false, tone: "normal", shortText: "", detailText: "", causeText: "" };
+  let direction = obj.discrepancyDirection;
+  if (direction !== "actual_higher" && direction !== "estimate_higher") {
+    const actual = obj.actualCredits ?? obj.observedCredits, est = obj.estimatedCredits;
+    direction = isNum(actual) && isNum(est) && actual < est ? "estimate_higher" : "actual_higher";
+  }
+  const ratio = isPos(obj.discrepancyRatio) ? obj.discrepancyRatio : null;
+  let tone, shortText;
+  if (direction === "estimate_higher") {
+    tone = "warn";
+    shortText = ratio != null ? `\u4F30\u7B97\u9AD8\u4E8E\u5B9E\u6263 ${ratio.toFixed(1)}\u500D` : "\u5B9E\u6263\u4F4E\u4E8E\u4F30\u7B97";
+  } else {
+    tone = "danger";
+    shortText = ratio != null ? `\u5B9E\u6263\u9AD8\u4E8E\u4F30\u7B97 ${ratio.toFixed(1)}\u500D` : "\u5B9E\u6263\u9AD8\u4E8E\u4F30\u7B97";
+  }
+  const detailText = isNonNeg(obj.comparisonEstimatedCredits) && isNonNeg(obj.comparisonActualCredits) ? `\u540C\u8303\u56F4\u4F30\u7B97 ${formatCredits(obj.comparisonEstimatedCredits)} \xB7 \u5B9E\u6263 ${formatCredits(obj.comparisonActualCredits)}` : "";
+  return { warn: true, tone, shortText, detailText, causeText: DISCREPANCY_CAUSES[direction] };
+}
+function creditTagParts(c) {
+  const hasImp = c?.hasImputation === true, uncal = isUncalibrated(c);
+  return { hasImp, uncal, tags: [...hasImp ? ["\u542B\u4F30\u8BA1"] : [], ...uncal ? ["\u672A\u6821\u51C6"] : []] };
+}
+function estimateTitleLine(c, est) {
+  if (!isNonNeg(est)) return "";
+  const tags = creditTagParts(c).tags.join("\xB7");
+  return `\u4F30\u7B97\uFF1A${formatCredits(est)} \u79EF\u5206${tags ? `\uFF08${tags}\uFF09` : ""}`;
+}
+function actualTitleLines(c) {
+  const lines = [], reasonText = formatCreditReason(c?.reason), recon = c?.reconciliation, actual = c?.actualCredits;
+  if (recon === "settled") {
+    if (isNum(actual)) lines.push(`\u5B9E\u6263\uFF1A${formatCredits(actual)} \u79EF\u5206\uFF08\u5DF2\u7ED3\u7B97\uFF09`);
+    if (reasonText) lines.push(reasonText);
+  } else if (recon === "pending") {
+    const observed = c?.observedCredits, pending2 = c?.pendingCredits;
+    if (isNonNeg(observed)) lines.push(`\u5DF2\u89C2\u5BDF\u5B9E\u6263\uFF1A${formatCredits(observed)} \u79EF\u5206${isNonNeg(pending2) ? `\uFF0C\u5F85\u7ED3\u7B97\u7EA6 ${formatCredits(pending2)} \u79EF\u5206` : ""}`);
+    else lines.push("\u5B9E\u6263\uFF1A\u5F85\u7ED3\u7B97");
+    lines.push(reasonText || "\u4F59\u989D\u901A\u5E38\u5EF6\u8FDF 1\u20133 \u5206\u949F\u7ED3\u7B97");
+  } else if (recon === "partial") {
+    const unrec = c?.unreconciledCredits;
+    lines.push(`\u5B9E\u6263\uFF1A\u5DF2\u786E\u8BA4 ${isNonNeg(actual) ? `${formatCredits(actual)} \u79EF\u5206` : "\u672A\u77E5"}${isNonNeg(unrec) ? ` \xB7 \u672A\u5BF9\u8D26\u7EA6 ${formatCredits(unrec)} \u79EF\u5206` : ""}`);
+    if (reasonText) lines.push(reasonText);
+  } else if (recon === "unavailable") {
+    lines.push(`\u5B9E\u6263\uFF1A\u6682\u4E0D\u53EF\u7528${reasonText ? `\uFF08${reasonText}\uFF09` : ""}`);
+  } else if (recon === "not_applicable") {
+    const label = c?.basis === "reported" ? "\u4E0A\u6E38\u5B9E\u62A5" : c?.basis === "free" ? "\u660E\u786E\u514D\u8D39" : reasonText || "\u8BE5\u6765\u6E90\u4E0D\u652F\u6301\u4F1A\u8BDD\u4F59\u989D\u5BF9\u8D26";
+    lines.push(`\u5B9E\u6263\uFF1A\u4E0D\u9002\u7528\uFF08${label}\uFF09`);
+  } else {
+    if (isNonNeg(actual)) lines.push(`\u5B9E\u6263\uFF1A${formatCredits(actual)} \u79EF\u5206`);
+    else lines.push(`\u5B9E\u6263\uFF1A\u6682\u4E0D\u53EF\u7528${reasonText ? `\uFF08${reasonText}\uFF09` : ""}`);
+  }
+  return lines;
+}
 function effSourceName(source) {
   return SOURCE_LABELS[source] ?? (typeof source === "string" && source ? source : "");
 }
@@ -19232,7 +19338,7 @@ function parseBudgetInput(raw) {
   if (!Number.isFinite(value) || value < 1) return { ok: false, value: null, error: "\u9884\u7B97\u6700\u5C0F\u4E3A 1 \u79EF\u5206" };
   return { ok: true, value, error: null };
 }
-function formatBudgetChip({ mode = "new", preflightBudget = null, draftBudget = void 0, budget = null } = {}) {
+function formatBudgetChip({ mode = "new", preflightBudget = null, preflightEstimate = null, draftBudget = void 0, budget = null } = {}) {
   if (mode === "new") {
     if (!preflightBudget || preflightBudget.supported !== true) {
       return { visible: false, text: "", tone: "normal", progress: null, required: false, accentBorder: false, title: "", limitCredits: null, spentCredits: null, remainingCredits: null };
@@ -19242,48 +19348,139 @@ function formatBudgetChip({ mode = "new", preflightBudget = null, draftBudget = 
     const credits = draftBudget === void 0 ? required2 ? fallback : null : required2 && draftBudget == null ? fallback : draftBudget;
     const hasCredits = isPos(credits);
     const text4 = hasCredits ? `\u9884\u7B97 ${formatBudgetNumber(credits)}` : "\u9884\u7B97 \u4E0D\u9650";
-    const title2 = hasCredits ? `\u672C\u6BB5\u989D\u5EA6 ${formatBudgetNumber(credits)} \u79EF\u5206${required2 ? "\uFF08\u9AD8\u500D\u7387\u6A21\u578B\u5FC5\u8BBE\uFF09" : ""}\uFF0C\u70B9\u51FB\u8C03\u6574` : "\u672A\u8BBE\u9884\u7B97\uFF0C\u70B9\u51FB\u8BBE\u7F6E\u6BCF\u6BB5\u989D\u5EA6";
-    return { visible: true, text: text4, tone: "normal", progress: null, required: required2, accentBorder: required2, title: title2, limitCredits: hasCredits ? credits : null, spentCredits: 0, remainingCredits: hasCredits ? credits : null };
+    let title = hasCredits ? `\u672C\u6BB5\u989D\u5EA6 ${formatBudgetNumber(credits)} \u79EF\u5206${required2 ? "\uFF08\u9AD8\u500D\u7387\u6A21\u578B\u5FC5\u8BBE\uFF09" : ""}\uFF0C\u70B9\u51FB\u8C03\u6574` : "\u672A\u8BBE\u9884\u7B97\uFF0C\u70B9\u51FB\u8BBE\u7F6E\u6BCF\u6BB5\u989D\u5EA6";
+    if (isUncalibrated(preflightEstimate)) title += "\n\u5F53\u524D\u6A21\u578B\u5355\u4EF7\u672A\u6821\u51C6";
+    return { visible: true, text: text4, tone: "normal", progress: null, required: required2, accentBorder: required2, title, limitCredits: hasCredits ? credits : null, spentCredits: 0, remainingCredits: hasCredits ? credits : null };
   }
   if (!budget || budget.state === "unsupported") {
     return { visible: false, text: "", tone: "normal", progress: null, required: false, accentBorder: false, title: "", limitCredits: null, spentCredits: null, remainingCredits: null };
   }
   const required = budget.required === true;
+  if (budget.version !== 2) {
+    if (budget.state === "unset") {
+      return { visible: true, text: "\u9884\u7B97 \u4E0D\u9650", tone: "normal", progress: null, required, accentBorder: false, title: "\u5F53\u524D\u4F1A\u8BDD\u672A\u8BBE\u9884\u7B97\uFF0C\u70B9\u51FB\u8BBE\u7F6E\u6BCF\u6BB5\u989D\u5EA6", limitCredits: null, spentCredits: null, remainingCredits: null };
+    }
+    const limit2 = isPos(budget.limitCredits) ? budget.limitCredits : isPos(budget.grantedCredits) ? budget.grantedCredits : null;
+    const granted = isPos(budget.grantedCredits) ? budget.grantedCredits : limit2;
+    const rawSpent = isNonNeg(budget.spentCredits) ? budget.spentCredits : 0;
+    const segmentBase = granted != null && limit2 != null && granted > limit2 ? granted - limit2 : 0;
+    const segmentSpent = Math.max(0, rawSpent - segmentBase);
+    const remaining2 = isNonNeg(budget.remainingCredits) ? budget.remainingCredits : granted != null ? Math.max(0, granted - rawSpent) : limit2 != null ? Math.max(0, limit2 - segmentSpent) : 0;
+    const unknown2 = isPos(budget.coverage?.unknownRequests) ? Math.round(budget.coverage.unknownRequests) : 0;
+    const baseTitle = limit2 != null ? `\u672C\u6BB5\u989D\u5EA6 ${formatBudgetNumber(limit2)} \u79EF\u5206 \xB7 \u5DF2\u7528 ${formatCredits(segmentSpent)}\uFF08\u4F30\u7B97\uFF09 \xB7 \u5269\u4F59 ${formatCredits(remaining2)}` : `\u5DF2\u7528 ${formatCredits(segmentSpent)}\uFF08\u4F30\u7B97\uFF09`;
+    const title = unknown2 > 0 ? `${baseTitle}
+\u6709 ${unknown2} \u4E2A\u8BF7\u6C42\u65E0\u6CD5\u8BA1\u4EF7\uFF0C\u5B9E\u9645\u53EF\u80FD\u66F4\u591A` : baseTitle;
+    if (budget.state === "exhausted") {
+      return { visible: true, text: "\u9884\u7B97\u5DF2\u7528\u5B8C", tone: "red", progress: 1, required, accentBorder: false, title, limitCredits: limit2, spentCredits: segmentSpent, remainingCredits: 0 };
+    }
+    const ratio = limit2 ? segmentSpent / limit2 : 0;
+    const tone2 = ratio >= 1 ? "red" : ratio >= 0.8 ? "amber" : "normal";
+    const progress2 = Math.max(0, Math.min(1, ratio));
+    const text4 = limit2 != null ? `\u5DF2\u7528 ${formatCredits(segmentSpent)} / ${formatBudgetNumber(limit2)}` : `\u5DF2\u7528 ${formatCredits(segmentSpent)}`;
+    return { visible: true, text: text4, tone: tone2, progress: progress2, required, accentBorder: false, title, limitCredits: limit2, spentCredits: segmentSpent, remainingCredits: remaining2 };
+  }
+  const uncalibrated = isUncalibrated(budget), hasImp = budget.hasImputation === true;
+  const disc = formatDiscrepancyNote(budget);
+  const basisLabel = formatCreditBasis(budget.basis), basisDetail = formatCreditBasis(budget.basis, { detailed: true });
+  const unknown = isPos(budget.coverage?.unknownRequests) ? Math.round(budget.coverage.unknownRequests) : 0;
   if (budget.state === "unset") {
-    return { visible: true, text: "\u9884\u7B97 \u4E0D\u9650", tone: "normal", progress: null, required, accentBorder: false, title: "\u5F53\u524D\u4F1A\u8BDD\u672A\u8BBE\u9884\u7B97\uFF0C\u70B9\u51FB\u8BBE\u7F6E\u6BCF\u6BB5\u989D\u5EA6", limitCredits: null, spentCredits: null, remainingCredits: null };
+    const text4 = disc.warn ? "\u9884\u7B97 \u4E0D\u9650 \xB7 \u5B9E\u6263\u504F\u5DEE" : "\u9884\u7B97 \u4E0D\u9650";
+    const tone2 = disc.warn ? disc.tone === "danger" ? "red" : "amber" : "normal";
+    const lines2 = ["\u5F53\u524D\u4F1A\u8BDD\u672A\u8BBE\u9884\u7B97\uFF0C\u70B9\u51FB\u8BBE\u7F6E\u6BCF\u6BB5\u989D\u5EA6"];
+    const estLine2 = estimateTitleLine(budget, budget.estimatedCredits);
+    if (estLine2) lines2.push(estLine2);
+    const hasActual = isNonNeg(budget.actualCredits) || isNonNeg(budget.observedCredits) || budget.reconciliation;
+    if (hasActual) {
+      const pseudo = { ...budget, reconciliation: budget.reconciliation ?? (isNonNeg(budget.actualCredits) ? "settled" : "unavailable") };
+      lines2.push(...actualTitleLines(pseudo));
+    }
+    if (disc.warn) lines2.push("\u63D0\u793A\uFF1A\u5B9E\u6263\u4E0E\u4F30\u7B97\u76F8\u5DEE\u8D85\u8FC7 1.5 \u500D\uFF0C\u70B9\u51FB\u67E5\u770B\u8BE6\u60C5");
+    return {
+      visible: true,
+      text: text4,
+      tone: tone2,
+      progress: null,
+      required,
+      accentBorder: false,
+      title: lines2.join("\n"),
+      limitCredits: null,
+      spentCredits: null,
+      remainingCredits: null,
+      basisLabel,
+      reconciliation: budget.reconciliation ?? null,
+      discrepancyWarning: disc.warn,
+      uncalibrated,
+      hasImputation: hasImp
+    };
   }
   const limit = isPos(budget.limitCredits) ? budget.limitCredits : isPos(budget.grantedCredits) ? budget.grantedCredits : null;
-  const granted = isPos(budget.grantedCredits) ? budget.grantedCredits : limit;
-  const rawSpent = isNonNeg(budget.spentCredits) ? budget.spentCredits : 0;
-  const segmentBase = granted != null && limit != null && granted > limit ? granted - limit : 0;
-  const segmentSpent = Math.max(0, rawSpent - segmentBase);
-  const remaining = isNonNeg(budget.remainingCredits) ? budget.remainingCredits : granted != null ? Math.max(0, granted - rawSpent) : limit != null ? Math.max(0, limit - segmentSpent) : 0;
-  const unknown = isPos(budget.coverage?.unknownRequests) ? Math.round(budget.coverage.unknownRequests) : 0;
-  const baseTitle = limit != null ? `\u672C\u6BB5\u989D\u5EA6 ${formatBudgetNumber(limit)} \u79EF\u5206 \xB7 \u5DF2\u7528 ${formatCredits(segmentSpent)}\uFF08\u4F30\u7B97\uFF09 \xB7 \u5269\u4F59 ${formatCredits(remaining)}` : `\u5DF2\u7528 ${formatCredits(segmentSpent)}\uFF08\u4F30\u7B97\uFF09`;
-  const title = unknown > 0 ? `${baseTitle}
-\u6709 ${unknown} \u4E2A\u8BF7\u6C42\u65E0\u6CD5\u8BA1\u4EF7\uFF0C\u5B9E\u9645\u53EF\u80FD\u66F4\u591A` : baseTitle;
+  const used = isNonNeg(budget.segmentUsedCredits) ? budget.segmentUsedCredits : null;
+  const remaining = budget.state === "exhausted" ? 0 : isNonNeg(budget.remainingCredits) ? budget.remainingCredits : limit != null && used != null ? Math.max(0, limit - used) : null;
+  let text3;
   if (budget.state === "exhausted") {
-    return { visible: true, text: "\u9884\u7B97\u5DF2\u7528\u5B8C", tone: "red", progress: 1, required, accentBorder: false, title, limitCredits: limit, spentCredits: segmentSpent, remainingCredits: 0 };
+    text3 = limit != null && used != null ? `\u9884\u7B97\u5DF2\u7528\u5B8C \xB7 ${formatCredits(used)} / ${formatBudgetNumber(limit)}${basisLabel ? `\uFF08${basisLabel}\uFF09` : ""}` : "\u9884\u7B97\u5DF2\u7528\u5B8C";
+  } else if (used == null) {
+    text3 = limit != null ? `\u5DF2\u7528 \u672A\u77E5 / ${formatBudgetNumber(limit)}` : "\u5DF2\u7528 \u672A\u77E5";
+  } else {
+    let paren = basisLabel;
+    if (budget.basis === "estimate" || budget.basis === "actual_plus_estimate") {
+      const suffix = [uncalibrated ? "\u672A\u6821\u51C6" : "", hasImp ? "\u542B\u4F30\u8BA1" : ""].filter(Boolean).join("\xB7");
+      if (suffix) paren = paren ? `${paren} \xB7 ${suffix}` : suffix;
+    }
+    const base = limit != null ? `\u5DF2\u7528 ${formatCredits(used)} / ${formatBudgetNumber(limit)}${paren ? `\uFF08${paren}\uFF09` : ""}` : `\u5DF2\u7528 ${formatCredits(used)}${paren ? `\uFF08${paren}\uFF09` : ""}`;
+    text3 = disc.warn ? `${base} \xB7 \u504F\u5DEE\u5927` : base;
   }
-  const ratio = limit ? segmentSpent / limit : 0;
-  const tone = ratio >= 1 ? "red" : ratio >= 0.8 ? "amber" : "normal";
-  const progress = Math.max(0, Math.min(1, ratio));
-  const text3 = limit != null ? `\u5DF2\u7528 ${formatCredits(segmentSpent)} / ${formatBudgetNumber(limit)}` : `\u5DF2\u7528 ${formatCredits(segmentSpent)}`;
-  return { visible: true, text: text3, tone, progress, required, accentBorder: false, title, limitCredits: limit, spentCredits: segmentSpent, remainingCredits: remaining };
+  let tone, progress;
+  if (budget.state === "exhausted") {
+    tone = "red";
+    progress = 1;
+  } else {
+    const ratio = limit && used != null ? used / limit : null;
+    progress = ratio != null ? Math.max(0, Math.min(1, ratio)) : null;
+    tone = ratio != null && ratio >= 1 ? "red" : disc.tone === "danger" ? "red" : ratio != null && ratio >= 0.8 || disc.tone === "warn" ? "amber" : "normal";
+  }
+  const lines = [];
+  lines.push(limit != null ? `\u672C\u6BB5\u989D\u5EA6 ${formatBudgetNumber(limit)} \u79EF\u5206 \xB7 \u9884\u7B97\u5DF2\u8BA1 ${used != null ? formatCredits(used) : "\u672A\u77E5"}${basisDetail ? `\uFF08${basisDetail}\uFF09` : ""} \xB7 \u5269\u4F59 ${remaining != null ? formatCredits(remaining) : "\u672A\u77E5"}` : `\u9884\u7B97\u5DF2\u8BA1 ${used != null ? formatCredits(used) : "\u672A\u77E5"}${basisDetail ? `\uFF08${basisDetail}\uFF09` : ""}`);
+  const estLine = estimateTitleLine(budget, budget.estimatedCredits);
+  if (estLine) lines.push(estLine);
+  lines.push(...actualTitleLines(budget));
+  if (disc.warn) lines.push("\u63D0\u793A\uFF1A\u5B9E\u6263\u4E0E\u4F30\u7B97\u76F8\u5DEE\u8D85\u8FC7 1.5 \u500D\uFF0C\u70B9\u51FB\u67E5\u770B\u8BE6\u60C5");
+  if (unknown > 0) lines.push(`\u6709 ${unknown} \u4E2A\u8BF7\u6C42\u7F3A\u5C11\u771F\u5B9E\u7528\u91CF`);
+  return {
+    visible: true,
+    text: text3,
+    tone,
+    progress,
+    required,
+    accentBorder: false,
+    title: lines.join("\n"),
+    limitCredits: limit,
+    spentCredits: used,
+    remainingCredits: remaining,
+    basisLabel,
+    reconciliation: budget.reconciliation ?? null,
+    discrepancyWarning: disc.warn,
+    uncalibrated,
+    hasImputation: hasImp
+  };
 }
 function formatPreflightLine(preflight) {
   if (!preflight || preflight.needsModelSelection) return "";
   const parts = [];
   const est = preflight.estimate;
+  const estTags = [];
+  if (est?.hasImputation === true) estTags.push("\u542B\u4F30\u8BA1");
+  if (isUncalibrated(est)) estTags.push("\u672A\u6821\u51C6");
   if (est?.status === "ok" && isNonNeg(est.lowCredits) && isNonNeg(est.highCredits)) {
     const low = formatCredits(est.lowCredits), high = formatCredits(est.highCredits);
     const range = low === high ? low : `${low}\u2013${high}`;
     const samples = isPos(est.samples) ? Math.round(est.samples) : null;
     const basis = est.basis === "tier" ? "\u540C\u4EF7\u4F4D" : "\u540C\u6A21\u578B\u540C\u73AF\u5883";
-    const note = samples != null ? `\uFF08${basis} ${samples} \u8F6E\uFF09` : "";
+    const inner2 = [...samples != null ? [`${basis} ${samples} \u8F6E`] : [], ...estTags].join(" \xB7 ");
+    const note = inner2 ? `\uFF08${inner2}\uFF09` : "";
     parts.push(`\u9884\u8BA1\u6BCF\u8F6E ${range} \u79EF\u5206${note}`);
   } else if (est?.status === "no_data") {
-    parts.push("\u6682\u65E0\u5386\u53F2\u53EF\u9884\u4F30");
+    parts.push(isUncalibrated(est) ? "\u6682\u65E0\u5386\u53F2\u53EF\u9884\u4F30\uFF08\u5355\u4EF7\u672A\u6821\u51C6\uFF09" : "\u6682\u65E0\u5386\u53F2\u53EF\u9884\u4F30");
   }
   const bal = preflight.balance;
   if (bal && bal.state !== "not_applicable") {
@@ -19296,16 +19493,97 @@ function formatPreflightLine(preflight) {
   }
   return parts.join(" \xB7 ");
 }
+function formatBudgetMenuSummary(budget, sessionCredits = null) {
+  const hasBudget = budget && typeof budget === "object" && budget.version === 2;
+  const hasCredits = sessionCredits && typeof sessionCredits === "object" && sessionCredits.version === 2;
+  if (!hasBudget && !hasCredits) return null;
+  const b = budget ?? {};
+  let usedLine = null;
+  if (b.state && b.state !== "unset") {
+    const limit = isPos(b.limitCredits) ? b.limitCredits : isPos(b.grantedCredits) ? b.grantedCredits : null;
+    const used = isNonNeg(b.segmentUsedCredits) ? b.segmentUsedCredits : null;
+    if (used != null && limit != null) usedLine = `${formatCredits(used)} / ${formatBudgetNumber(limit)} \u79EF\u5206`;
+    else if (used != null) usedLine = `${formatCredits(used)} \u79EF\u5206`;
+  }
+  const basisLabel = formatCreditBasis(b.basis ?? sessionCredits?.basis);
+  const est = isNonNeg(b.estimatedCredits) ? b.estimatedCredits : isNonNeg(sessionCredits?.estimatedCredits) ? sessionCredits.estimatedCredits : null;
+  const estimateText = est != null ? `${formatCredits(est)} \u79EF\u5206` : null;
+  const uncal = isUncalibrated(b) || isUncalibrated(sessionCredits);
+  const hasImp = b.hasImputation === true || sessionCredits?.hasImputation === true;
+  const estimateTags = [...hasImp ? ["\u542B\u4F30\u8BA1"] : [], ...uncal ? ["\u672A\u6821\u51C6"] : []];
+  const recon = b.reconciliation ?? sessionCredits?.reconciliation ?? null;
+  const reasonText = formatCreditReason(b.reason ?? sessionCredits?.reason);
+  let actualText = "\u6682\u4E0D\u53EF\u7528", actualNote = "";
+  if (recon === "settled") {
+    const actual = b.actualCredits ?? sessionCredits?.actualCredits;
+    actualText = isNonNeg(actual) ? `${formatCredits(actual)} \u79EF\u5206\uFF08\u5DF2\u7ED3\u7B97\uFF09` : "\u6682\u4E0D\u53EF\u7528";
+    actualNote = reasonText;
+  } else if (recon === "pending") {
+    const observed = b.observedCredits ?? sessionCredits?.observedCredits, pending2 = b.pendingCredits ?? sessionCredits?.pendingCredits;
+    if (isNonNeg(observed)) {
+      actualText = `\u5DF2\u89C2\u5BDF ${formatCredits(observed)} \u79EF\u5206${isNonNeg(pending2) ? ` \xB7 \u5F85\u7ED3\u7B97\u7EA6 ${formatCredits(pending2)} \u79EF\u5206` : ""}`;
+      actualNote = reasonText;
+    } else {
+      actualText = "\u5F85\u7ED3\u7B97";
+      actualNote = reasonText || "\u4F59\u989D\u901A\u5E38\u5EF6\u8FDF 1\u20133 \u5206\u949F\u7ED3\u7B97";
+    }
+  } else if (recon === "partial") {
+    const actual = b.actualCredits ?? sessionCredits?.actualCredits, unrec = b.unreconciledCredits ?? sessionCredits?.unreconciledCredits;
+    actualText = `\u5DF2\u786E\u8BA4 ${isNonNeg(actual) ? `${formatCredits(actual)} \u79EF\u5206` : "\u672A\u77E5"}${isNonNeg(unrec) ? ` \xB7 \u672A\u5BF9\u8D26\u7EA6 ${formatCredits(unrec)} \u79EF\u5206` : ""}`;
+    actualNote = reasonText;
+  } else if (recon === "unavailable") {
+    actualText = "\u6682\u4E0D\u53EF\u7528";
+    actualNote = reasonText;
+  } else if (recon === "not_applicable") {
+    actualText = "\u4E0D\u9002\u7528";
+    actualNote = reasonText || "\u8BE5\u6765\u6E90\u4E0D\u652F\u6301\u4F1A\u8BDD\u4F59\u989D\u5BF9\u8D26";
+  } else {
+    const actual = b.actualCredits ?? sessionCredits?.actualCredits;
+    actualText = isNonNeg(actual) ? `${formatCredits(actual)} \u79EF\u5206` : "\u6682\u4E0D\u53EF\u7528";
+    actualNote = reasonText;
+  }
+  let discrepancy = formatDiscrepancyNote(b);
+  if (hasCredits && (sessionCredits.discrepancyWarning === true || isNonNeg(sessionCredits.comparisonEstimatedCredits) && isNonNeg(sessionCredits.comparisonActualCredits))) {
+    discrepancy = formatDiscrepancyNote(sessionCredits);
+  }
+  return { usedLine, basisLabel, estimateText, estimateTags, actualText, actualNote, discrepancy, showScopeFoot: recon !== "not_applicable" };
+}
 function formatBudgetExhaustedBanner(budget) {
-  if (!budget || budget.state !== "exhausted") return { visible: false, text: "", continueLabel: "", limitCredits: null };
+  if (!budget || budget.state !== "exhausted") return { visible: false, text: "", continueLabel: "", limitCredits: null, tone: "normal" };
   const limit = isPos(budget.limitCredits) ? budget.limitCredits : isPos(budget.grantedCredits) ? budget.grantedCredits : null;
   const limitText = limit != null ? formatBudgetNumber(limit) : null;
-  return {
-    visible: true,
-    text: limitText ? `\u672C\u6BB5\u9884\u7B97 ${limitText} \u79EF\u5206\u5DF2\u7528\u5B8C\uFF0C\u672C\u8F6E\u5DF2\u505C\u4E0B\u3002` : "\u672C\u6BB5\u9884\u7B97\u5DF2\u7528\u5B8C\uFF0C\u672C\u8F6E\u5DF2\u505C\u4E0B\u3002",
-    continueLabel: limitText ? `\u7EE7\u7EED\uFF08\u518D\u7ED9 ${limitText}\uFF09` : "\u7EE7\u7EED",
-    limitCredits: limit
-  };
+  const continueLabel = limitText ? `\u7EE7\u7EED\uFF08\u518D\u7ED9 ${limitText}\uFF09` : "\u7EE7\u7EED";
+  if (budget.version !== 2) {
+    return {
+      visible: true,
+      text: limitText ? `\u672C\u6BB5\u9884\u7B97 ${limitText} \u79EF\u5206\u5DF2\u7528\u5B8C\uFF0C\u672C\u8F6E\u5DF2\u505C\u4E0B\u3002` : "\u672C\u6BB5\u9884\u7B97\u5DF2\u7528\u5B8C\uFF0C\u672C\u8F6E\u5DF2\u505C\u4E0B\u3002",
+      continueLabel,
+      limitCredits: limit,
+      tone: "warn"
+    };
+  }
+  const used = isNonNeg(budget.segmentUsedCredits) ? formatCredits(budget.segmentUsedCredits) : null;
+  let inside = "";
+  if (budget.basis === "actual") inside = used != null ? `\u5B9E\u6263 ${used} \u79EF\u5206` : "";
+  else if (budget.basis === "actual_plus_estimate") inside = used != null ? `\u5B9E\u6263+\u5F85\u7ED3\u7B97\u5171 ${used} \u79EF\u5206` : "";
+  else if (budget.basis === "estimate") {
+    if (used != null) {
+      const tags = [...budget.hasImputation === true ? ["\uFF0C\u542B\u4F30\u8BA1"] : [], ...isUncalibrated(budget) ? ["\uFF0C\u672A\u6821\u51C6"] : []];
+      inside = `\u6309\u4F30\u7B97 ${used} \u79EF\u5206${tags.join("")}`;
+    }
+  } else if (budget.basis === "reported") inside = used != null ? `\u4E0A\u6E38\u5B9E\u62A5 ${used} \u79EF\u5206` : "";
+  else inside = "\u5F53\u524D\u8D39\u7528\u672A\u77E5";
+  let text3;
+  if (limitText && inside) text3 = `\u672C\u6BB5\u9884\u7B97 ${limitText} \u79EF\u5206\u5DF2\u7528\u5B8C\uFF08${inside}\uFF09\uFF0C\u672C\u8F6E\u5DF2\u505C\u4E0B\u3002`;
+  else if (limitText) text3 = `\u672C\u6BB5\u9884\u7B97 ${limitText} \u79EF\u5206\u5DF2\u7528\u5B8C\uFF0C\u672C\u8F6E\u5DF2\u505C\u4E0B\u3002`;
+  else if (inside) text3 = `\u672C\u6BB5\u9884\u7B97\u5DF2\u7528\u5B8C\uFF08${inside}\uFF09\uFF0C\u672C\u8F6E\u5DF2\u505C\u4E0B\u3002`;
+  else text3 = "\u672C\u6BB5\u9884\u7B97\u5DF2\u7528\u5B8C\uFF0C\u672C\u8F6E\u5DF2\u505C\u4E0B\u3002";
+  if (budget.basis === "estimate" && budget.reason) {
+    const reasonText = formatCreditReason(budget.reason);
+    if (reasonText) text3 += `\u5B9E\u6263\u6682\u4E0D\u53EF\u7528\uFF1A${reasonText}\u3002`;
+  }
+  if (budget.discrepancyWarning === true) text3 += "\u5B9E\u6263\u4E0E\u4F30\u7B97\u76F8\u5DEE\u8D85\u8FC7 1.5 \u500D\uFF0C\u8BF7\u7559\u610F\u5B9E\u9645\u4F59\u989D\u3002";
+  return { visible: true, text: text3, continueLabel, limitCredits: limit, tone: "danger" };
 }
 function formatRateAlert(payload) {
   const rate = payload?.creditsPerMinute;
@@ -19332,6 +19610,63 @@ function formatTurnEstimatedCredits(reportedCredits, estimatedCredits) {
   if (reportedCredits != null || !isNonNeg(estimatedCredits)) return "";
   return `\u2248\u4F30\u7B97 ${formatCredits(estimatedCredits)} \u79EF\u5206`;
 }
+function formatTurnCreditsSegment(reportedCredits, estimatedCredits, turnCredits = null) {
+  if (turnCredits?.version !== 2) {
+    if (reportedCredits != null) return null;
+    const text3 = formatTurnEstimatedCredits(reportedCredits, estimatedCredits);
+    return text3 ? { text: text3, tone: "normal", title: "" } : null;
+  }
+  const c = turnCredits;
+  const est = isNonNeg(c.estimatedCredits) ? c.estimatedCredits : isNonNeg(estimatedCredits) ? estimatedCredits : null;
+  const tagParts = creditTagParts(c);
+  const tagText = tagParts.tags.length ? `\uFF08${tagParts.tags.join("\xB7")}\uFF09` : "";
+  const estText = est != null ? `\u4F30\u7B97 ${formatCredits(est)} \u79EF\u5206${tagText}` : "";
+  const reasonText = formatCreditReason(c.reason);
+  if (c.basis === "reported") {
+    const reported = isNonNeg(c.reportedCredits) ? c.reportedCredits : isNonNeg(reportedCredits) ? reportedCredits : null;
+    if (reported != null) return { text: `\u79EF\u5206 ${formatCredits(reported)}`, tone: "normal", title: "\u4E0A\u6E38\u6309\u8BF7\u6C42\u56DE\u62A5\u7684\u5B9E\u9645\u6263\u5206" };
+  }
+  if (c.basis === "free") return { text: "\u514D\u8D39", tone: "normal", title: "\u672C\u8F6E\u8BF7\u6C42\u660E\u786E\u514D\u8D39" };
+  const recon = c.reconciliation;
+  const disc = formatDiscrepancyNote(c);
+  if (recon === "settled") {
+    const actual = c.actualCredits;
+    if (isNonNeg(actual)) {
+      const ratioSuffix = disc.warn && isPos(c.discrepancyRatio) ? `\uFF08${c.discrepancyRatio.toFixed(1)}\u500D\uFF09` : "";
+      const text3 = [estText, `\u5B9E\u6263 ${formatCredits(actual)}${ratioSuffix}`].filter(Boolean).join(" \xB7 ");
+      const titleParts = [];
+      if (est != null) titleParts.push(`\u4F30\u7B97 ${formatCredits(est)} \u79EF\u5206${tagText}`);
+      titleParts.push(`\u5B9E\u6263 ${formatCredits(actual)} \u79EF\u5206\uFF08\u672C\u4F1A\u8BDD\u72EC\u5360\u7A97\u53E3\u5185\u7684\u4F59\u989D\u4E0B\u964D\uFF09`);
+      if (disc.warn) {
+        if (disc.detailText) titleParts.push(disc.detailText);
+        if (disc.causeText) titleParts.push(disc.causeText);
+      }
+      return { text: text3, tone: disc.warn ? disc.tone : "normal", title: titleParts.join("\n") };
+    }
+    return { text: [estText, "\u5B9E\u6263\u4E0D\u53EF\u7528"].filter(Boolean).join(" \xB7 "), tone: "normal", title: reasonText || "\u5B9E\u6263\u6682\u4E0D\u53EF\u7528" };
+  }
+  if (recon === "pending") {
+    const observed = c.observedCredits;
+    const text3 = isNonNeg(observed) ? [estText, `\u5DF2\u89C2\u5BDF\u5B9E\u6263 ${formatCredits(observed)}\uFF08\u5F85\u7ED3\u7B97\uFF09`].filter(Boolean).join(" \xB7 ") : [estText, "\u5B9E\u6263\u5F85\u7ED3\u7B97"].filter(Boolean).join(" \xB7 ");
+    return { text: text3, tone: "normal", title: reasonText || "\u4F59\u989D\u901A\u5E38\u5EF6\u8FDF 1\u20133 \u5206\u949F\u7ED3\u7B97" };
+  }
+  if (recon === "partial") {
+    const actual = c.actualCredits;
+    const text3 = [estText, `\u5DF2\u786E\u8BA4\u5B9E\u6263 ${isNonNeg(actual) ? formatCredits(actual) : "\u672A\u77E5"}\uFF08\u90E8\u5206\uFF09`].filter(Boolean).join(" \xB7 ");
+    const title = [`\u5DF2\u786E\u8BA4\u5B9E\u6263 ${isNonNeg(actual) ? `${formatCredits(actual)} \u79EF\u5206` : "\u672A\u77E5"}${isNonNeg(c.unreconciledCredits) ? `\uFF0C\u672A\u5BF9\u8D26\u7EA6 ${formatCredits(c.unreconciledCredits)} \u79EF\u5206` : ""}`, reasonText].filter(Boolean).join("\n");
+    return { text: text3, tone: "normal", title };
+  }
+  if (recon === "unavailable") {
+    if (c.reason === "mixed_turns") return { text: estText, tone: "normal", title: "\u8FD9\u6BB5\u4F59\u989D\u8986\u76D6\u591A\u8F6E\uFF0C\u4EC5\u63D0\u4F9B\u4F1A\u8BDD\u7EA7\u5B9E\u6263" };
+    return { text: [estText, "\u5B9E\u6263\u4E0D\u53EF\u7528"].filter(Boolean).join(" \xB7 "), tone: "normal", title: reasonText || "\u5B9E\u6263\u4E0D\u53EF\u7528" };
+  }
+  if (recon === "not_applicable") return { text: estText || "\u4E0D\u9002\u7528", tone: "normal", title: reasonText };
+  if (isNonNeg(c.actualCredits)) {
+    const text3 = [estText, `\u5B9E\u6263 ${formatCredits(c.actualCredits)}`].filter(Boolean).join(" \xB7 ");
+    return { text: text3, tone: disc.warn ? disc.tone : "normal", title: disc.warn ? [disc.detailText, disc.causeText].filter(Boolean).join("\n") : "" };
+  }
+  return estText ? { text: estText, tone: "normal", title: reasonText } : null;
+}
 var EFF_TOOLTIPS = {
   calls: "\u6BCF\u8BF7\u6C42\u8C03\u7528\u6570\uFF1A\u5E73\u5747\u6BCF\u6B21\u4E3B\u8BF7\u6C42\u53D1\u51FA\u7684\u5DE5\u5177\u8C03\u7528\u6B21\u6570\uFF0C\u8D8A\u9AD8\u8BF4\u660E\u5408\u5E76\u5EA6\u8D8A\u597D\u3002",
   singleEdit: "\u8FDE\u7EED\u5355\u6539\uFF1A\u76F8\u90BB\u4E24\u6B21\u4E3B\u56DE\u590D\u90FD\u53EA\u505A\u5355\u6B21\u7F16\u8F91\u7684\u6BD4\u4F8B\uFF0C\u8D85\u8FC7 30% \u65F6\u6807\u4E3A\u7425\u73C0\u8272\u63D0\u9192\u3002",
@@ -19343,6 +19678,7 @@ var EFF_TOOLTIPS = {
 };
 function formatEfficiencyLine(stats) {
   if (!stats || typeof stats !== "object") return null;
+  if (stats.credits?.version === 2) return formatEfficiencyLineV2(stats);
   const segments = [];
   if (isNum(stats.avgCallsPerMainRequest)) {
     segments.push({ key: "calls", text: `\u6BCF\u8BF7\u6C42 ${stats.avgCallsPerMainRequest.toFixed(1)} \u4E2A\u8C03\u7528`, warn: false });
@@ -19374,6 +19710,76 @@ function formatEfficiencyLine(stats) {
   const text3 = segments.map((s) => s.text).join(" \xB7 ");
   const tooltip = segments.map((s) => EFF_TOOLTIPS[s.key]).join("\n");
   return { segments, text: text3, fullText: `\u6548\u7387 ${text3}`, tooltip };
+}
+function efficiencyActualText(c) {
+  const recon = c.reconciliation;
+  if (recon === "settled") return isNonNeg(c.actualCredits) ? `\u5B9E\u6263 ${formatCredits(c.actualCredits)} \u79EF\u5206` : "\u5B9E\u6263\u6682\u4E0D\u53EF\u7528";
+  if (recon === "pending") {
+    if (isNonNeg(c.observedCredits)) return `\u5DF2\u89C2\u5BDF\u5B9E\u6263 ${formatCredits(c.observedCredits)} \u79EF\u5206${isNonNeg(c.pendingCredits) ? ` \xB7 \u5F85\u7ED3\u7B97\u7EA6 ${formatCredits(c.pendingCredits)}` : ""}`;
+    return "\u5B9E\u6263\u5F85\u7ED3\u7B97\uFF081\u20133 \u5206\u949F\u5EF6\u8FDF\uFF09";
+  }
+  if (recon === "partial") {
+    const actual = c.actualCredits, unrec = c.unreconciledCredits;
+    return `\u5DF2\u786E\u8BA4\u5B9E\u6263 ${isNonNeg(actual) ? `${formatCredits(actual)} \u79EF\u5206` : "\u672A\u77E5"}${isNonNeg(unrec) ? ` \xB7 \u672A\u5BF9\u8D26\u7EA6 ${formatCredits(unrec)}` : ""}`;
+  }
+  if (recon === "unavailable") return `\u5B9E\u6263\u6682\u4E0D\u53EF\u7528\uFF08${formatCreditReason(c.reason, { short: true }) || "\u539F\u56E0\u672A\u77E5"}\uFF09`;
+  if (recon === "not_applicable") {
+    if (c.basis === "reported" && isNonNeg(c.reportedCredits)) {
+      const per = c.totalRequests > 0 ? `\uFF08${formatCredits(c.reportedCredits / c.totalRequests)}/\u8BF7\u6C42\uFF09` : "";
+      return `\u4E0A\u6E38\u5B9E\u62A5 ${formatCredits(c.reportedCredits)} \u79EF\u5206${per}`;
+    }
+    if (c.basis === "free") return "\u514D\u8D39";
+    return "\u5B9E\u6263\u4E0D\u53EF\u7528\uFF08\u4E0D\u652F\u6301\u5BF9\u8D26\uFF09";
+  }
+  return "\u5B9E\u6263\u6682\u4E0D\u53EF\u7528\uFF08\u539F\u56E0\u672A\u77E5\uFF09";
+}
+function efficiencyActualTip(c) {
+  const recon = c.reconciliation;
+  if (recon === "settled") return "\u5B9E\u6263\uFF1A\u672C\u4F1A\u8BDD\u72EC\u5360\u7A97\u53E3\u5185\u7684\u4F59\u989D\u4E0B\u964D\uFF0C\u4EC5\u8986\u76D6 Bridge++ \u53EF\u89C2\u6D4B\u6D3B\u52A8\u3002";
+  if (recon === "pending") return isNonNeg(c.observedCredits) ? "\u5B9E\u6263\u4E3A\u672C\u4F1A\u8BDD\u72EC\u5360\u7A97\u53E3\u5185\u7684\u4F59\u989D\u4E0B\u964D\uFF0C\u4F59\u989D\u901A\u5E38\u5EF6\u8FDF 1\u20133 \u5206\u949F\u7ED3\u7B97\u3002" : "\u4F59\u989D\u901A\u5E38\u5EF6\u8FDF 1\u20133 \u5206\u949F\u7ED3\u7B97\u3002";
+  if (recon === "partial") return ["\u5DF2\u786E\u8BA4\u5B9E\u6263\u4E3A\u672C\u4F1A\u8BDD\u72EC\u5360\u7A97\u53E3\u5185\u7684\u4F59\u989D\u4E0B\u964D\uFF0C\u672A\u5BF9\u8D26\u90E8\u5206\u4ECD\u4E3A\u4F30\u7B97\u3002", formatCreditReason(c.reason)].filter(Boolean).join("\n");
+  if (recon === "unavailable") return formatCreditReason(c.reason) || "\u5B9E\u6263\u6682\u4E0D\u53EF\u7528\u3002";
+  if (recon === "not_applicable") return c.basis === "reported" ? "\u4E0A\u6E38\u6309\u8BF7\u6C42\u56DE\u62A5\u7684\u5B9E\u9645\u6263\u5206" : c.basis === "free" ? "\u672C\u8F6E\u8BF7\u6C42\u660E\u786E\u514D\u8D39" : formatCreditReason(c.reason) || "\u8BE5\u6765\u6E90\u4E0D\u652F\u6301\u4F1A\u8BDD\u4F59\u989D\u5BF9\u8D26";
+  return formatCreditReason(c.reason) || "\u5B9E\u6263\u6682\u4E0D\u53EF\u7528\u3002";
+}
+function formatEfficiencyLineV2(stats) {
+  const c = stats.credits, segments = [];
+  const push = (key, text4, warn = false, tone = warn ? "warn" : "normal") => segments.push({ key, text: text4, warn, tone });
+  if (isNum(stats.avgCallsPerMainRequest)) push("calls", `\u6BCF\u8BF7\u6C42 ${stats.avgCallsPerMainRequest.toFixed(1)} \u4E2A\u8C03\u7528`);
+  if (isNum(stats.consecutiveSingleEditRatio)) push("singleEdit", `\u8FDE\u7EED\u5355\u6539 ${Math.round(stats.consecutiveSingleEditRatio * 100)}%`, stats.consecutiveSingleEditRatio > 0.3);
+  if (isNonNeg(stats.avgContextTokens)) push("avgContext", `\u5E73\u5747\u4E0A\u4E0B\u6587 ${compactTokens2(stats.avgContextTokens)}`);
+  if (isNonNeg(stats.maxContextTokens)) push("maxContext", `\u5CF0\u503C ${compactTokens2(stats.maxContextTokens)}`);
+  if (c.basis !== "reported" && c.basis !== "free" && isNonNeg(c.estimatedCredits)) {
+    const inner2 = [];
+    if (c.totalRequests > 0) inner2.push(`${formatCredits(c.estimatedCredits / c.totalRequests)}/\u8BF7\u6C42`);
+    if (c.hasImputation === true) inner2.push("\u542B\u4F30\u8BA1");
+    if (isUncalibrated(c)) inner2.push("\u672A\u6821\u51C6");
+    push("creditsEstimate", `\u4F30\u7B97 ${formatCredits(c.estimatedCredits)} \u79EF\u5206${inner2.length ? `\uFF08${inner2.join(" \xB7 ")}\uFF09` : ""}`);
+  }
+  push("creditsActual", efficiencyActualText(c));
+  const disc = formatDiscrepancyNote(c);
+  if (c.discrepancyWarning === true && disc.warn) push("creditsDiscrepancy", disc.shortText, true, disc.tone);
+  if (isPos(stats.nudgeCount)) push("nudges", `\u63D0\u793A ${Math.round(stats.nudgeCount)} \u6B21`);
+  if (isPos(stats.truncatedChars)) push("truncated", `\u622A\u65AD ${compactTokens2(stats.truncatedChars)} \u5B57`);
+  if (!segments.length) return null;
+  const text3 = segments.map((s) => s.text).join(" \xB7 ");
+  const tips = segments.map((s) => {
+    if (s.key === "creditsEstimate") return "\u4F30\u7B97\u79EF\u5206\uFF1A\u6309\u6A21\u578B\u500D\u7387\u548C\u5F53\u524D\u8D39\u7387\u4F30\u7B97\u7684\u4F1A\u8BDD\u603B\u6D88\u8017\uFF0C\u542B\u4F30\u8BA1/\u672A\u6821\u51C6\u65F6\u4EC5\u4F9B\u53C2\u8003\u3002";
+    if (s.key === "creditsActual") return efficiencyActualTip(c);
+    if (s.key === "creditsDiscrepancy") return [disc.detailText, disc.causeText].filter(Boolean).join("\n");
+    return EFF_TOOLTIPS[s.key];
+  }).filter(Boolean);
+  return { segments, text: text3, fullText: `\u6548\u7387 ${text3}`, tooltip: tips.join("\n") };
+}
+function formatTopBalanceMeta(account, source, sessionCredits = null, nowMs = Date.now()) {
+  const fetchedMs = Date.parse(account?.fetchedAt ?? "");
+  const expired = !!sessionCredits && Number.isFinite(fetchedMs) && nowMs - fetchedMs >= 3e5;
+  const stale = !!account?.error || expired;
+  const tips = [];
+  if (expired) tips.push("\u4F59\u989D\u5DF2\u8D85\u8FC7 5 \u5206\u949F\u672A\u66F4\u65B0\uFF0C\u70B9\u51FB\u53EF\u624B\u52A8\u5237\u65B0");
+  if (sessionCredits?.reconciliation === "pending") tips.push("\u5F53\u524D\u4F1A\u8BDD\u6709\u5F85\u7ED3\u7B97\u8D39\u7528\uFF0C\u4F59\u989D\u901A\u5E38\u5EF6\u8FDF 1\u20133 \u5206\u949F\u66F4\u65B0");
+  if (sessionCredits?.reason === "concurrent_sessions") tips.push("\u5F53\u524D\u540C\u6E90\u6709\u591A\u4E2A\u4F1A\u8BDD\u8FD0\u884C\uFF0C\u4F59\u989D\u53D8\u52A8\u65E0\u6CD5\u5F52\u5C5E\u5355\u4E00\u4F1A\u8BDD");
+  return { stale, extraTip: tips.join("\n") };
 }
 function effErrorMessage(error, context = "") {
   const code = error?.code;
@@ -19444,9 +19850,16 @@ var showAll = /* @__PURE__ */ new Set();
 var effSessions = /* @__PURE__ */ new Map();
 var rateAlertSessions = /* @__PURE__ */ new Set();
 var effOf = (id) => {
-  if (!effSessions.has(id)) effSessions.set(id, { budget: null, sessionStats: null, turnStats: /* @__PURE__ */ new Map() });
+  if (!effSessions.has(id)) effSessions.set(id, { budget: null, sessionStats: null, turnStats: /* @__PURE__ */ new Map(), turnCredits: /* @__PURE__ */ new Map(), revision: -1 });
   return effSessions.get(id);
 };
+function acceptEffRevision(entry, revision) {
+  if (Number.isInteger(revision)) {
+    if (revision < entry.revision) return false;
+    if (revision > entry.revision) entry.revision = revision;
+  }
+  return true;
+}
 var olderOpen = /* @__PURE__ */ new Set();
 var selected = /* @__PURE__ */ new Set();
 var selectAnchor = null;
@@ -19946,13 +20359,19 @@ function renderTopbar() {
 }
 var balanceLoading = /* @__PURE__ */ new Set();
 function topBalances() {
+  const cur = session();
+  const activeSource = cur?.selection?.modelKey?.split(":")[0] ?? null;
+  const activeCredits = cur ? effSessions.get(cur.id)?.sessionStats?.credits ?? null : null;
   const chips = ["qoder", "workbuddy"].map((source) => {
     const a3 = state.snapshot?.catalog?.[source]?.account;
     if (!a3 || !Number.isFinite(a3.balance)) return "";
     const n = a3.balance >= 1e3 ? Math.round(a3.balance).toLocaleString("zh-CN") : Number(a3.balance.toFixed(1)).toString();
     const login = a3.errorDetails?.code === "login_required";
-    const tip = login ? `${a3.errorDetails.message ?? a3.error}\uFF08\u4F59\u989D\u505C\u5728 ${n}\uFF0C\u662F\u4E0A\u6B21\u8BFB\u53D6\u7684\u7ED3\u679C\uFF09\u3002\u91CD\u65B0\u767B\u5F55\u540E\u70B9\u51FB\u91CD\u65B0\u8BFB\u53D6` : `${sourceNames[source] ?? source} ${a3.unit ?? "\u79EF\u5206"}\u4F59\u989D${a3.fetchedAt ? `\uFF0C${since(a3.fetchedAt)}\u66F4\u65B0` : ""}${a3.error ? `\uFF1B\u4E0A\u6B21\u8BFB\u53D6\u5931\u8D25\uFF1A${a3.error}` : ""}\u3002\u70B9\u51FB\u91CD\u65B0\u8BFB\u53D6`;
-    return `<button class="top-balance${balanceLoading.has(source) ? " loading" : ""}${login ? " login" : a3.error ? " stale" : ""}" data-balance-refresh="${source}" title="${esc8(tip)}"><span class="tb-name">${source === "qoder" ? "Qoder" : "WorkBuddy"}</span>${login ? "\u9700\u91CD\u65B0\u767B\u5F55" : esc8(n)}</button>`;
+    const meta = formatTopBalanceMeta(a3, source, activeSource === source ? activeCredits : null, Date.now());
+    let tip = login ? `${a3.errorDetails.message ?? a3.error}\uFF08\u4F59\u989D\u505C\u5728 ${n}\uFF0C\u662F\u4E0A\u6B21\u8BFB\u53D6\u7684\u7ED3\u679C\uFF09\u3002\u91CD\u65B0\u767B\u5F55\u540E\u70B9\u51FB\u91CD\u65B0\u8BFB\u53D6` : `${sourceNames[source] ?? source} ${a3.unit ?? "\u79EF\u5206"}\u4F59\u989D${a3.fetchedAt ? `\uFF0C${since(a3.fetchedAt)}\u66F4\u65B0` : ""}${a3.error ? `\uFF1B\u4E0A\u6B21\u8BFB\u53D6\u5931\u8D25\uFF1A${a3.error}` : ""}\u3002\u70B9\u51FB\u91CD\u65B0\u8BFB\u53D6`;
+    if (meta.extraTip) tip += `
+${meta.extraTip}`;
+    return `<button class="top-balance${balanceLoading.has(source) ? " loading" : ""}${login ? " login" : meta.stale ? " stale" : ""}" data-balance-refresh="${source}" title="${esc8(tip)}"><span class="tb-name">${source === "qoder" ? "Qoder" : "WorkBuddy"}</span>${login ? "\u9700\u91CD\u65B0\u767B\u5F55" : esc8(n)}</button>`;
   }).filter(Boolean);
   return chips.length ? `<span class="top-balances"><span class="tb-label">\u4F59\u989D</span>${chips.join("")}</span>` : "";
 }
@@ -20388,7 +20807,7 @@ function budgetChipState(s) {
     const budget = raw ? { ...raw, required: raw.required === true || Number(m?.pricing?.base) >= 0.5 } : null;
     return formatBudgetChip({ mode: "session", budget });
   }
-  return formatBudgetChip({ mode: "new", preflightBudget: state.preflight?.budget, draftBudget: state.draftBudget });
+  return formatBudgetChip({ mode: "new", preflightBudget: state.preflight?.budget, preflightEstimate: state.preflight?.estimate, draftBudget: state.draftBudget });
 }
 function budgetChipHtml(s) {
   const chip = budgetChipState(s);
@@ -20397,14 +20816,48 @@ function budgetChipHtml(s) {
   const bar = chip.progress != null ? `<span class="budget-bar" aria-hidden="true"><i style="width:${Math.round(chip.progress * 100)}%"></i></span>` : "";
   return `<button class="${cls}" id="budget-chip" title="${esc8(chip.title)}"><span class="chip-text">${esc8(chip.text)}</span>${bar}</button>`;
 }
+function budgetMenuSummaryHtml(s) {
+  if (!s) return "";
+  const entry = effSessions.get(s.id);
+  const summary = formatBudgetMenuSummary(entry?.budget, entry?.sessionStats?.credits);
+  if (!summary) return "";
+  const rows = [];
+  if (summary.usedLine) rows.push(`<div class="budget-pop-row"><span class="muted">\u9884\u7B97\u8BA1\u5165</span><span class="budget-pop-val">${esc8(summary.usedLine)}${summary.basisLabel ? `<span class="budget-tag">${esc8(summary.basisLabel)}</span>` : ""}</span></div>`);
+  if (summary.estimateText) rows.push(`<div class="budget-pop-row"><span class="muted">\u4F30\u7B97</span><span class="budget-pop-val">${esc8(summary.estimateText)}${summary.estimateTags.map((t) => `<span class="budget-tag">${esc8(t)}</span>`).join("")}</span></div>`);
+  rows.push(`<div class="budget-pop-row"><span class="muted">\u5B9E\u6263</span><span class="budget-pop-val">${esc8(summary.actualText)}</span></div>`);
+  if (summary.actualNote) rows.push(`<div class="budget-pop-sub">${esc8(summary.actualNote)}</div>`);
+  if (summary.discrepancy?.warn) {
+    const d = summary.discrepancy, tone = d.tone === "warn" ? "warn" : "danger";
+    const body = [d.detailText, d.causeText].filter(Boolean).map(esc8).join("<br>");
+    rows.push(`<div class="budget-pop-alert ${tone}"><b>${esc8(d.shortText)}</b>${body ? `<span>${body}</span>` : ""}</div>`);
+  }
+  if (summary.showScopeFoot) rows.push('<div class="budget-pop-foot">\u5B9E\u6263\u4E3A\u672C\u4F1A\u8BDD\u72EC\u5360\u7A97\u53E3\u5185\u7684\u4F59\u989D\u4E0B\u964D\uFF0C\u4EC5\u8986\u76D6 Bridge++ \u53EF\u89C2\u6D4B\u6D3B\u52A8\u3002</div>');
+  return `<div class="budget-pop-summary" id="budget-pop-summary">${rows.join("")}</div>`;
+}
+function refreshBudgetMenuSummary() {
+  if (menu?.kind !== "budget") return;
+  const s = session(), html2 = s ? budgetMenuSummaryHtml(s) : "";
+  const slot = $2("#budget-pop-summary");
+  if (slot) {
+    if (html2) slot.outerHTML = html2;
+    else slot.remove();
+  } else if (html2) {
+    const body = $2(".budget-pop-body");
+    if (body) body.insertAdjacentHTML("afterbegin", html2);
+  }
+}
 function budgetMenuHtml() {
   const s = session(), chip = budgetChipState(s);
   const current = chip.limitCredits ?? (s ? 300 : state.preflight?.budget?.defaultCredits ?? 300);
   const required = chip.required === true;
+  const summaryHtml = s ? budgetMenuSummaryHtml(s) : "";
+  const uncalNote = !s && state.preflight?.estimate?.calibration === "uncalibrated" ? '<div class="budget-pop-note">\u5F53\u524D\u6A21\u578B\u5355\u4EF7\u672A\u6821\u51C6\uFF0C\u4F30\u7B97\u4EC5\u4F9B\u53C2\u8003</div>' : "";
   return `<div class="menu-label">\u79EF\u5206\u9884\u7B97</div><div class="budget-pop-body">
+    ${summaryHtml}
     <input id="eff-budget-input" class="budget-pop-input" type="number" step="50" min="1" placeholder="\u4F8B\u5982 300" value="${esc8(current ?? "")}" autocomplete="off">
     <div class="budget-pop-hint">\u5230\u4E0A\u9650\u65F6\u505C\u4E0B\u672C\u8F6E\uFF1B\u70B9\u7EE7\u7EED\u518D\u7ED9\u4E00\u6BB5\u540C\u6837\u7684\u989D\u5EA6</div>
     ${required ? '<div class="budget-pop-note">\u8FD9\u4E2A\u6A21\u578B\u500D\u7387\u8F83\u9AD8\uFF0C\u5FC5\u987B\u8BBE\u9884\u7B97</div>' : ""}
+    ${uncalNote}
     <div class="budget-pop-actions"><button class="btn sm" id="eff-budget-unset" ${required ? "disabled" : ""}>\u4E0D\u8BBE\u9884\u7B97</button><button class="btn primary sm" id="eff-budget-save">\u4FDD\u5B58</button></div>
   </div>`;
 }
@@ -20489,10 +20942,15 @@ async function loadSessionEff(id, token) {
     const res = await call("session:eff-read", { sessionId: id });
     if (!res) return;
     const entry = effOf(id);
+    if (!acceptEffRevision(entry, res.revision)) return;
     if (res.budget !== void 0) entry.budget = res.budget;
     if (res.session !== void 0) entry.sessionStats = res.session;
     if (res.lastTurn?.turnId && res.lastTurn.stats) entry.turnStats.set(res.lastTurn.turnId, res.lastTurn.stats);
+    for (const t of res.turns ?? []) {
+      if (t?.turnId) entry.turnCredits.set(t.turnId, t.credits);
+    }
     if (token === sessionEpoch && state.sessionId === id) {
+      renderTopbar();
       renderComposerControls();
       renderBanner();
       scheduleChat();
@@ -20625,7 +21083,7 @@ function renderBanner() {
   const limit = s && !busy(s) ? limitNotice(s.lastFailure) : "";
   if (limit) notes.push(limit);
   const exhausted = s ? formatBudgetExhaustedBanner(effSessions.get(s.id)?.budget) : { visible: false };
-  const exhaustedBanner = exhausted.visible ? `<div class="banner warn" id="eff-budget-banner">${icon("alert")}<span>${esc8(exhausted.text)}</span><span class="banner-actions"><button class="btn primary sm" id="eff-continue-budget">${esc8(exhausted.continueLabel)}</button><button class="btn sm" id="eff-adjust-budget">\u8C03\u6574\u989D\u5EA6</button></span></div>` : "";
+  const exhaustedBanner = exhausted.visible ? `<div class="${exhausted.tone === "danger" ? "banner danger" : "banner warn"}" id="eff-budget-banner">${icon("alert")}<span>${esc8(exhausted.text)}</span><span class="banner-actions"><button class="btn primary sm" id="eff-continue-budget">${esc8(exhausted.continueLabel)}</button><button class="btn sm" id="eff-adjust-budget">\u8C03\u6574\u989D\u5EA6</button></span></div>` : "";
   const queued = s?.selectionNext ? `<div class="banner" id="queued-params-banner">${icon("clock")}<span>\u53C2\u6570\u4FEE\u6539\u5DF2\u6392\u961F\uFF1A${esc8(paramsText(s.selectionNext))}\uFF0C\u672C\u8F6E\u7ED3\u675F\u540E\u81EA\u52A8\u5E94\u7528\u3002</span><span class="banner-actions"><button class="btn sm" id="cancel-queued-params">\u53D6\u6D88</button></span></div>` : "";
   el.innerHTML = exhaustedBanner + queued + notes.map((text3) => `<div class="banner">${icon("info")}<span>${esc8(text3)}</span></div>`).join("");
 }
@@ -20835,21 +21293,33 @@ function diffBlock(e) {
   return `<details class="tool diff-event" data-expand="diff-${esc8(e.turnId ?? e.id)}"><summary>${icon("fileDiff", "tool-status")}<span class="tool-name">\u4EE3\u7801\u53D8\u66F4</span><span class="tool-summary">${esc8(text3 ? diffStat(text3) : "\u5DE5\u4F5C\u533A\u53D8\u66F4")}</span>${icon("chevronRight", "tool-caret")}</summary><div class="tool-body">${text3 ? diffHtml(text3) : `<pre>${esc8(clip2(pretty(e.data)))}</pre>`}</div></details>`;
 }
 function turnEndBlock(e) {
-  const t = e.turnId ? metrics.turn(e.turnId) : null, why = ["completed", "paused"].includes(e.status) ? "" : stopLabel(e.reason), parts = [{ completed: "\u672C\u8F6E\u5B8C\u6210", interrupted: "\u5DF2\u505C\u6B62", failed: "\u672C\u8F6E\u672A\u5B8C\u6210", paused: "\u5DF2\u6682\u505C" }[e.status] ?? "\u672C\u8F6E\u7ED3\u675F", ...why ? [why] : [], clock(e.at)];
-  if (t?.input != null) parts.push(`\u8F93\u5165 ${compact(t.input)}`);
-  if (t?.output != null) parts.push(`\u8F93\u51FA ${compact(t.output)}`);
-  if (t?.cacheRatio != null) parts.push(`\u7F13\u5B58 ${t.cacheStatus === "estimated" ? "\u2248" : ""}${pct(t.cacheRatio)}`);
-  if (t?.credits != null) parts.push(`\u79EF\u5206 ${t.creditsPartial ? "\u2265" : ""}${creditText(t.credits)}`);
+  const t = e.turnId ? metrics.turn(e.turnId) : null, why = ["completed", "paused"].includes(e.status) ? "" : stopLabel(e.reason);
+  const head = [{ completed: "\u672C\u8F6E\u5B8C\u6210", interrupted: "\u5DF2\u505C\u6B62", failed: "\u672C\u8F6E\u672A\u5B8C\u6210", paused: "\u5DF2\u6682\u505C" }[e.status] ?? "\u672C\u8F6E\u7ED3\u675F", ...why ? [why] : [], clock(e.at)];
+  if (t?.input != null) head.push(`\u8F93\u5165 ${compact(t.input)}`);
+  if (t?.output != null) head.push(`\u8F93\u51FA ${compact(t.output)}`);
+  if (t?.cacheRatio != null) head.push(`\u7F13\u5B58 ${t.cacheStatus === "estimated" ? "\u2248" : ""}${pct(t.cacheRatio)}`);
+  const entry = effSessions.get(state.sessionId);
+  const turnCredits = entry?.turnCredits?.get(e.turnId) ?? entry?.turnStats?.get(e.turnId)?.credits ?? null;
+  let creditHtml = "";
+  if (turnCredits?.version === 2) {
+    const seg = formatTurnCreditsSegment(t?.credits ?? null, null, turnCredits);
+    if (seg) {
+      creditHtml = seg.tone === "danger" ? `<span class="eff-danger" title="${esc8(seg.title)}">${esc8(seg.text)}</span>` : seg.tone === "warn" ? `<span class="eff-warn" title="${esc8(seg.title)}">${esc8(seg.text)}</span>` : seg.title ? `<span title="${esc8(seg.title)}">${esc8(seg.text)}</span>` : esc8(seg.text);
+    }
+  } else if (t?.credits != null) head.push(`\u79EF\u5206 ${t.creditsPartial ? "\u2265" : ""}${creditText(t.credits)}`);
   else {
-    const estCredits = effSessions.get(state.sessionId)?.turnStats?.get(e.turnId)?.estimatedCredits ?? t?.estimatedCredits;
+    const estCredits = entry?.turnStats?.get(e.turnId)?.estimatedCredits ?? t?.estimatedCredits;
     const estText = formatTurnEstimatedCredits(t?.credits, estCredits);
-    if (estText) parts.push(estText);
+    if (estText) head.push(estText);
   }
-  parts.push(...turnExtras(e.stats));
-  return `<div class="turn-end ${esc8(e.status)}"><span>${parts.map(esc8).join(" \xB7 ")}</span></div>`;
+  const extras = turnExtras(e.stats);
+  let inner2 = head.map(esc8).join(" \xB7 ");
+  if (creditHtml) inner2 += (inner2 ? " \xB7 " : "") + creditHtml;
+  if (extras.length) inner2 += (inner2 ? " \xB7 " : "") + extras.map(esc8).join(" \xB7 ");
+  return `<div class="turn-end ${esc8(e.status)}"><span>${inner2}</span></div>`;
 }
 var creditText = (v2) => v2 >= 100 ? String(Math.round(v2)) : String(Number(v2.toFixed(v2 < 10 ? 2 : 1)));
-function sessionTotalHtml(total) {
+function sessionTotalHtml(total, hasEffCredits = false) {
   if (!total || total.input == null && total.output == null && total.credits == null) return "";
   const parts = [
     ...total.requests ? [`${total.requests} \u6B21\u8BF7\u6C42`] : [],
@@ -20857,13 +21327,17 @@ function sessionTotalHtml(total) {
     ...total.output != null ? [`\u8F93\u51FA ${compact(total.output)}`] : [],
     ...total.credits != null ? [`\u79EF\u5206 ${total.creditsPartial ? "\u2265" : ""}${creditText(total.credits)}`] : []
   ];
-  const tip = "\u8FD9\u4E2A\u4F1A\u8BDD\u5230\u672C\u8F6E\u7ED3\u675F\u4E3A\u6B62\u7684\u5168\u90E8\u8BF7\u6C42\uFF0C\u5305\u62EC\u81EA\u52A8\u5BA1\u67E5\u3001\u6807\u9898\u3001\u957F\u671F\u8981\u6C42\u8BC6\u522B\u8FD9\u4E9B\u8F85\u52A9\u8BF7\u6C42\u3002\u79EF\u5206\u662F Qoder \u6309\u8BF7\u6C42\u56DE\u62A5\u7684\u5B9E\u9645\u6263\u5206\uFF08\u5DF2\u542B\u6298\u6263\uFF09\uFF1BWorkBuddy \u4E0D\u6309\u8BF7\u6C42\u56DE\u62A5\u79EF\u5206\uFF0C\u4E0D\u7B97\u5728\u5185\u3002";
+  const tip = hasEffCredits ? "\u8FD9\u4E2A\u4F1A\u8BDD\u5230\u672C\u8F6E\u7ED3\u675F\u4E3A\u6B62\u7684\u5168\u90E8\u8BF7\u6C42\uFF0C\u5305\u62EC\u81EA\u52A8\u5BA1\u67E5\u3001\u6807\u9898\u3001\u957F\u671F\u8981\u6C42\u8BC6\u522B\u8FD9\u4E9B\u8F85\u52A9\u8BF7\u6C42\u3002\u79EF\u5206\u662F Qoder \u6309\u8BF7\u6C42\u56DE\u62A5\u7684\u5B9E\u9645\u6263\u5206\uFF08\u5DF2\u542B\u6298\u6263\uFF09\uFF1BWorkBuddy \u7684\u4F30\u7B97\u4E0E\u5B9E\u6263\u5BF9\u8D26\u89C1\u4E0B\u65B9\u6548\u7387\u884C\u3002" : "\u8FD9\u4E2A\u4F1A\u8BDD\u5230\u672C\u8F6E\u7ED3\u675F\u4E3A\u6B62\u7684\u5168\u90E8\u8BF7\u6C42\uFF0C\u5305\u62EC\u81EA\u52A8\u5BA1\u67E5\u3001\u6807\u9898\u3001\u957F\u671F\u8981\u6C42\u8BC6\u522B\u8FD9\u4E9B\u8F85\u52A9\u8BF7\u6C42\u3002\u79EF\u5206\u662F Qoder \u6309\u8BF7\u6C42\u56DE\u62A5\u7684\u5B9E\u9645\u6263\u5206\uFF08\u5DF2\u542B\u6298\u6263\uFF09\uFF1BWorkBuddy \u4E0D\u6309\u8BF7\u6C42\u56DE\u62A5\u79EF\u5206\uFF0C\u4E0D\u7B97\u5728\u5185\u3002";
   return `<div class="turn-total" title="${esc8(tip)}">\u672C\u4F1A\u8BDD\u7D2F\u8BA1 ${parts.map(esc8).join(" \xB7 ")}</div>`;
 }
 function sessionEfficiencyHtml(stats) {
   const info = formatEfficiencyLine(stats);
   if (!info) return "";
-  const body = info.segments.map((seg) => seg.warn ? `<span class="eff-warn">${esc8(seg.text)}</span>` : esc8(seg.text)).join(" \xB7 ");
+  const body = info.segments.map((seg) => {
+    if (seg.tone === "danger") return `<span class="eff-danger">${esc8(seg.text)}</span>`;
+    if (seg.tone === "warn" || seg.warn) return `<span class="eff-warn">${esc8(seg.text)}</span>`;
+    return esc8(seg.text);
+  }).join(" \xB7 ");
   return `<div class="turn-efficiency" title="${esc8(info.tooltip)}">\u6548\u7387 ${body}</div>`;
 }
 function renderChat(quiet = false) {
@@ -20942,7 +21416,7 @@ function renderChat(quiet = false) {
       const note = e.status === "completed" ? "" : stopNote(e.reason, said);
       if (note) add(`stop:${e.id}`, `<div class="event-note error">${icon("alert")}<span>${esc8(note)}</span></div>`);
       add(`end:${e.id}`, turnEndBlock(e));
-      const total = sessionTotalHtml(metrics.totalUntil(Date.parse(e.at ?? "")));
+      const total = sessionTotalHtml(metrics.totalUntil(Date.parse(e.at ?? "")), effSessions.get(state.sessionId)?.sessionStats?.credits?.version === 2);
       if (total) add(`total:${e.id}`, total);
       if (e.id === lastTurnEndId) {
         const effLine = sessionEfficiencyHtml(effSessions.get(state.sessionId)?.sessionStats);
@@ -23528,7 +24002,9 @@ window.workbench.onEvent((event) => {
   if (event.type === "eff:budget-updated") {
     const budget = event.budget ?? event.data?.budget;
     if (event.sessionId && budget !== void 0) {
-      effOf(event.sessionId).budget = budget;
+      const entry = effOf(event.sessionId);
+      if (!acceptEffRevision(entry, event.revision)) return;
+      entry.budget = budget;
       if (event.sessionId === state.sessionId) {
         renderComposerControls();
         renderBanner();
@@ -23540,6 +24016,7 @@ window.workbench.onEvent((event) => {
     const budget = event.budget ?? event.data?.budget;
     if (event.sessionId) {
       const entry = effOf(event.sessionId);
+      if (!acceptEffRevision(entry, event.revision)) return;
       entry.budget = budget ? { ...budget, state: "exhausted" } : { ...entry.budget ?? {}, state: "exhausted" };
       if (event.sessionId === state.sessionId) {
         renderComposerControls();
@@ -23565,9 +24042,17 @@ window.workbench.onEvent((event) => {
     const sessionStats = event.sessionStats ?? event.data?.sessionStats;
     if (event.sessionId) {
       const entry = effOf(event.sessionId);
-      if (turnId && stats) entry.turnStats.set(turnId, stats);
+      if (!acceptEffRevision(entry, event.revision)) return;
+      if (turnId && stats) {
+        entry.turnStats.set(turnId, stats);
+        if (stats.credits) entry.turnCredits.set(turnId, stats.credits);
+      }
       if (sessionStats !== void 0) entry.sessionStats = sessionStats;
-      if (event.sessionId === state.sessionId) scheduleChat();
+      if (event.sessionId === state.sessionId) {
+        scheduleChat();
+        renderTopbar();
+        refreshBudgetMenuSummary();
+      }
     }
     return;
   }

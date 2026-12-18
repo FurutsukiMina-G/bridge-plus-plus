@@ -64,19 +64,24 @@ export class ProviderService extends EventEmitter {
     if(!await this.componentReady(source))return [];
     const prior=this.store.state.catalog[source],entry={status:'loading',checkedAt:new Date().toISOString(),models:prior?.models??[],...(prior?.account?{account:prior.account}:{})};if(!background)await this.store.mutate(s=>{s.catalog[source]=entry;});
     const dir=join(this.store.root,'providers',source);await mkdir(dir,{recursive:true});
+    let readStartedAt=new Date().toISOString();
     try{
+      readStartedAt=new Date().toISOString();
       const result=await this.runWorker(source,'catalog',{},90000),normalize=source==='qoder'?normalizeQoder:normalizeWorkbuddy,fetchedAt=new Date().toISOString();
       const models=result.models.map(raw=>normalize(raw,fetchedAt)).filter(Boolean);if(!models.length)throw new Error('模型源返回了空目录');
       // The same worker session already read the balance; a failure there only
       // annotates the account and never discards the listed catalog.
       const account=this.settleAccount(source,result,fetchedAt)??entry.account;
       await this.store.mutate(s=>{s.catalog[source]={status:'ready',checkedAt:new Date().toISOString(),models,...account?{account}:{}};});
+      const observedAt=new Date().toISOString();
+      if(account)this.emitAccountSnapshot(source,account,{readStartedAt,observedAt,origin:'catalog'});
       const diff=catalogDiff(entry.models,models);if(diff)this.emit('catalog-diff',{source,...diff});
       return models;
     }catch(e){
       const details=e.code===LOGIN_FAILURE?failureDetails(e):null,error=Object.assign(new Error(details?.message??(failureText(e)||'模型来源刷新失败，未提供具体原因')),details);
       const account=details?this.settleAccount(source,{accountError:details},new Date().toISOString()):null;
       if(!background||details)await this.store.mutate(s=>{s.catalog[source]={...entry,status:'error',error:error.message,...details?{errorDetails:details,account}:{}};});
+      if(account)this.emitAccountSnapshot(source,account,{readStartedAt,observedAt:new Date().toISOString(),origin:'catalog'});
       throw error;
     }
   }
@@ -89,9 +94,28 @@ export class ProviderService extends EventEmitter {
     const {errorDetails:oldDetails,...lastAccount}=prior??{balance:null,unit:'积分',parts:[],exceeded:null,checkin:null,fetchedAt};
     return {...lastAccount,...(normalized?.checkin?{checkin:normalized.checkin}:{}),unit:'积分',error:failureText(reason),...reason.code===LOGIN_FAILURE?{errorDetails:failureDetails(reason)}:{}};
   }
-  async storeAccount(source,account){
+  async storeAccount(source,account,{readStartedAt=null,observedAt=null,origin='account'}={}){
     await this.store.mutate(s=>{s.catalog[source]={...(s.catalog[source]??{status:'ready',models:[]}),account};});
+    if(account){
+      const nowIso=new Date().toISOString();
+      this.emitAccountSnapshot(source,account,{
+        readStartedAt:readStartedAt??account.fetchedAt??nowIso,
+        observedAt:observedAt??nowIso,
+        origin
+      });
+    }
     return account;
+  }
+  emitAccountSnapshot(source,account,{readStartedAt=null,observedAt=null,origin='account'}={}){
+    if(!account||typeof account!=='object')return;
+    const observed=observedAt??new Date().toISOString();
+    this.emit('account-snapshot',{
+      source,
+      account,
+      readStartedAt:readStartedAt??observed,
+      observedAt:observed,
+      origin:origin==='catalog'?'catalog':'account'
+    });
   }
   // A cached account is reused for five minutes unless the caller forces a read.
   // Concurrent callers share one worker instead of starting a second runtime.
@@ -118,12 +142,12 @@ export class ProviderService extends EventEmitter {
   }
   async queryAccount(source){
     if(!await this.componentReady(source))return this.store.state.catalog?.[source]?.account??null;
-    const fetchedAt=new Date().toISOString();
+    const fetchedAt=new Date().toISOString(),readStartedAt=fetchedAt;
     let result;
     try{result=await this.runWorker(source,'account',{},150000);}
-    catch(e){const account=this.settleAccount(source,{accountError:e.code===LOGIN_FAILURE?failureDetails(e):source==='workbuddy'?workbuddyAccountError(e):failureText(e)||'积分查询失败'},fetchedAt);return account?this.storeAccount(source,account):null;}
+    catch(e){const account=this.settleAccount(source,{accountError:e.code===LOGIN_FAILURE?failureDetails(e):source==='workbuddy'?workbuddyAccountError(e):failureText(e)||'积分查询失败'},fetchedAt);return account?this.storeAccount(source,account,{readStartedAt,observedAt:new Date().toISOString(),origin:'account'}):null;}
     const account=this.settleAccount(source,result,fetchedAt);
-    return account?this.storeAccount(source,account):null;
+    return account?this.storeAccount(source,account,{readStartedAt,observedAt:new Date().toISOString(),origin:'account'}):null;
   }
   async runWorker(source,action,payload={},timeout=90000,{signal}={}){if(this.closed)throw new Error('Model source service closed');if(!['qoder','workbuddy'].includes(source)||!['catalog','search','account'].includes(action))throw new Error('未知模型来源操作');signal?.throwIfAborted();const componentEnv=this.components?await this.components.environment(source):{AWB_SOURCE_PACKAGE_DIR:undefined};signal?.throwIfAborted();const release=action==='search'?await this.searchSlot(signal):()=>{};let owned=false;try{signal?.throwIfAborted();if(this.closed)throw new Error('模型来源已关闭');return await new Promise((resolve,reject)=>{
     const dir=action==='search'?join(this.store.root,'providers',source,'search',randomUUID()):join(this.store.root,'providers',source),child=launch(this.node.command,[...this.node.args,this.workerScript,source,action],{cwd:this.cwd,env:{...this.node.env,...providerEnvironmentPatch(process.env,{source}),...componentEnv,AWB_LOGIN_BACKOFF_DIR:this.loginBackoffDir,AWB_PROVIDER_DIR:dir}});owned=true;this.workers.set(child.pid,child);

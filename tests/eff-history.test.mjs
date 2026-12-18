@@ -78,16 +78,18 @@ test('estimateTurn uses exact samples, tier fallback, nearest-rank P20/P80, free
   assert.ok(Math.abs(repriced.lowCredits-t1Credits*2)<1e-12);
 
   // Tier fallback: same source + same runtime + same tier (0, 0.1) -> matches glm-5.3-flash on claude, single sample => low === high
-  const tierSameRt=estimateTurn(history,{modelKey:'workbuddy:hy4-flash',runtimeId:'claude',multiplier:0.03,inRate:53.6,pricedAt:at});
+  const tierSameRt=estimateTurn(history,{modelKey:'workbuddy:hy4-flash',runtimeId:'claude',multiplier:0.03,inRate:53.6,pricedAt:at,cachedWeight:0.02});
   assert.equal(tierSameRt.status,'ok');
   assert.equal(tierSameRt.basis,'tier');
   assert.equal(tierSameRt.samples,1);
   assert.equal(tierSameRt.includesAuxiliary,false);
   assert.equal(tierSameRt.lowCredits,tierSameRt.highCredits);
   assert.ok(Math.abs(tierSameRt.lowCredits-(3*100_000*0.03*53.6)/1e6)<1e-12);
+  const tierSameRtDefault=estimateTurn(history,{modelKey:'workbuddy:hy4-flash',runtimeId:'claude',multiplier:0.03,inRate:53.6,pricedAt:at});
+  assert.equal(tierSameRtDefault.status,'no_data');
 
   // Tier fallback across runtimes on same source for tier [0.1, 0.5) (5 exact + 1 kimi = 6 samples)
-  const tierCrossRt=estimateTurn(history,{modelKey:'workbuddy:step-5',runtimeId:'codex',multiplier:0.33,inRate:53.6,pricedAt:at});
+  const tierCrossRt=estimateTurn(history,{modelKey:'workbuddy:step-5',runtimeId:'codex',multiplier:0.33,inRate:53.6,pricedAt:at,cachedWeight:0.02});
   assert.equal(tierCrossRt.status,'ok');
   assert.equal(tierCrossRt.basis,'tier');
   assert.equal(tierCrossRt.samples,6);

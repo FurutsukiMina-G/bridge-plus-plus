@@ -99,7 +99,7 @@ function readManifest(file) {
   let value;
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'));
-    value = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? {version: parsed.version, executable: parsed.executable} : undefined;
+    value = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? {version: parsed.version, executable: parsed.executable, versioned: parsed.versioned} : undefined;
   } catch {
     value = undefined;
   }
@@ -137,7 +137,10 @@ function versionLayout(root, version, source, {healthy = false} = {}) {
   }
   // An activated version may already be healthy while its completion manifest is
   // still being rewritten; only that branch may fall back to the fixed name.
-  if (!executable && healthy) {
+  // WorkBuddy 5.13 writes a bare {"versioned":true} completion marker that names neither version nor
+  // executable; a directory it marks complete runs the standard activated executable.
+  const bareMarker = manifest?.versioned === true && manifest.version === undefined && manifest.executable === undefined;
+  if (!executable && (healthy || bareMarker)) {
     const fallback = automaticFile(join(directory, ACTIVATED_EXE_NAME));
     if (fallback && workbuddyFileStamp(fallback)) executable = fallback;
   }

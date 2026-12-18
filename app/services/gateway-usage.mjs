@@ -32,12 +32,17 @@ export function requestReportKind(runtimeId,auxiliary,headers={}){
   return auxiliary?'auxiliary_unknown':'main';
 }
 /** Observe provider usage once; publish it before terminal frames can end a native turn. */
-export async function relayCompletion(upstream,res,{economy,signal,includeUsage,auxiliary=null,toolsCount=null,reportKind=null,model,contextWindow,onUsage=async()=>{},onNotice=async()=>{},onFailure=async()=>{},onSuccess=async()=>{},sanitizeError=value=>value,started=performance.now()}){
+export async function relayCompletion(upstream,res,{economy,signal,includeUsage,auxiliary=null,toolsCount=null,reportKind=null,onReasoningChars=null,model,contextWindow,onUsage=async()=>{},onNotice=async()=>{},onFailure=async()=>{},onSuccess=async()=>{},sanitizeError=value=>value,started=performance.now()}){
   let usage=null,extra=null,firstToken=null,published=false,failurePublished=false,limited=false,limitPublished=false;const toolIndices=new Set();
   const failure=async frame=>{if(frame?.error){frame.error=sanitizeError(frame.error);if(!failurePublished){failurePublished=true;await onFailure(frame.error);}}};
   const observe=frame=>{
     if(frame.usage)usage=frame.usage;if(frame.bridge_usage)extra=frame.bridge_usage;
-    for(const c of frame.choices??[]){economy?.accept(c);if(c.finish_reason==='length')limited=true;const d=c.delta??{};if(firstToken===null&&(d.content||d.reasoning_content||d.tool_calls?.length))firstToken=performance.now()-started;}
+    for(const c of frame.choices??[]){
+      economy?.accept(c);if(c.finish_reason==='length')limited=true;const d=c.delta??{};
+      const reasoningText=typeof d.reasoning_content==='string'?d.reasoning_content:(typeof c.message?.reasoning_content==='string'?c.message.reasoning_content:null);
+      if(reasoningText&&typeof onReasoningChars==='function')onReasoningChars(reasoningText.length);
+      if(firstToken===null&&(d.content||d.reasoning_content||d.tool_calls?.length))firstToken=performance.now()-started;
+    }
   };
   const publish=async()=>{
     if(limited&&!limitPublished){limitPublished=true;await onNotice({type:'native-event',source:'gateway',name:'gateway/output-limit',data:{reason:'max_output_tokens'}});}

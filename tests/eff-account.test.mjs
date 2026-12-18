@@ -278,21 +278,21 @@ test('B2 calibration requires >=5m interval, single-session clean window, >=20 d
 
   // Turn 1: establishes anchor (1000) without calibrating
   await runTurnWithUsage(s1,1_000_000);
-  await new Promise(r=>setTimeout(r,20));
+  await manager.whenEffIdle();
   assert.equal(store.state.eff.rates.workbuddy.samples,0);
 
   // < 5 min: skips calibration
   currentNow+=120_000;
   wbBalance=975;
   await runTurnWithUsage(s1,1_000_000); // 110K weightedIn
-  await new Promise(r=>setTimeout(r,20));
+  await manager.whenEffIdle();
   assert.equal(store.state.eff.rates.workbuddy.samples,0);
 
   // >= 5 min from anchor, drop = 25 >= 20, weightedIn = 220K >= 100K (sample = 25*1e6/220000 = 113.636... -> below 0.5x of the measured default -> outlier!)
   currentNow+=200_000;
   wbBalance=975;
   await runTurnWithUsage(s1,1_000_000);
-  await new Promise(r=>setTimeout(r,20));
+  await manager.whenEffIdle();
   assert.equal(store.state.eff.rates.workbuddy.samples,0,'outlier >2x is rejected and resets anchor');
 
   // Now clean window from new anchor (balance 975): spend 25 credits across 110K weightedIn -> sample ~227 (within 0.5-2x of the measured default)
@@ -303,7 +303,7 @@ test('B2 calibration requires >=5m interval, single-session clean window, >=20 d
   const outCharge=100*0.11*SOURCE_OUT_RATE_DEFAULTS.workbuddy/1e6;
   const sample=((25-outCharge)*1e6)/(tokens*0.11);
   await runTurnWithUsage(s1,tokens);
-  await new Promise(r=>setTimeout(r,30));
+  await manager.whenEffIdle();
   assert.equal(store.state.eff.rates.workbuddy.samples,1);
   const expectedEma=0.8*SOURCE_RATE_DEFAULTS.workbuddy+0.2*sample;
   assert.ok(Math.abs(store.state.eff.rates.workbuddy.inPerM-expectedEma)<0.05);
@@ -324,7 +324,7 @@ test('B2 calibration requires >=5m interval, single-session clean window, >=20 d
   await manager.adapters.get(s1.id).emit({type:'turn-end',status:'completed'});
   await manager.adapters.get(s2.id).emit({type:'turn-end',status:'completed'});
   for(let i=0;i<200;i++){if(s1.status==='completed'&&s2.status==='completed'&&!manager.runs.size)break;await new Promise(r=>setTimeout(r,3));}
-  await new Promise(r=>setTimeout(r,30));
+  await manager.whenEffIdle();
   assert.equal(store.state.eff.rates.workbuddy.samples,1,'multi-session window must not calibrate');
 
   // Standalone unattributed request pollutes source window
@@ -333,7 +333,7 @@ test('B2 calibration requires >=5m interval, single-session clean window, >=20 d
   const standaloneLease=manager.eff.openRequest({standalone:true,source:'workbuddy',modelKey:wbModel.key,multiplier:0.11});
   await standaloneLease.end({sent:true,usageSeen:false});
   await runTurnWithUsage(s1,4_000_000);
-  await new Promise(r=>setTimeout(r,30));
+  await manager.whenEffIdle();
   assert.equal(store.state.eff.rates.workbuddy.samples,1,'standalone request pollutes window');
 
   // Plan/checkin change or balance increase skips calibration
@@ -341,14 +341,14 @@ test('B2 calibration requires >=5m interval, single-session clean window, >=20 d
   wbBalance=860;
   wbCheckin={today:true,daily:100,streak:1};
   await runTurnWithUsage(s1,4_000_000);
-  await new Promise(r=>setTimeout(r,30));
+  await manager.whenEffIdle();
   assert.equal(store.state.eff.rates.workbuddy.samples,1,'checkin change skips calibration');
 
   // Account fetch error does NOT clear previous rate
   failFetch=true;
   currentNow+=310_000;
   await runTurnWithUsage(s1,4_000_000);
-  await new Promise(r=>setTimeout(r,30));
+  await manager.whenEffIdle();
   failFetch=false;
   assert.equal(store.state.eff.rates.workbuddy.samples,1);
   assert.ok(store.state.eff.rates.workbuddy.inPerM>0);
@@ -356,11 +356,11 @@ test('B2 calibration requires >=5m interval, single-session clean window, >=20 d
   // Qoder calibrates independently using reported credits + positive multiplier weightedIn
   assert.equal(store.state.eff.rates.qoder.inPerM,null);
   await runTurnWithUsage(sq,1_000_000,10); // establishes Qoder anchor (1500)
-  await new Promise(r=>setTimeout(r,20));
+  await manager.whenEffIdle();
   currentNow+=310_000;
   qBalance=1475; // drop = 25 across 2_000_000 * 0.2 = 400_000 weightedIn -> inPerM = 62.5
   await runTurnWithUsage(sq,2_000_000,25);
-  await new Promise(r=>setTimeout(r,30));
+  await manager.whenEffIdle();
   assert.equal(store.state.eff.rates.qoder.samples,1);
   assert.ok(Math.abs(store.state.eff.rates.qoder.inPerM-62.5)<0.01);
 });

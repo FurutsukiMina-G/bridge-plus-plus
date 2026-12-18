@@ -17,7 +17,7 @@ import {structuredQuestions,questionFormHtml,buildAnswers} from './questions.js'
 import {budgetCheck,compactTokens,formatTokens,parseTokens} from './tokens.js';
 import {startupPageHtml,startupSectionsHtml,startupPatchFromPath,economyNumberPatch} from './startup.js';
 import {splitByAge,rangeBetween} from './session-groups.js';
-import {formatBudgetChip,formatPreflightLine,formatBudgetExhaustedBanner,formatRateAlert,isLowBalanceConfirmation,formatLowBalanceDialog,formatTurnEstimatedCredits,formatEfficiencyLine,parseBudgetInput,effErrorMessage} from './eff-view.js';
+import {formatBudgetChip,formatBudgetMenuSummary,formatPreflightLine,formatBudgetExhaustedBanner,formatRateAlert,isLowBalanceConfirmation,formatLowBalanceDialog,formatTurnEstimatedCredits,formatTurnCreditsSegment,formatEfficiencyLine,formatTopBalanceMeta,parseBudgetInput,effErrorMessage} from './eff-view.js';
 
 const $=selector=>document.querySelector(selector);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
@@ -39,7 +39,14 @@ const state={snapshot:null,projectId:null,sessionId:null,events:[],draft:'',hist
   rules:null,rulesLoading:false,rulesError:null,rulesEditing:false,rulesDraft:null,rulesSaving:false};
 const ui=loadUi(),views=new WorkspaceViews(),metrics=new SessionMetrics(),activity=new ActivityTracker(),stopping=new Set(),nativeCatalog=new Map(),showAll=new Set();
 const effSessions=new Map(),rateAlertSessions=new Set();
-const effOf=id=>{if(!effSessions.has(id))effSessions.set(id,{budget:null,sessionStats:null,turnStats:new Map()});return effSessions.get(id);};
+const effOf=id=>{if(!effSessions.has(id))effSessions.set(id,{budget:null,sessionStats:null,turnStats:new Map(),turnCredits:new Map(),revision:-1});return effSessions.get(id);};
+function acceptEffRevision(entry,revision){
+  if(Number.isInteger(revision)){
+    if(revision<entry.revision)return false;
+    if(revision>entry.revision)entry.revision=revision;
+  }
+  return true;
+}
 // Sidebar: folders whose week-old sessions are unfolded (folded again on the next launch), and the
 // sessions picked with Ctrl/Shift+click for archiving or deleting together.
 const olderOpen=new Set(),selected=new Set();let selectAnchor=null;
@@ -387,15 +394,20 @@ function renderTopbar(){
 /** Both sources' credit balances beside the session title, when their SDKs report them; a click re-reads one. */
 const balanceLoading=new Set();
 function topBalances(){
+  const cur=session();
+  const activeSource=cur?.selection?.modelKey?.split(':')[0]??null;
+  const activeCredits=cur?(effSessions.get(cur.id)?.sessionStats?.credits??null):null;
   const chips=['qoder','workbuddy'].map(source=>{
     const a=state.snapshot?.catalog?.[source]?.account;
     if(!a||!Number.isFinite(a.balance))return'';
     const n=a.balance>=1000?Math.round(a.balance).toLocaleString('zh-CN'):Number(a.balance.toFixed(1)).toString();
     // An expired sign-in says so in place of the (stale) number: the user has to act, not just re-read.
     const login=a.errorDetails?.code==='login_required';
-    const tip=login?`${a.errorDetails.message??a.error}（余额停在 ${n}，是上次读取的结果）。重新登录后点击重新读取`
+    const meta=formatTopBalanceMeta(a,source,activeSource===source?activeCredits:null,Date.now());
+    let tip=login?`${a.errorDetails.message??a.error}（余额停在 ${n}，是上次读取的结果）。重新登录后点击重新读取`
       :`${sourceNames[source]??source} ${a.unit??'积分'}余额${a.fetchedAt?`，${since(a.fetchedAt)}更新`:''}${a.error?`；上次读取失败：${a.error}`:''}。点击重新读取`;
-    return`<button class="top-balance${balanceLoading.has(source)?' loading':''}${login?' login':a.error?' stale':''}" data-balance-refresh="${source}" title="${esc(tip)}"><span class="tb-name">${source==='qoder'?'Qoder':'WorkBuddy'}</span>${login?'需重新登录':esc(n)}</button>`;
+    if(meta.extraTip)tip+=`\n${meta.extraTip}`;
+    return`<button class="top-balance${balanceLoading.has(source)?' loading':''}${login?' login':meta.stale?' stale':''}" data-balance-refresh="${source}" title="${esc(tip)}"><span class="tb-name">${source==='qoder'?'Qoder':'WorkBuddy'}</span>${login?'需重新登录':esc(n)}</button>`;
   }).filter(Boolean);
   return chips.length?`<span class="top-balances"><span class="tb-label">余额</span>${chips.join('')}</span>`:'';
 }
@@ -708,7 +720,7 @@ function budgetChipState(s){
     const budget=raw?{...raw,required:raw.required===true||Number(m?.pricing?.base)>=0.5}:null;
     return formatBudgetChip({mode:'session',budget});
   }
-  return formatBudgetChip({mode:'new',preflightBudget:state.preflight?.budget,draftBudget:state.draftBudget});
+  return formatBudgetChip({mode:'new',preflightBudget:state.preflight?.budget,preflightEstimate:state.preflight?.estimate,draftBudget:state.draftBudget});
 }
 function budgetChipHtml(s){
   const chip=budgetChipState(s);
@@ -717,14 +729,43 @@ function budgetChipHtml(s){
   const bar=chip.progress!=null?`<span class="budget-bar" aria-hidden="true"><i style="width:${Math.round(chip.progress*100)}%"></i></span>`:'';
   return`<button class="${cls}" id="budget-chip" title="${esc(chip.title)}"><span class="chip-text">${esc(chip.text)}</span>${bar}</button>`;
 }
+function budgetMenuSummaryHtml(s){
+  if(!s)return'';
+  const entry=effSessions.get(s.id);
+  const summary=formatBudgetMenuSummary(entry?.budget,entry?.sessionStats?.credits);
+  if(!summary)return'';
+  const rows=[];
+  if(summary.usedLine)rows.push(`<div class="budget-pop-row"><span class="muted">预算计入</span><span class="budget-pop-val">${esc(summary.usedLine)}${summary.basisLabel?`<span class="budget-tag">${esc(summary.basisLabel)}</span>`:''}</span></div>`);
+  if(summary.estimateText)rows.push(`<div class="budget-pop-row"><span class="muted">估算</span><span class="budget-pop-val">${esc(summary.estimateText)}${summary.estimateTags.map(t=>`<span class="budget-tag">${esc(t)}</span>`).join('')}</span></div>`);
+  rows.push(`<div class="budget-pop-row"><span class="muted">实扣</span><span class="budget-pop-val">${esc(summary.actualText)}</span></div>`);
+  if(summary.actualNote)rows.push(`<div class="budget-pop-sub">${esc(summary.actualNote)}</div>`);
+  if(summary.discrepancy?.warn){
+    const d=summary.discrepancy,tone=d.tone==='warn'?'warn':'danger';
+    const body=[d.detailText,d.causeText].filter(Boolean).map(esc).join('<br>');
+    rows.push(`<div class="budget-pop-alert ${tone}"><b>${esc(d.shortText)}</b>${body?`<span>${body}</span>`:''}</div>`);
+  }
+  if(summary.showScopeFoot)rows.push('<div class="budget-pop-foot">实扣为本会话独占窗口内的余额下降，仅覆盖 Bridge++ 可观测活动。</div>');
+  return`<div class="budget-pop-summary" id="budget-pop-summary">${rows.join('')}</div>`;
+}
+function refreshBudgetMenuSummary(){
+  if(menu?.kind!=='budget')return;
+  const s=session(),html=s?budgetMenuSummaryHtml(s):'';
+  const slot=$('#budget-pop-summary');
+  if(slot){if(html)slot.outerHTML=html;else slot.remove();}
+  else if(html){const body=$('.budget-pop-body');if(body)body.insertAdjacentHTML('afterbegin',html);}
+}
 function budgetMenuHtml(){
   const s=session(),chip=budgetChipState(s);
   const current=chip.limitCredits??(s?300:(state.preflight?.budget?.defaultCredits??300));
   const required=chip.required===true;
+  const summaryHtml=s?budgetMenuSummaryHtml(s):'';
+  const uncalNote=!s&&state.preflight?.estimate?.calibration==='uncalibrated'?'<div class="budget-pop-note">当前模型单价未校准，估算仅供参考</div>':'';
   return`<div class="menu-label">积分预算</div><div class="budget-pop-body">
+    ${summaryHtml}
     <input id="eff-budget-input" class="budget-pop-input" type="number" step="50" min="1" placeholder="例如 300" value="${esc(current??'')}" autocomplete="off">
     <div class="budget-pop-hint">到上限时停下本轮；点继续再给一段同样的额度</div>
     ${required?'<div class="budget-pop-note">这个模型倍率较高，必须设预算</div>':''}
+    ${uncalNote}
     <div class="budget-pop-actions"><button class="btn sm" id="eff-budget-unset" ${required?'disabled':''}>不设预算</button><button class="btn primary sm" id="eff-budget-save">保存</button></div>
   </div>`;
 }
@@ -785,10 +826,12 @@ async function loadSessionEff(id,token){
     const res=await call('session:eff-read',{sessionId:id});
     if(!res)return;
     const entry=effOf(id);
+    if(!acceptEffRevision(entry,res.revision))return;
     if(res.budget!==undefined)entry.budget=res.budget;
     if(res.session!==undefined)entry.sessionStats=res.session;
     if(res.lastTurn?.turnId&&res.lastTurn.stats)entry.turnStats.set(res.lastTurn.turnId,res.lastTurn.stats);
-    if(token===sessionEpoch&&state.sessionId===id){renderComposerControls();renderBanner();scheduleChat();}
+    for(const t of res.turns??[]){if(t?.turnId)entry.turnCredits.set(t.turnId,t.credits);}
+    if(token===sessionEpoch&&state.sessionId===id){renderTopbar();renderComposerControls();renderBanner();scheduleChat();}
   }catch{}
 }
 async function continueBudget(button){
@@ -914,7 +957,7 @@ function renderBanner(){
   const limit=s&&!busy(s)?limitNotice(s.lastFailure):'';
   if(limit)notes.push(limit);
   const exhausted=s?formatBudgetExhaustedBanner(effSessions.get(s.id)?.budget):{visible:false};
-  const exhaustedBanner=exhausted.visible?`<div class="banner warn" id="eff-budget-banner">${icon('alert')}<span>${esc(exhausted.text)}</span><span class="banner-actions"><button class="btn primary sm" id="eff-continue-budget">${esc(exhausted.continueLabel)}</button><button class="btn sm" id="eff-adjust-budget">调整额度</button></span></div>`:'';
+  const exhaustedBanner=exhausted.visible?`<div class="${exhausted.tone==='danger'?'banner danger':'banner warn'}" id="eff-budget-banner">${icon('alert')}<span>${esc(exhausted.text)}</span><span class="banner-actions"><button class="btn primary sm" id="eff-continue-budget">${esc(exhausted.continueLabel)}</button><button class="btn sm" id="eff-adjust-budget">调整额度</button></span></div>`:'';
   const queued=s?.selectionNext?`<div class="banner" id="queued-params-banner">${icon('clock')}<span>参数修改已排队：${esc(paramsText(s.selectionNext))}，本轮结束后自动应用。</span><span class="banner-actions"><button class="btn sm" id="cancel-queued-params">取消</button></span></div>`:'';
   el.innerHTML=exhaustedBanner+queued+notes.map(text=>`<div class="banner">${icon('info')}<span>${esc(text)}</span></div>`).join('');
 }
@@ -1093,32 +1136,52 @@ function diffBlock(e){
   return`<details class="tool diff-event" data-expand="diff-${esc(e.turnId??e.id)}"><summary>${icon('fileDiff','tool-status')}<span class="tool-name">代码变更</span><span class="tool-summary">${esc(text?diffStat(text):'工作区变更')}</span>${icon('chevronRight','tool-caret')}</summary><div class="tool-body">${text?diffHtml(text):`<pre>${esc(clip(pretty(e.data)))}</pre>`}</div></details>`;
 }
 function turnEndBlock(e){
-  const t=e.turnId?metrics.turn(e.turnId):null,why=['completed','paused'].includes(e.status)?'':stopLabel(e.reason),parts=[{completed:'本轮完成',interrupted:'已停止',failed:'本轮未完成',paused:'已暂停'}[e.status]??'本轮结束',...why?[why]:[],clock(e.at)];
-  if(t?.input!=null)parts.push(`输入 ${compact(t.input)}`);
-  if(t?.output!=null)parts.push(`输出 ${compact(t.output)}`);
-  if(t?.cacheRatio!=null)parts.push(`缓存 ${t.cacheStatus==='estimated'?'≈':''}${pct(t.cacheRatio)}`);
-  if(t?.credits!=null)parts.push(`积分 ${t.creditsPartial?'≥':''}${creditText(t.credits)}`);
+  const t=e.turnId?metrics.turn(e.turnId):null,why=['completed','paused'].includes(e.status)?'':stopLabel(e.reason);
+  const head=[{completed:'本轮完成',interrupted:'已停止',failed:'本轮未完成',paused:'已暂停'}[e.status]??'本轮结束',...why?[why]:[],clock(e.at)];
+  if(t?.input!=null)head.push(`输入 ${compact(t.input)}`);
+  if(t?.output!=null)head.push(`输出 ${compact(t.output)}`);
+  if(t?.cacheRatio!=null)head.push(`缓存 ${t.cacheStatus==='estimated'?'≈':''}${pct(t.cacheRatio)}`);
+  const entry=effSessions.get(state.sessionId);
+  const turnCredits=entry?.turnCredits?.get(e.turnId)??entry?.turnStats?.get(e.turnId)?.credits??null;
+  let creditHtml='';
+  if(turnCredits?.version===2){
+    const seg=formatTurnCreditsSegment(t?.credits??null,null,turnCredits);
+    if(seg){
+      creditHtml=seg.tone==='danger'?`<span class="eff-danger" title="${esc(seg.title)}">${esc(seg.text)}</span>`
+        :seg.tone==='warn'?`<span class="eff-warn" title="${esc(seg.title)}">${esc(seg.text)}</span>`
+        :seg.title?`<span title="${esc(seg.title)}">${esc(seg.text)}</span>`:esc(seg.text);
+    }
+  }else if(t?.credits!=null)head.push(`积分 ${t.creditsPartial?'≥':''}${creditText(t.credits)}`);
   else{
-    const estCredits=effSessions.get(state.sessionId)?.turnStats?.get(e.turnId)?.estimatedCredits??t?.estimatedCredits;
+    const estCredits=entry?.turnStats?.get(e.turnId)?.estimatedCredits??t?.estimatedCredits;
     const estText=formatTurnEstimatedCredits(t?.credits,estCredits);
-    if(estText)parts.push(estText);
+    if(estText)head.push(estText);
   }
-  parts.push(...turnExtras(e.stats));
-  return`<div class="turn-end ${esc(e.status)}"><span>${parts.map(esc).join(' · ')}</span></div>`;
+  const extras=turnExtras(e.stats);
+  let inner=head.map(esc).join(' · ');
+  if(creditHtml)inner+=(inner?' · ':'')+creditHtml;
+  if(extras.length)inner+=(inner?' · ':'')+extras.map(esc).join(' · ');
+  return`<div class="turn-end ${esc(e.status)}"><span>${inner}</span></div>`;
 }
 const creditText=v=>v>=100?String(Math.round(v)):String(Number(v.toFixed(v<10?2:1)));
 /** The session's running total under each turn end. */
-function sessionTotalHtml(total){
+function sessionTotalHtml(total,hasEffCredits=false){
   if(!total||total.input==null&&total.output==null&&total.credits==null)return'';
   const parts=[...total.requests?[`${total.requests} 次请求`]:[],...total.input!=null?[`输入 ${compact(total.input)}`]:[],...total.output!=null?[`输出 ${compact(total.output)}`]:[],
     ...total.credits!=null?[`积分 ${total.creditsPartial?'≥':''}${creditText(total.credits)}`]:[]];
-  const tip='这个会话到本轮结束为止的全部请求，包括自动审查、标题、长期要求识别这些辅助请求。积分是 Qoder 按请求回报的实际扣分（已含折扣）；WorkBuddy 不按请求回报积分，不算在内。';
+  const tip=hasEffCredits
+    ?'这个会话到本轮结束为止的全部请求，包括自动审查、标题、长期要求识别这些辅助请求。积分是 Qoder 按请求回报的实际扣分（已含折扣）；WorkBuddy 的估算与实扣对账见下方效率行。'
+    :'这个会话到本轮结束为止的全部请求，包括自动审查、标题、长期要求识别这些辅助请求。积分是 Qoder 按请求回报的实际扣分（已含折扣）；WorkBuddy 不按请求回报积分，不算在内。';
   return`<div class="turn-total" title="${esc(tip)}">本会话累计 ${parts.map(esc).join(' · ')}</div>`;
 }
 function sessionEfficiencyHtml(stats){
   const info=formatEfficiencyLine(stats);
   if(!info)return'';
-  const body=info.segments.map(seg=>seg.warn?`<span class="eff-warn">${esc(seg.text)}</span>`:esc(seg.text)).join(' · ');
+  const body=info.segments.map(seg=>{
+    if(seg.tone==='danger')return`<span class="eff-danger">${esc(seg.text)}</span>`;
+    if(seg.tone==='warn'||seg.warn)return`<span class="eff-warn">${esc(seg.text)}</span>`;
+    return esc(seg.text);
+  }).join(' · ');
   return`<div class="turn-efficiency" title="${esc(info.tooltip)}">效率 ${body}</div>`;
 }
 /** `quiet` renders blocks that were already there (opening a session, rebuilding the view) without entrance animation. */
@@ -1191,7 +1254,7 @@ function renderChat(quiet=false){
       if(note)add(`stop:${e.id}`,`<div class="event-note error">${icon('alert')}<span>${esc(note)}</span></div>`);
       add(`end:${e.id}`,turnEndBlock(e));
       // Its own block: the transcript keeps one element per block.
-      const total=sessionTotalHtml(metrics.totalUntil(Date.parse(e.at??'')));if(total)add(`total:${e.id}`,total);
+      const total=sessionTotalHtml(metrics.totalUntil(Date.parse(e.at??'')),effSessions.get(state.sessionId)?.sessionStats?.credits?.version===2);if(total)add(`total:${e.id}`,total);
       if(e.id===lastTurnEndId){const effLine=sessionEfficiencyHtml(effSessions.get(state.sessionId)?.sessionStats);if(effLine)add(`eff:${e.id}`,effLine);}
     }
   }
@@ -2777,7 +2840,9 @@ window.workbench.onEvent(event=>{
   if(event.type==='eff:budget-updated'){
     const budget=event.budget??event.data?.budget;
     if(event.sessionId&&budget!==undefined){
-      effOf(event.sessionId).budget=budget;
+      const entry=effOf(event.sessionId);
+      if(!acceptEffRevision(entry,event.revision))return;
+      entry.budget=budget;
       if(event.sessionId===state.sessionId){renderComposerControls();renderBanner();}
     }
     return;
@@ -2786,6 +2851,7 @@ window.workbench.onEvent(event=>{
     const budget=event.budget??event.data?.budget;
     if(event.sessionId){
       const entry=effOf(event.sessionId);
+      if(!acceptEffRevision(entry,event.revision))return;
       entry.budget=budget?{...budget,state:'exhausted'}:{...(entry.budget??{}),state:'exhausted'};
       if(event.sessionId===state.sessionId){renderComposerControls();renderBanner();}
     }
@@ -2808,9 +2874,16 @@ window.workbench.onEvent(event=>{
     const sessionStats=event.sessionStats??event.data?.sessionStats;
     if(event.sessionId){
       const entry=effOf(event.sessionId);
-      if(turnId&&stats)entry.turnStats.set(turnId,stats);
+      if(!acceptEffRevision(entry,event.revision))return;
+      if(turnId&&stats){
+        entry.turnStats.set(turnId,stats);
+        if(stats.credits)entry.turnCredits.set(turnId,stats.credits);
+      }
       if(sessionStats!==undefined)entry.sessionStats=sessionStats;
-      if(event.sessionId===state.sessionId)scheduleChat();
+      if(event.sessionId===state.sessionId){
+        scheduleChat();renderTopbar();
+        refreshBudgetMenuSummary();
+      }
     }
     return;
   }

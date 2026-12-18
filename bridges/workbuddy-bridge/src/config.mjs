@@ -4,7 +4,10 @@ import {homedir} from 'node:os';
 import {existsSync} from 'node:fs';
 export const ROOT=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 export function config(env=process.env) {
-  const candidates=[env.LOCALAPPDATA&&join(env.LOCALAPPDATA,'CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info'),join(homedir(),'AppData/Local/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info'),env.APPDATA&&join(env.APPDATA,'CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info')].filter(Boolean);
+  // WorkBuddy 5.13 moved the desktop login to ~/.workbuddy/auth and leaves a stale copy (plus a .migrated marker)
+  // in the old CodeBuddyExtension folder, so the new location must win; the old ones stay as fallbacks for older installs.
+  const home=env.USERPROFILE||homedir();
+  const candidates=[join(home,'.workbuddy/auth/workbuddy-desktop.info'),env.LOCALAPPDATA&&join(env.LOCALAPPDATA,'CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info'),join(home,'AppData/Local/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info'),env.APPDATA&&join(env.APPDATA,'CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info')].filter(Boolean);
   const number=(key, fallback,min,max)=>{const n=Number(env[key]??fallback);if(!Number.isSafeInteger(n)||n<min||n>max)throw new Error(`Invalid ${key}`);return n;};
   const toolMode=env.WORKBUDDY_TOOL_MODE??'native';if(!['native','replay','json'].includes(toolMode))throw new Error('Invalid WORKBUDDY_TOOL_MODE');
   const prewarmMs=number('WORKBUDDY_PREWARM_MS',600000,0,2147483647);

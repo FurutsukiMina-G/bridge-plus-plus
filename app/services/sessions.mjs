@@ -10,7 +10,8 @@ import {CodexAdapter,connectCodexDeletion} from '../runtimes/codex.mjs';
 import {AntigravityAdapter} from '../runtimes/antigravity.mjs';
 import {ClaudeAdapter} from '../runtimes/claude.mjs';
 import {taskIntent,planEntries,unfinishedTask,taskContinuationPrompt,budgetContinuationPrompt,TASK_CONTINUATION_LIMIT} from './turn-completion.mjs';
-import {EffGuardrails,resolveDefaults} from './eff-guardrails.mjs';
+import {EffGuardrails,resolveDefaults,BUDGET_BALANCE_POLL_MS} from './eff-guardrails.mjs';
+export {BUDGET_BALANCE_POLL_MS};
 import {processIdentity,sameProcess} from './process-identity.mjs';
 import {validatePermissionMode,migratePermissionMode,sessionPermissionView} from './runtime-permissions.mjs';
 import {redactMedia,MediaClaimError} from './media.mjs';
@@ -32,15 +33,26 @@ async function hasClaudeNativeRecord(configDir,id){
   return false;
 }
 export class Sessions {
-  constructor(store,providers,gateway,runtimes,{constructors=defaults,identifyProcess=processIdentity,media,capabilities,runtimeReady,now=Date.now,adapterIdleMs=600000,adapterMaxIdle=4,adapterSweepMs=60000,commandTimeoutMs=15000,startupPolicy=null,dshNativeOpen=()=>false,createCodexDeletionClient}={}){
+  constructor(store,providers,gateway,runtimes,{constructors=defaults,identifyProcess=processIdentity,media,capabilities,runtimeReady,now=Date.now,adapterIdleMs=600000,adapterMaxIdle=4,adapterSweepMs=60000,commandTimeoutMs=15000,startupPolicy=null,dshNativeOpen=()=>false,createCodexDeletionClient,setTimer=null,clearTimer=null,setTimeout:setTimeoutOption=null,clearTimeout:clearTimeoutOption=null,timers=null}={}){
     this.media=media;this.capabilities=capabilities;this.runtimeReady=runtimeReady;this.now=now;this.adapterIdleMs=adapterIdleMs;this.adapterMaxIdle=adapterMaxIdle;this.startupPolicy=startupPolicy;this.dshNativeOpen=dshNativeOpen;this.dshWindowClaims=0;this.dshLastUsed=0;this.recycleSoonTimer=null;this.recycleSoonAt=Infinity;
     this.inputLocks=new Map();this.sendingQueue=new Set();this.draining=new Set();
     this.commandTimeoutMs=Math.min(15000,Math.max(1,commandTimeoutMs));this.commandFlights=new Map();this.adapterFlights=new Map();
     this.createCodexDeletionClient=createCodexDeletionClient;this.deletionQueue=Promise.resolve();this.adapterClosings=new Map();
     Object.assign(this,{store,providers,gateway,runtimes,constructors,identifyProcess});this.adapters=new Map();this.adapterUsed=new Map();this.runs=new Map();this.rebinding=new Set();this.permissionChanging=new Set();this.external=new Map();this.closed=false;this.adapterTimer=setInterval(()=>{void this.recycleAdapters().catch(()=>{});},adapterSweepMs);this.adapterTimer.unref();
-    this.eff=new EffGuardrails({store,providers,now,newId:randomUUID,cancel:(id,opts)=>this.cancel(id,opts),isBusy:id=>this.adapterBusy(this.store.session(id),this.adapters.get(id)),getRun:id=>this.runs.get(id),getRuntimes:()=>this.runtimes,isClosed:()=>this.closed});
+    this._setTimer=setTimer??setTimeoutOption??timers?.setTimeout??timers?.set??setTimeout;
+    this._clearTimer=clearTimer??clearTimeoutOption??timers?.clearTimeout??timers?.clear??clearTimeout;
+    this.budgetPollTimers=new Map();
+    this.budgetPollInFlight=new Map();
+    this.lastAccountReadAt=new Map();
+    this.accountSnapshotSeq=0;
+    this.budgetPollError=null;
+    this.effTasks=new Set();
+    this.closeSignal=new Promise(resolve=>{this.resolveClose=resolve;});
+    this.eff=new EffGuardrails({store,providers,now,newId:randomUUID,cancel:(id,opts)=>this.cancel(id,opts),isBusy:id=>this.adapterBusy(this.store.session(id),this.adapters.get(id)),getRun:id=>this.runs.get(id),getRuntimes:()=>this.runtimes,isClosed:()=>this.closed,trackBackground:task=>this.trackEff(task)});
+    this.onAccountSnapshot=payload=>this.noteAccountSnapshotSeen(payload);
+    if(this.providers&&typeof this.providers.on==='function')this.providers.on('account-snapshot',this.onAccountSnapshot);
     this.agentRules=new AgentRules(store,{providers,gateway,recordAuxUsage:(parentId,event,bill,originTurnId)=>this.eff.recordAuxUsage(parentId,event,bill,originTurnId),getOriginTurnId:parentId=>this.runs.get(parentId)?.id??null});
-    for(const session of store.state?.sessions??[])if(Number.isSafeInteger(session.nativeClientPid)&&session.nativeClientPid>0){try{process.kill(session.nativeClientPid,0);this.external.set(session.id,{restoredPid:session.nativeClientPid});}catch(error){if(error.code!=='ESRCH')this.external.set(session.id,{restoredPid:session.nativeClientPid});}}
+    for(const session of store.state?.sessions??[])if(Number.isSafeInteger(session.nativeClientPid)&&session.nativeClientPid>0){try{process.kill(session.nativeClientPid,0);this.external.set(session.id,{restoredPid:session.nativeClientPid});const src=session.selection?.modelKey?.split(':')[0];if(['qoder','workbuddy'].includes(src))this.eff.markReconciliationPolluted(src,'native_activity');}catch(error){if(error.code!=='ESRCH'){this.external.set(session.id,{restoredPid:session.nativeClientPid});const src=session.selection?.modelKey?.split(':')[0];if(['qoder','workbuddy'].includes(src))this.eff.markReconciliationPolluted(src,'native_activity');}}}
     if(gateway){
       gateway.requestContext=id=>this.agentRules.originTurnId(id)??this.runs.get(id)?.id;
       gateway.onEffRequest=meta=>this.eff.openRequest(meta);
@@ -53,6 +65,26 @@ export class Sessions {
       gateway.onSuccess=(id,turnId)=>gateway.onUsage(id,{type:'native-event',source:'gateway',name:'gateway/request-completed'},turnId);
     }
   }
+  trackEff(promise){
+    const task=Promise.resolve(promise);
+    this.effTasks.add(task);
+    task.then(()=>this.effTasks.delete(task),()=>this.effTasks.delete(task));
+    task.catch(()=>{});
+    return task;
+  }
+  isEffIdle(){
+    return this.effTasks.size===0&&(typeof this.eff?.isEffIdle!=='function'||this.eff.isEffIdle());
+  }
+  async whenEffIdle(limit=50){
+    for(let round=0;round<limit;round++){
+      const pending=[...this.effTasks];
+      if(pending.length)await Promise.allSettled(pending);
+      if(typeof this.eff?.whenEffIdle==='function')await this.eff.whenEffIdle(limit);
+      await Promise.resolve();
+      if(this.isEffIdle())return true;
+    }
+    return this.isEffIdle();
+  }
   touchAdapter(id){
     if(this.adapters.has(id)){
       const t=this.now();
@@ -64,7 +96,7 @@ export class Sessions {
   claimDshWindow(){
     this.assertDshAvailable();
     this.dshWindowClaims++;this.touchDsh();
-    for(const s of this.store.state.sessions)if(s.runtimeId==='dsh'){const src=s.selection?.modelKey?.split(':')[0];if(['qoder','workbuddy'].includes(src))this.eff.markCalibrationPolluted(src,'dsh_native_window');}
+    for(const s of this.store.state.sessions)if(s.runtimeId==='dsh'){const src=s.selection?.modelKey?.split(':')[0];if(['qoder','workbuddy'].includes(src)){this.eff.markCalibrationPolluted(src,'dsh_native_window');this.eff.markReconciliationPolluted(src,'native_activity');}}
     let released=false;
     return ()=>{if(!released){released=true;this.dshWindowClaims--;this.touchDsh();this.applyStartupPolicy();}};
   }
@@ -363,7 +395,8 @@ export class Sessions {
     const resolved=migratePermissionMode(runtime,selection,saved??runtime.permissions?.default??null);
     const permissionMode=validatePermissionMode(runtime,resolved.mode,selection);
     const session={id:randomUUID(),projectId,runtimeId,selection,permissionMode,title:typeof title==='string'&&title.trim()?title.trim().slice(0,100):'新会话',status:'idle',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),nativeId:null,
-      eff:{version:1,budget:limitCredits!==null?{limitCredits,grantedCredits:limitCredits,blockedTurnId:null}:null,estimatedCredits:0,lastUsageId:null,lastTurnId:null,stats:null,lastTurn:null,rateAlertAt:null,samplesByPair:{}}};
+      eff:{version:2,budget:null,estimatedCredits:0,imputedCredits:0,revision:0,lastUsageId:null,lastTurnId:null,stats:null,lastTurn:null,rateAlertAt:null,samplesByPair:{},reconciliation:{version:2,closedWindows:[],openWindow:null,legacyUntilUsageId:null,lastReason:null}}};
+    if(limitCredits!==null)session.eff.budget=this.eff.createBudgetSegment(session,limitCredits);
     if(resolved.migration)session.permissionMigration=resolved.migration;
     if(recordRules===false)session.recordRules=false;
     await this.store.mutate(s=>{s.sessions.unshift(session);});
@@ -546,7 +579,109 @@ export class Sessions {
     const source=session?.selection?.modelKey?.split(':')[0];
     if(!['qoder','workbuddy'].includes(source))return;
     for(const [id,run]of this.runs)if(id!==session.id&&!run.terminal&&this.store.session(id).selection?.modelKey?.split(':')[0]===source)return;
-    void this.eff.sampleSource(source,{sessionId:session.id}).catch(()=>{});
+    this.trackEff(this.eff.sampleSource(source,{sessionId:session.id}));
+  }
+  noteAccountSnapshotSeen(payload){
+    if(!payload||typeof payload!=='object')return;
+    this.accountSnapshotSeq++;
+    const source=payload.source;
+    if(typeof source==='string'&&source){
+      const raw=payload.readStartedAt??payload.observedAt??payload.account?.fetchedAt;
+      const ms=typeof raw==='string'?Date.parse(raw):(typeof raw==='number'?raw:NaN);
+      if(Number.isFinite(ms)){
+        const prev=this.lastAccountReadAt.get(source);
+        if(prev===undefined||ms>prev)this.lastAccountReadAt.set(source,ms);
+      }
+    }
+    if(this.eff&&typeof this.eff.observeAccountSnapshot==='function'){
+      this.trackEff(this.eff.observeAccountSnapshot(payload));
+    }
+  }
+  runSource(run,sessionId){
+    if(run&&typeof run._effSource==='string'&&run._effSource)return run._effSource;
+    const key=run?.startSelection?.modelKey??null;
+    if(typeof key==='string'&&key.includes(':'))return key.slice(0,key.indexOf(':'));
+    try{
+      const current=this.store.session(sessionId)?.selection?.modelKey;
+      return typeof current==='string'&&current.includes(':')?current.slice(0,current.indexOf(':')):null;
+    }catch{return null;}
+  }
+  hasBudgetedActiveRun(source='workbuddy'){
+    if(source!=='workbuddy')return false;
+    for(const [sessionId,run] of this.runs){
+      if(!run||run.terminal)continue;
+      if(this.runSource(run,sessionId)!==source)continue;
+      let session=null;
+      try{session=this.store.session(sessionId);}catch{session=null;}
+      const budget=session?.eff?.budget;
+      if(session&&!this.store.deletingSessions?.has(sessionId)&&budget&&typeof budget==='object'&&typeof budget.limitCredits==='number'&&Number.isFinite(budget.limitCredits)&&budget.limitCredits>0)return true;
+    }
+    return false;
+  }
+  scheduleBudgetPollAt(source,dueMs){
+    if(source!=='workbuddy'||this.closed||!this.hasBudgetedActiveRun(source))return;
+    this.clearBudgetPollTimer(source);
+    const delay=Math.max(0,dueMs-this.now());
+    const tick=()=>{
+      this.budgetPollTimers.delete(source);
+      if(this.closed||!this.hasBudgetedActiveRun(source))return;
+      this.trackEff(this.runBudgetBalancePoll(source));
+    };
+    const handle=this._setTimer(tick,delay);
+    if(handle&&typeof handle.unref==='function')handle.unref();
+    this.budgetPollTimers.set(source,handle);
+  }
+  scheduleBudgetPollTick(source='workbuddy'){
+    if(source!=='workbuddy'||this.closed||this.budgetPollTimers.has(source)||!this.hasBudgetedActiveRun(source))return;
+    this.scheduleBudgetPollAt(source,this.now()+BUDGET_BALANCE_POLL_MS);
+  }
+  syncBudgetBalancePoll(source='workbuddy'){
+    if(source!=='workbuddy')return;
+    if(this.closed||!this.hasBudgetedActiveRun(source)){this.clearBudgetPollTimer(source);return;}
+    this.scheduleBudgetPollTick(source);
+  }
+  clearBudgetPollTimer(source='workbuddy'){
+    if(!this.budgetPollTimers.has(source))return;
+    const handle=this.budgetPollTimers.get(source);
+    this.budgetPollTimers.delete(source);
+    try{this._clearTimer(handle);}catch{}
+  }
+  async runBudgetBalancePoll(source='workbuddy'){
+    if(this.closed||!this.hasBudgetedActiveRun(source))return;
+    const nowMs=this.now();
+    if(this.budgetPollInFlight.get(source)){
+      this.scheduleBudgetPollAt(source,nowMs+BUDGET_BALANCE_POLL_MS);
+      return;
+    }
+    const last=this.lastAccountReadAt.get(source);
+    if(last!==undefined&&nowMs-last<BUDGET_BALANCE_POLL_MS-15000){
+      this.scheduleBudgetPollAt(source,last+BUDGET_BALANCE_POLL_MS);
+      return;
+    }
+    if(typeof this.providers?.account!=='function')return;
+    this.budgetPollInFlight.set(source,true);
+    const readStartedMs=nowMs;
+    this.scheduleBudgetPollAt(source,readStartedMs+BUDGET_BALANCE_POLL_MS);
+    const seq=this.accountSnapshotSeq;
+    const readStartedAt=new Date(readStartedMs).toISOString();
+    let snapshot=null;
+    try{
+      snapshot=await Promise.race([Promise.resolve().then(()=>this.providers.account(source,{force:true})),this.closeSignal]);
+      const existing=this.lastAccountReadAt.get(source);
+      if(existing===undefined||readStartedMs>existing)this.lastAccountReadAt.set(source,readStartedMs);
+    }catch(error){
+      this.budgetPollError=error?.message??String(error);
+    }finally{
+      this.budgetPollInFlight.delete(source);
+      if(!this.closed&&this.hasBudgetedActiveRun(source)&&!this.budgetPollTimers.has(source)){
+        this.scheduleBudgetPollAt(source,readStartedMs+BUDGET_BALANCE_POLL_MS);
+      }
+    }
+    if(snapshot&&this.accountSnapshotSeq===seq){
+      try{
+        await this.eff.observeAccountSnapshot({source,account:snapshot,readStartedAt,observedAt:new Date(this.now()).toISOString(),origin:'account'});
+      }catch{}
+    }
   }
   finish(session,run,status,event={}){
     if(run.finishing)return run.finishing;run.terminal=true;
@@ -590,7 +725,7 @@ export class Sessions {
       else await this.store.event(session.id,{type:'notice',source:'queue',text:`本轮未完成，排队的 ${session.queue.length} 条消息没有发送。`});
     }
     if(!session.queue?.length&&!this.closed)this.scheduleAccountRefresh(session);
-    }finally{if(this.runs.get(session.id)===run)this.runs.delete(session.id);}
+    }finally{if(this.runs.get(session.id)===run){this.runs.delete(session.id);this.eff.noteRunFinished(session,run);this.syncBudgetBalancePoll('workbuddy');}}
     }
     })();return run.finishing;
   }
@@ -610,16 +745,18 @@ export class Sessions {
   });}
   scheduleQueue(id){
     if(this.draining.has(id))return;this.draining.add(id);
-    void Promise.resolve().then(()=>this.inputLocks.get(id)).then(async()=>{
+    this.trackEff(Promise.resolve().then(()=>this.inputLocks.get(id)).then(async()=>{
       const session=this.store.session(id);if(this.closed||this.runs.has(id)||session.queueDispatch||!['completed','paused'].includes(session.status)||!session.queue?.some(row=>!row.manual))return;
+      if(this.eff.budgetView(session).state==='exhausted')return;
       const capabilities=await this.capabilities?.(session.runtimeId,session.selection),rows=queuedBatch(session,capabilities);
       if(!rows.length)return;
+      if(this.eff.budgetView(session).state==='exhausted')return;
       // Reserve before the first asynchronous dispatch so dequeue cannot race a claim.
       for(const row of rows)this.sendingQueue.add(row.id);
       try{await this.prompt(id,rows.map(row=>row.text).join('\n\n'),rows.flatMap(row=>row.attachments.map(a=>a.id)),{fromQueue:rows.map(row=>row.id)});}
-      catch(error){if(!this.runs.has(id))await this.store.mutate(()=>{session.status='failed';});await this.store.event(id,{type:'notice',source:'queue',text:'排队消息发送失败，已保留尚未送出的消息：'+failureText(error)});}
+      catch(error){if(!this.runs.has(id)&&error.code!=='EFF_BUDGET_EXHAUSTED')await this.store.mutate(()=>{session.status='failed';});await this.store.event(id,{type:'notice',source:'queue',text:'排队消息发送失败，已保留尚未送出的消息：'+failureText(error)});}
       finally{for(const row of rows)this.sendingQueue.delete(row.id);}
-    }).catch(error=>{this.store.emit('event',{type:'notice',source:'queue',sessionId:id,text:'排队消息未发送：'+failureText(error)});}).finally(()=>{this.draining.delete(id);const s=this.store.session(id);if(!this.runs.has(id)&&!s.queueDispatch&&s.queue?.some(row=>!row.manual)&&['completed','paused'].includes(s.status)&&!this.closed)this.scheduleQueue(id);});
+    }).catch(error=>{this.store.emit('event',{type:'notice',source:'queue',sessionId:id,text:'排队消息未发送：'+failureText(error)});}).finally(()=>{this.draining.delete(id);const s=this.store.session(id);if(!this.runs.has(id)&&!s.queueDispatch&&s.queue?.some(row=>!row.manual)&&['completed','paused'].includes(s.status)&&!this.closed&&this.eff.budgetView(s).state!=='exhausted')this.scheduleQueue(id);}));
   }
   async returnSteer(session,row,manual=false){
     const attachments=(row.attachments??[]).map(a=>this.media?.entries.get(a.id)).filter(Boolean);
@@ -701,7 +838,9 @@ export class Sessions {
         return this.interject(session,text,attachmentIds,delivery);
       }
     }
-    if(!fromQueue&&this.eff.hydrated.has(id)&&this.eff.budgetView(session).state==='exhausted')throw Object.assign(new Error('本段积分预算已用完，请先点“继续”或调整会话状态'),{code:'EFF_BUDGET_EXHAUSTED'});
+    if(!this.runs.has(id)){
+      if(this.eff.hydrated.has(id)&&this.eff.budgetView(session).state==='exhausted')throw Object.assign(new Error('本段积分预算已用完，请先点“继续”或调整会话状态'),{code:'EFF_BUDGET_EXHAUSTED'});
+    }
     return this.dispatchPrompt(session,text,attachmentIds,{fromQueue,slash});
   }
   async dispatchPrompt(session,text,attachmentIds=[],{fromQueue,slash,isBudgetContinuation=false,onBeforePrompt=null}={}){
@@ -709,9 +848,15 @@ export class Sessions {
     const startModel=this.eff.safeModel(session.selection?.modelKey);
     let prepared;const run={id:randomUUID(),cancelled:false,terminal:false,adapter:null,events:Promise.resolve(),approvals:new Set(),prepared:new Promise(resolve=>{prepared=resolve;}),intent:null,plan:[],tailText:'',hasError:false,continuations:0,stats:{requests:0,failedRequests:0,corrections:0},endedNativeTurns:new Set(),startSelection:{modelKey:session.selection?.modelKey??null,runtimeId:session.runtimeId,multiplier:startModel?.pricing?.base??null}};
     run.fromQueue=fromQueue;this.runs.set(id,run);
+    this.eff.noteRunStarted(session,run);
+    this.syncBudgetBalancePoll('workbuddy');
     const abortPreUser=()=>{
       run.abortedBeforeStart=true;
-      if(this.runs.get(id)===run)this.runs.delete(id);
+      if(this.runs.get(id)===run){
+        this.runs.delete(id);
+        this.eff.noteRunFinished(session,run);
+        this.syncBudgetBalancePoll('workbuddy');
+      }
       prepared();
     };
     let attachments=[];
@@ -719,6 +864,13 @@ export class Sessions {
       if(!isBudgetContinuation&&!this.eff.hydrated.has(id)){
         await this.eff.hydrateSession(session);
         if(!fromQueue&&this.eff.budgetView(session).state==='exhausted'){
+          abortPreUser();
+          throw Object.assign(new Error('本段积分预算已用完，请先点“继续”或调整会话状态'),{code:'EFF_BUDGET_EXHAUSTED'});
+        }
+      }
+      if(!isBudgetContinuation){
+        const blocked=await this.eff.enforceBudget(session,{run,turnId:run.id,cause:'before_send'});
+        if(blocked||this.eff.budgetView(session).state==='exhausted'){
           abortPreUser();
           throw Object.assign(new Error('本段积分预算已用完，请先点“继续”或调整会话状态'),{code:'EFF_BUDGET_EXHAUSTED'});
         }
@@ -850,18 +1002,22 @@ export class Sessions {
               }
             }
             previousBudget=structuredClone(session.eff.budget);
-            const spentNow=session.eff.estimatedCredits??0;
+            const nextBudget=this.eff.createBudgetSegment(session,limitCredits);
             await this.store.mutate(()=>{
-              session.eff.budget={limitCredits,grantedCredits:spentNow+limitCredits,blockedTurnId:null};
+              session.eff.budget=nextBudget;
             });
             granted=true;
-            this.eff.emitEff('eff:budget-updated',session.id,run.id,{budget:this.eff.budgetView(session)});
+            await this.eff.recomputeCredits(session,{run,turnId:run.id,cause:'hydrate',emit:true});
           }
         });
       }catch(error){
         if(granted&&previousBudget&&(error.definitePreSubmit||error.code==='EFF_RESUME_UNAVAILABLE'||error.rpcRejected||error.name==='AbortError'||(!this.adapters.get(id)?.running&&!error.nativeAdmissionUnknown))){
           await this.store.mutate(()=>{session.eff.budget=previousBudget;});
-          this.eff.emitEff('eff:budget-updated',session.id,null,{budget:this.eff.budgetView(session)});
+          await this.eff.recomputeCredits(session,{run:null,turnId:null,cause:'hydrate',emit:false});
+          const eff=session.eff;
+          eff.revision=(eff.revision??0)+1;
+          await this.store.mutate(()=>{eff.revision=eff.revision;});
+          this.eff.emitEff('eff:budget-updated',session.id,null,{budget:this.eff.budgetView(session),revision:eff.revision});
         }
         throw error;
       }
@@ -940,7 +1096,7 @@ export class Sessions {
       this.external.delete(id);await this.store.mutate(()=>{session.nativeClientPid=null;session.nativeClientIdentity=null;});
     }
   }
-  claimNative(id,{observeRunning=false}={}){const session=this.store.sessionForRequest(id);if(session.runtimeId==='dsh')this.assertDshAvailable();if(this.runs.has(id)&&!observeRunning||this.rebinding.has(id)||this.permissionChanging.has(id)||this.nativeBusy(id))throw new Error('此会话正在使用，请先停止任务或退出原生客户端');const src=session.selection?.modelKey?.split(':')[0];if(['qoder','workbuddy'].includes(src))this.eff.markCalibrationPolluted(src,'native_window');const claim={};this.external.set(id,claim);return claim;}
+  claimNative(id,{observeRunning=false}={}){const session=this.store.sessionForRequest(id);if(session.runtimeId==='dsh')this.assertDshAvailable();if(this.runs.has(id)&&!observeRunning||this.rebinding.has(id)||this.permissionChanging.has(id)||this.nativeBusy(id))throw new Error('此会话正在使用，请先停止任务或退出原生客户端');const src=session.selection?.modelKey?.split(':')[0];if(['qoder','workbuddy'].includes(src)){this.eff.markCalibrationPolluted(src,'native_window');this.eff.markReconciliationPolluted(src,'native_activity');}const claim={};this.external.set(id,claim);return claim;}
   async trackNative(id,claim,child){
     claim.child=child;const release=()=>{if(this.external.get(id)===claim){this.external.delete(id);void this.store.mutate(()=>{const s=this.store.session(id);s.nativeClientPid=null;s.nativeClientIdentity=null;}).catch(()=>{});}};
     child.once('error',release);child.once('close',release);
@@ -991,10 +1147,19 @@ export class Sessions {
   }
   async close(){
     this.closed=true;
+    this.resolveClose?.();
+    this.eff?.notifyClosed?.();
+    for(const source of [...this.budgetPollTimers.keys()])this.clearBudgetPollTimer(source);
+    if(this.providers&&this.onAccountSnapshot){
+      if(typeof this.providers.off==='function')this.providers.off('account-snapshot',this.onAccountSnapshot);
+      else if(typeof this.providers.removeListener==='function')this.providers.removeListener('account-snapshot',this.onAccountSnapshot);
+    }
     await this.deletionQueue;
     await this.agentRules.close();
     this.closed=true;clearInterval(this.adapterTimer);this.adapterTimer=null;clearTimeout(this.recycleSoonTimer);this.recycleSoonTimer=null;await Promise.all([...this.runs.keys()].map(id=>this.cancel(id).catch(()=>{})));
+    await this.whenEffIdle();
     await Promise.allSettled([...this.inputLocks.values()]);
     await Promise.allSettled([...this.adapters.keys()].map(id=>this.retireAdapter(id)));this.adapters.clear();this.adapterUsed.clear();await this.stopDshHost();
+    await this.whenEffIdle();
   }
 }
