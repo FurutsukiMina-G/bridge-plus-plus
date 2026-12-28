@@ -1,3 +1,4 @@
+import {claudeProbeEnv} from './claude-isolation.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdtemp,readFile,rm,stat} from 'node:fs/promises';
@@ -58,6 +59,11 @@ export function antigravityPermissionArgs(mode){
 }
 export function permissionCatalog(runtime,evidence={}){
   const modes=[];
+  if(['opencode','pi'].includes(runtime.id)&&!evidence.unavailable){
+    modes.push(mode('ask','在 Bridge++ 中逐次确认原生工具操作。',{policy:'ask'}));
+    modes.push(mode('readonly','仅启用原生文件读取与搜索工具。',{policy:'read-only'}));
+    modes.push(mode('auto','允许执行工具和命令，不再询问。',{policy:'allow'}));
+  }
   if(runtime.id==='dsh'){
     const names={readonly:'仅可查看',ask:'工作区内修改','auto-review':'自动审查',auto:'完全权限'},descriptions={readonly:'仅读取文件与分析，不修改代码',ask:'允许编辑工作区文件，其他操作先询问','auto-review':'无沙箱运行，调用前由模型审查',auto:'自动执行，无需反复确认'};
     for(const [id,preset]of Object.entries(DSH_PERMISSION_PRESETS))modes.push({id,label:names[id],description:descriptions[id],native:{preset}});
@@ -85,6 +91,7 @@ export function permissionCatalog(runtime,evidence={}){
   // null means the documented runtime default. Codex/Kimi preserve inheritance;
   // Antigravity uses the explicitly requested 0.1.12 safe-edit default instead.
   const catalog={modes,current:runtime.id==='dsh'?'ask':null,default:runtime.id==='dsh'?'ask':null,inherited:!['dsh','antigravity'].includes(runtime.id),description:runtime.id==='dsh'?'沿用原生审批':runtime.id==='antigravity'?'Bridge++ 默认：--mode accept-edits --sandbox；允许工作区文件编辑，命令仍由原生权限检查决定，print 模式需询问的操作可能被拒绝。':'沿用原生默认设置；未显式选择时不传授权覆盖参数。',...(runtime.id==='antigravity'&&evidence.edits&&evidence.sandbox?{defaultNative:{args:antigravityPermissionArgs(null)}}:{}),observed:evidence};
+  if(['opencode','pi'].includes(runtime.id))Object.assign(catalog,{default:'ask',current:'ask',inherited:false,description:'默认每次询问'});
   if(runtime.id==='codex'){
     const native=[];
     if(evidence.exec?.workspace)native.push(mode('auto','exec -s workspace-write + approval_policy=never；保留原生沙箱。',{args:['-s','workspace-write','-c','approval_policy="never"']}));
@@ -135,7 +142,7 @@ async function inspect(runtime){
   if(runtime.id==='kimi')return {unavailable:false,source:'installed-cli',modes:{currentModeId:null,availableModes:[]},reason:'安装版本未静态发布授权目录，沿用原生默认并在会话启动后验证'};
   const root=await mkdtemp(join(tmpdir(),'bridgepp-permissions-'));
   try{
-    const run=(args)=>exec(runtime.executable,args,{windowsHide:true,timeout:20000,maxBuffer:2*1024*1024,env:childEnvironment(),cwd:root});
+    const run=(args)=>exec(runtime.executable,args,{windowsHide:true,timeout:20000,maxBuffer:2*1024*1024,env:runtime.id==='claude'?claudeProbeEnv(root):childEnvironment(),cwd:root});
     if(runtime.id==='claude'){
       const {stdout,stderr}=await run(['--help']),help=stdout+stderr;let modes=claudePermissionModes(help),source='installed --help',reason=null;
       if(!modes.length){source='installed --permission-mode error';try{const result=await run(['--permission-mode','bridgepp-invalid']);modes=claudePermissionModes('',result.stdout+result.stderr);}catch(error){modes=claudePermissionModes('',String(error.stdout??'')+String(error.stderr??'')+String(error.message??''));}}

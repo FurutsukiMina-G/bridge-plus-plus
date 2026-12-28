@@ -4,10 +4,10 @@ const bool=(value,fallback)=>typeof value==='boolean'?value:fallback;
 
 export const DEFAULT_STARTUP_PREFERENCES=Object.freeze({
   requestEconomy:ECONOMY_DEFAULTS,
-  refreshCatalogOnStart:Object.freeze({qoder:false,workbuddy:false,antigravity:false,services:false}),
+  refreshCatalogOnStart:Object.freeze({qoder:false,workbuddy:false,antigravity:false,opencode:false,openai:false,services:false}),
   checkEnvironmentsOnStart:false,
   backgroundUpdateChecks:Object.freeze({app:true,environments:true}),
-  keepWarmRuntimes:Object.freeze({dsh:false,claude:false,codex:false,kimi:false}),
+  keepWarmRuntimes:Object.freeze({dsh:false,claude:false,codex:false,kimi:false,opencode:false,pi:false}),
   keepWarmWorkers:Object.freeze({qoder:false,workbuddy:false}),
   prewarmSources:Object.freeze({qoder:false,workbuddy:false})
 });
@@ -16,19 +16,19 @@ export const STARTUP_PRESETS=Object.freeze({
   cold:DEFAULT_STARTUP_PREFERENCES,
   balanced:Object.freeze({
     requestEconomy:ECONOMY_DEFAULTS,
-    refreshCatalogOnStart:Object.freeze({qoder:false,workbuddy:false,antigravity:false,services:false}),
+    refreshCatalogOnStart:Object.freeze({qoder:false,workbuddy:false,antigravity:false,opencode:false,openai:false,services:false}),
     checkEnvironmentsOnStart:false,
     backgroundUpdateChecks:Object.freeze({app:true,environments:true}),
-    keepWarmRuntimes:Object.freeze({dsh:true,claude:true,codex:true,kimi:true}),
+    keepWarmRuntimes:Object.freeze({dsh:true,claude:true,codex:true,kimi:true,opencode:true,pi:true}),
     keepWarmWorkers:Object.freeze({qoder:true,workbuddy:true}),
     prewarmSources:Object.freeze({qoder:false,workbuddy:false})
   }),
   warm:Object.freeze({
     requestEconomy:ECONOMY_DEFAULTS,
-    refreshCatalogOnStart:Object.freeze({qoder:true,workbuddy:true,antigravity:true,services:true}),
+    refreshCatalogOnStart:Object.freeze({qoder:true,workbuddy:true,antigravity:true,opencode:true,openai:true,services:true}),
     checkEnvironmentsOnStart:true,
     backgroundUpdateChecks:Object.freeze({app:true,environments:true}),
-    keepWarmRuntimes:Object.freeze({dsh:true,claude:true,codex:true,kimi:true}),
+    keepWarmRuntimes:Object.freeze({dsh:true,claude:true,codex:true,kimi:true,opencode:true,pi:true}),
     keepWarmWorkers:Object.freeze({qoder:true,workbuddy:true}),
     prewarmSources:Object.freeze({qoder:true,workbuddy:true})
   })
@@ -54,6 +54,8 @@ export function normalizeStartupPreferences(value){
       qoder:bool(refresh.qoder,DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.qoder),
       workbuddy:bool(refresh.workbuddy,DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.workbuddy),
       antigravity:bool(refresh.antigravity,DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.antigravity),
+      opencode:bool(refresh.opencode,DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.opencode),
+      openai:bool(refresh.openai,DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.openai),
       services:bool(refresh.services,DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.services)
     },
     checkEnvironmentsOnStart:bool(raw.checkEnvironmentsOnStart,DEFAULT_STARTUP_PREFERENCES.checkEnvironmentsOnStart),
@@ -65,6 +67,8 @@ export function normalizeStartupPreferences(value){
       dsh:bool(runtimes.dsh,DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.dsh),
       claude:bool(runtimes.claude,DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.claude),
       codex:bool(runtimes.codex,DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.codex),
+      opencode:bool(runtimes.opencode,DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.opencode),
+      pi:bool(runtimes.pi,DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.pi),
       kimi:bool(runtimes.kimi,DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.kimi)
     },
     keepWarmWorkers:{
@@ -79,9 +83,9 @@ export function normalizeStartupPreferences(value){
 }
 
 const GROUPS={
-  refreshCatalogOnStart:['qoder','workbuddy','antigravity','services'],
+  refreshCatalogOnStart:['qoder','workbuddy','antigravity','opencode','openai','services'],
   backgroundUpdateChecks:['app','environments'],
-  keepWarmRuntimes:['dsh','claude','codex','kimi'],
+  keepWarmRuntimes:['dsh','claude','codex','kimi','opencode','pi'],
   keepWarmWorkers:['qoder','workbuddy'],
   prewarmSources:['qoder','workbuddy']
 };

@@ -5,7 +5,8 @@ import {hydrateRuntimePermissionCache,successfulPermissionProbes} from './runtim
 import {hydrateRuntimeMediaCache,successfulMediaProbes} from './media-capabilities.mjs';
 import {hydrateRuntimeVersionCache,successfulVersionProbes} from './environment-discovery.mjs';
 
-export const RUNTIME_CACHE_SCHEMA=1;
+// The bundled OpenCode v2 executable moved. Never reuse a cached v1 path.
+export const RUNTIME_CACHE_SCHEMA=2;
 const object=value=>value&&typeof value==='object'&&!Array.isArray(value)?value:{};
 export class RuntimeCache {
   constructor({userData,appVersion,now=Date.now,log=error=>console.error('写入运行环境缓存失败：'+error.message)}={}){Object.assign(this,{userData,appVersion,now,log});this.file=join(userData,'runtime-cache.json');}

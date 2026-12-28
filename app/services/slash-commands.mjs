@@ -19,6 +19,7 @@ export function commandConflict(runtimeId,modelKey,name,raw=[]){
 }
 export function commandView(runtimeId,modelKey,raw=[],{skills=[],terminal=[]}={}){
   const base={runtimeId,source:'native',commands:[],note:null,stale:false};
+  if(['opencode','pi'].includes(runtimeId))return {...base,source:'none',note:'此运行环境暂不提供斜杠命令列表'};
   if(runtimeId==='codex'&&modelKey==='native')return {...base,source:'none',note:'原生模型的 Codex 不支持斜杠命令，/ 开头的文字会原样发给模型'};
   if(runtimeId==='antigravity')return {...base,source:'none',note:'Antigravity 会自己展开 /命令和技能，但不提供命令列表'};
   if(runtimeId==='codex'){base.source='curated';raw=[{name:'compact',description:'压缩上下文'},{name:'review',description:'审查当前改动',hint:'[base <分支> | commit <sha> | 审查要求]'},{name:'goal',description:'设定或查看长期目标',hint:'[目标 | clear]'}];}

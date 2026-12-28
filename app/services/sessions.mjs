@@ -8,6 +8,8 @@ import {DshAdapter} from '../runtimes/dsh.mjs';
 import {KimiAcpAdapter} from '../runtimes/kimi-acp.mjs';
 import {CodexAdapter,connectCodexDeletion} from '../runtimes/codex.mjs';
 import {AntigravityAdapter} from '../runtimes/antigravity.mjs';
+import {OpenCodeAdapter} from '../runtimes/opencode.mjs';
+import {PiAdapter} from '../runtimes/pi.mjs';
 import {ClaudeAdapter} from '../runtimes/claude.mjs';
 import {taskIntent,planEntries,unfinishedTask,taskContinuationPrompt,budgetContinuationPrompt,TASK_CONTINUATION_LIMIT} from './turn-completion.mjs';
 import {EffGuardrails,resolveDefaults,BUDGET_BALANCE_POLL_MS} from './eff-guardrails.mjs';
@@ -25,7 +27,7 @@ import {validId} from '../core/store.mjs';
 import {codexSessionHome} from './codex-config.mjs';
 import {isDshSessionId,removeSessionFiles,sessionFilePath} from './session-files.mjs';
 
-const defaults={dsh:DshAdapter,kimi:KimiAcpAdapter,codex:CodexAdapter,claude:ClaudeAdapter,antigravity:AntigravityAdapter};
+const defaults={opencode:OpenCodeAdapter,pi:PiAdapter,dsh:DshAdapter,kimi:KimiAcpAdapter,codex:CodexAdapter,claude:ClaudeAdapter,antigravity:AntigravityAdapter};
 async function hasClaudeNativeRecord(configDir,id){
   const root=join(configDir,'projects');let entries;
   try{entries=await readdir(root,{withFileTypes:true});}catch{return false;}
@@ -307,11 +309,11 @@ export class Sessions {
     const source=String(session.selection?.modelKey??'').split(':')[0];
     const pending=['files'];
     if(runtimeId==='dsh'&&isDshSessionId(nativeId))pending.push('dsh');
-    if(runtimeId==='codex'&&nativeId&&['qoder','workbuddy'].includes(source)&&codexSessionHome(session,this.store.root)){
+    if(runtimeId==='codex'&&nativeId&&['qoder','workbuddy','opencode','openai'].includes(source)&&codexSessionHome(session,this.store.root)){
       pending.push('codex');
     }
     return {id,runtimeId,nativeId:pending.length>1?nativeId:null,projectId,projectPath:project?.path??null,
-      nativeHome:nativeHome==='bridge'?'bridge':null,source:['qoder','workbuddy'].includes(source)?source:null,pending};
+      nativeHome:nativeHome==='bridge'?'bridge':null,source:['qoder','workbuddy','opencode','openai'].includes(source)?source:null,pending};
   }
   async resumeSessionCleanup(){
     const task=this.deletionQueue.then(async()=>{
@@ -349,7 +351,7 @@ export class Sessions {
       try{await dshHost.deleteSession(nativeId);await complete(['dsh']);}catch{problems.push('DSH 原生会话删除失败');}
     }
     if(pending.includes('codex')){
-      if(runtimeId!=='codex'||!validId(nativeId)||plan.nativeHome!=='bridge'||!['qoder','workbuddy'].includes(plan.source)){
+      if(runtimeId!=='codex'||!validId(nativeId)||plan.nativeHome!=='bridge'||!['qoder','workbuddy','opencode','openai'].includes(plan.source)){
         problems.push('无法核实 Codex 网关线程归属');
       }else try{await (await codexDeletion()).deleteThread(nativeId);await complete(['codex']);}catch{problems.push('Codex 网关线程删除失败');}
     }
@@ -363,10 +365,12 @@ export class Sessions {
   ensureReady(runtimeId){return assertRuntimeReady(this.runtimes.find(r=>r.id===runtimeId),this.runtimeReady?.(runtimeId));}
   validate(runtimeId,selection){
     if(!selection||typeof selection.modelKey!=='string')throw new Error('请选择模型');
-    if(runtimeId==='claude'&&selection.modelKey==='native')throw new Error('Claude Code 在 Bridge++ 里只使用 Qoder CN / WorkBuddy 模型，不使用 Claude 模型');
+    if(['pi','opencode'].includes(runtimeId)&&selection.modelKey==='native')throw new Error('请选择已接入的模型源和模型');
+    if(runtimeId==='claude'&&selection.modelKey==='native')throw new Error('Claude Code 在 Bridge++ 里只使用 Qoder CN / WorkBuddy / OpenCode / OpenAI 兼容模型，不使用 Claude 模型');
     if(selection.modelKey==='native')return {...selection};
     const model=this.providers.get(selection.modelKey);
-    if(runtimeId==='claude'&&!['qoder','workbuddy'].includes(model.source))throw new Error('Claude Code 在 Bridge++ 里只使用 Qoder CN / WorkBuddy 模型，不使用 Claude 模型');
+    if(runtimeId==='claude'&&!['qoder','workbuddy','opencode','openai'].includes(model.source))throw new Error('Claude Code 在 Bridge++ 里只使用 Qoder CN / WorkBuddy / OpenCode / OpenAI 兼容模型，不使用 Claude 模型');
+    if(model.source==='opencode'&&model.tier==='free'&&runtimeId!=='opencode')throw new Error('OpenCode 免费模型仅支持 OpenCode 运行环境');
     if(model.boundRuntime&&runtimeId!==model.boundRuntime)throw new Error('Antigravity 来源的 Gemini 仅由 Antigravity 执行，请选择 Antigravity 后端');
     if(runtimeId==='antigravity'&&model.source!=='antigravity')throw new Error('Antigravity 使用其独立 Gemini 模型源，请选择该来源或原生模型');
     const selected=validateSelection(model,selection);
@@ -421,7 +425,7 @@ export class Sessions {
     let model,variant,endpoint;
     if(session.selection.modelKey!=='native'){
       model=this.providers.get(session.selection.modelKey);
-      if(model.source!=='antigravity'){variant=variantFor(model,session.selection);endpoint=await this.gateway.register(model,variant,session.selection,session.runtimeId,session.id);}
+      if(model.source!=='antigravity'&&!(model.source==='opencode'&&model.tier==='free')){variant=variantFor(model,session.selection);endpoint=await this.gateway.register(model,variant,session.selection,session.runtimeId,session.id);}
     }
     if(run?.cancelled||this.closed)throw new CancelledError();
     let adapter;
@@ -432,7 +436,7 @@ export class Sessions {
     const options={runtime,project,session,dir,mediaDir:join(this.store.root,'media/sessions',session.id),model,variant,endpoint,selection:session.selection,permissionMode,emit,saveNative,agentRules:this.agentRules};
     if(session.runtimeId==='claude')options.configDir=join(this.store.root,'engines/claude-code/config');
     if(session.runtimeId==='dsh'){
-      if(!model)throw new Error('DSH 统一会话需选择 Qoder CN 或 WorkBuddy 模型；原生模型可在完整界面使用。');
+      if(!model)throw new Error('DSH 统一会话需选择已接入的模型源；原生模型可在完整界面使用。');
       await this.dshClosing;
       if(run?.cancelled||this.closed)throw new CancelledError();
       this.dsh??=new DshHost(this.store,runtime,{gateway:this.gateway});this.dshLastUsed=this.now();options.host=this.dsh;

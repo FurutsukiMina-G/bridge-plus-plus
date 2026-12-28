@@ -23,6 +23,8 @@ const tools={
   claude:{...common,Bash:'cmd',PowerShell:'cmd'},
   kimi:{...common,ReadFile:'read',WriteFile:'write',StrReplaceFile:'edit',Shell:'cmd',SetTodoList:'plan'},
   codex:{apply_patch:'edit',update_plan:'plan'},
+  opencode:{read:'read',grep:'search',glob:'search',edit:'edit',write:'write',shell:'cmd',bash:'cmd',todowrite:'plan'},
+  pi:{read:'read',grep:'search',find:'search',edit:'edit',write:'write',bash:'cmd'},
   dsh:{read:'read',grep:'search',glob:'search',edit:'edit',write:'write',pwsh:'cmd',todo:'plan',todo_write:'plan',todowrite:'plan'}
 };
 

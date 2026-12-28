@@ -1,4 +1,4 @@
-import {access,readdir,readFile,stat,writeFile} from 'node:fs/promises';
+import {access,readdir,readFile,realpath,stat,writeFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {join,dirname,resolve,delimiter,relative,isAbsolute} from 'node:path';
 import {homedir} from 'node:os';
@@ -67,6 +67,7 @@ export async function findManagedClaude(userData,{verify,arch=process.arch}={}){
   for(const entry of dirs)try{
     const dir=join(root,entry.name),receiptPath=join(dir,'bridgepp-install.json'),receipt=JSON.parse(await readFile(receiptPath,'utf8')),executable=claudeExecutable(dir,arch),found=await claudePackage(executable,arch);
     if(receipt.verified!==true||receipt.version!==entry.name||!found||found.version!==entry.name)continue;
+    if(relative(await realpath(userData),await realpath(executable))!==relative(userData,executable))continue;
     const [mainInfo,packageInfo,platformInfo]=await Promise.all([stat(executable),stat(found.wrapperPath),stat(found.platformPath)]),verifiedFiles={main:{size:mainInfo.size,mtimeMs:mainInfo.mtimeMs},package:{size:packageInfo.size,mtimeMs:packageInfo.mtimeMs},platform:{size:platformInfo.size,mtimeMs:platformInfo.mtimeMs}},cached=receipt.verifiedFiles;
     if(verify&&JSON.stringify(cached)!==JSON.stringify(verifiedFiles)){
       const result=await verify(executable,entry.name),ok=result===true||result?.ok===true,warning=typeof result==='object'?result.warning??null:null;
@@ -82,7 +83,9 @@ const descriptions=[
   {id:'dsh',name:'DeepSeek Harness',short:'DSH',protocol:'native-web',mode:'integrated',tools:'完整原生工具 / Skills / MCP / 子代理',description:'原生 Harness 会话与完整界面'},
   {id:'kimi',name:'Kimi Code',short:'Kimi',protocol:'acp',mode:'integrated',tools:'完整原生工具 / Skills / MCP / 子代理',description:'ACP 双向会话与原生审批'},
   {id:'codex',name:'Codex CLI',short:'Codex',protocol:'exec-json / app-server',mode:'integrated',tools:'完整原生工具 / Skills / MCP / 子代理',description:'原生 exec JSONL；第三方模型使用 app-server'},
-  {id:'claude',name:'Claude Code',short:'CC',protocol:'stream-json',mode:'integrated',tools:'完整原生工具 / Skills / MCP / 子代理',description:'私有配置、非登录；使用 Qoder CN / WorkBuddy 模型'},
+  {id:'claude',name:'Claude Code',short:'CC',protocol:'stream-json',mode:'integrated',tools:'完整原生工具 / Skills / MCP / 子代理',description:'私有配置、非登录；仅连接 Bridge++ 网关'},
+  {id:'opencode',name:'OpenCode',short:'OC',protocol:'acp',mode:'integrated',tools:'原生工具 / ACP 审批',description:'原生 ACP 会话，独立配置与会话目录'},
+  {id:'pi',name:'Pi',short:'Pi',protocol:'rpc',mode:'integrated',tools:'原生读写 / Bash / RPC 审批',description:'Pi Coding Agent · 原生 RPC 会话'},
   {id:'antigravity',name:'Antigravity',short:'AG',protocol:'stream-json',mode:'native',tools:'完整原生工具 / Skills / MCP / 子代理',description:'独立 Gemini 模型源 · 原生 CLI / 桌面'}
 ];
 export function runtimePlaceholders(){return descriptions.map(r=>({...r,executable:null,desktop:null,installed:false,status:'checking',reason:'正在检测运行环境，请稍候',kind:'system',version:null,warning:null}));}
@@ -92,12 +95,17 @@ export async function discoverRuntimes(preferences={},options={}){
   const codex=await first([preferences.codex?.executable])??await findCodex();
   const managed=await findManagedKimi(options.userData,{verify:options.verifyManagedKimi});
   const preferred=preferences.kimi?.executable,rel=options.userData&&typeof preferred==='string'?relative(join(options.userData,'environments/kimi-code'),preferred):null,managedPreference=rel!==null&&!isAbsolute(rel)&&!rel.split(/[\\/]/).includes('..');
-  const kimi=await first([managedPreference?managed?.executable:preferred,managed?.executable,resolve(import.meta.dirname,'../../node_modules/@moonshot-ai/kimi-code/dist/main.mjs'),resolve(import.meta.dirname,'../../.runtime/kimi-code/node_modules/@moonshot-ai/kimi-code/dist/main.mjs'),join(home,'.local/bin/kimi.exe'),join(home,'.cargo/bin/kimi.exe')])??await inPath(['kimi.exe','kimi']);
-  const managedClaude=await findManagedClaude(options.userData,{verify:options.verifyManagedClaude}),claudePreference=preferences.claude?.executable,claudeRel=options.userData&&typeof claudePreference==='string'?relative(join(options.userData,'environments/claude-code'),claudePreference):null,claudeManagedPreference=claudeRel!==null&&!isAbsolute(claudeRel)&&!claudeRel.split(/[\\/]/).includes('..'),customClaude=claudeManagedPreference?null:await claudePackage(claudePreference),claude=customClaude??(managedClaude?.executable?managedClaude:null);
+  const bundledKimi=resolve(import.meta.dirname,'../../node_modules/@moonshot-ai/kimi-code/dist/main.mjs');
+  const bundledVersion=await readFile(join(dirname(bundledKimi),'../package.json'),'utf8').then(raw=>JSON.parse(raw).version).catch(()=>null);
+  const candidates=managed?.version&&bundledVersion&&compareRuntimeVersions(bundledVersion,managed.version)>0?[bundledKimi,managed.executable]:[managed?.executable,bundledKimi];
+  const kimi=await first([managedPreference?null:preferred,...candidates,resolve(import.meta.dirname,'../../.runtime/kimi-code/node_modules/@moonshot-ai/kimi-code/dist/main.mjs'),join(home,'.local/bin/kimi.exe'),join(home,'.cargo/bin/kimi.exe')])??await inPath(['kimi.exe','kimi']);
+  const managedClaude=await findManagedClaude(options.userData,{verify:options.verifyManagedClaude}),claude=managedClaude?.executable?managedClaude:null;
   const agy=await first([preferences.antigravity?.executable,join(home,'.antigravity/antigravity.exe'),join(home,'.local/bin/agy.exe')])??await inPath(['agy.exe','antigravity.exe']);
   const agyDesktop=await first([preferences.antigravity?.desktop,join(programs,'antigravity/Antigravity.exe')]);
-  const paths={dsh,kimi,codex,claude:claude?.executable??null,antigravity:agy};
-  return hideQaRuntimes(descriptions.map(r=>{const executable=paths[r.id],desktop=r.id==='dsh'?dsh:r.id==='antigravity'?agyDesktop:null;return {...r,executable,desktop,installed:r.id==='antigravity'?!!(agy||agyDesktop):!!executable,mode:r.id==='antigravity'&&agy?'integrated':r.mode};}).map(r=>({...r,status:r.installed?'ready':'missing',reason:r.installed?null:'尚未安装，请到设置 → 开发环境安装或配置',kind:r.id==='claude'?'managed':r.id==='kimi'?(managed?.executable&&r.executable===managed.executable?'managed':r.executable?.includes('node_modules/@moonshot-ai')||r.executable?.includes('node_modules\\@moonshot-ai')?'bundled':'system'):'system',version:r.id==='claude'?claude?.version??null:r.id==='kimi'&&managed?.executable&&r.executable===managed.executable?managed.version:null,warning:r.id==='claude'?managedClaude?.warning??null:r.id==='kimi'?managed?.warning??null:null})),options.env??process.env,{isPackaged:options.isPackaged});
+  const opencode=await first([resolve(import.meta.dirname,'../../node_modules/@opencode/cli-windows-x64/bin/opencode.exe')]);
+  const pi=await first([resolve(import.meta.dirname,'../../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')]);
+  const paths={dsh,kimi,codex,opencode,pi,claude:claude?.executable??null,antigravity:agy};
+  return hideQaRuntimes(descriptions.map(r=>{const executable=paths[r.id],desktop=r.id==='dsh'?dsh:r.id==='antigravity'?agyDesktop:null;return {...r,executable,desktop,installed:r.id==='antigravity'?!!(agy||agyDesktop):!!executable,mode:r.id==='antigravity'&&agy?'integrated':r.mode};}).map(r=>({...r,status:r.installed?'ready':'missing',reason:r.installed?null:'尚未安装，请到设置 → 开发环境安装或配置',kind:['opencode','pi'].includes(r.id)?'bundled':r.id==='claude'?'managed':r.id==='kimi'?(managed?.executable&&r.executable===managed.executable?'managed':r.executable?.includes('node_modules/@moonshot-ai')||r.executable?.includes('node_modules\\@moonshot-ai')?'bundled':'system'):'system',version:r.id==='claude'?claude?.version??null:r.id==='kimi'&&managed?.executable&&r.executable===managed.executable?managed.version:null,warning:r.id==='claude'?managedClaude?.warning??null:r.id==='kimi'?managed?.warning??null:null})),options.env??process.env,{isPackaged:options.isPackaged});
 }
 export function nativeNode(){
   if(process.versions.electron){const bundled=join(process.resourcesPath,'runtime/node.exe');if(existsSync(bundled))return {command:bundled,args:[],env:{}};const dev=resolve(import.meta.dirname,'../../assets/runtime/node.exe');if(existsSync(dev))return {command:dev,args:[],env:{}};return {command:process.execPath,args:[],env:{ELECTRON_RUN_AS_NODE:'1'}};}

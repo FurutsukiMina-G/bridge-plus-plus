@@ -66,7 +66,7 @@ export function parseDetectedRules(text){
 export class AgentRules {
 // The detector runs after the turn and never blocks it; a cold upstream runtime (Qoder ~11-40 s) must not time it out.
   constructor(store,{providers,gateway,fetchImpl=fetch,timeoutMs=180000,recordAuxUsage=null,getOriginTurnId=null}={}){Object.assign(this,{store,providers,gateway,fetchImpl,timeoutMs,recordAuxUsage,getOriginTurnId});this.path=join(store.root,'AGENTS.md');this.jobs=new Map();this.controllers=new Set();this.auxiliary=new Map();this.closed=false;this.stats={skipped:0,failed:0};}
-  knownModel(key){if(typeof key!=='string'||!/^(qoder|workbuddy):.+$/.test(key))return null;try{const model=this.providers?.get(key);return model?.key===key&&model.source===key.slice(0,key.indexOf(':'))&&model.id===key.slice(key.indexOf(':')+1)?model:null;}catch{return null;}}
+  knownModel(key){if(typeof key!=='string'||!/^(qoder|workbuddy|opencode|openai):.+$/.test(key))return null;try{const model=this.providers?.get(key);return model?.key===key&&model.source===key.slice(0,key.indexOf(':'))&&(model.source==='opencode'?key==='opencode:'+model.tier+':'+model.id:model.id===key.slice(key.indexOf(':')+1))?model:null;}catch{return null;}}
   model(key){const model=this.knownModel(key);return model?.enabled?model:null;}
   detectorModel(){return this.store.state.preferences.rulesDetectorModel??RULE_DETECTOR_DEFAULT;}
   /** The newest usable DeepSeek Flash a source lists right now, or null. */
@@ -79,6 +79,11 @@ export class AgentRules {
   flashChain(session){const own=String(session?.selection?.modelKey??'').split(':')[0];return (DETECTOR_SOURCES.includes(own)?[own,...DETECTOR_SOURCES.filter(s=>s!==own)]:DETECTOR_SOURCES).map(source=>this.deepseekFlash(source));}
   detectorCandidates(session){
     const preferred=this.detectorModel(),first=preferred==='session'?session?.selection?.modelKey:preferred===RULE_DETECTOR_DEFAULT?null:preferred;
+    if(session?.selection?.modelKey?.startsWith('opencode:free:'))return [];
+    if(/^(opencode|openai):/.test(session?.selection?.modelKey??'')){
+      // A third-party conversation must never be copied to an unselected provider.
+      return preferred==='session'&&this.knownModel(first)?[first]:[];
+    }
     return [...new Set([first,...this.flashChain(session)].filter(key=>typeof key==='string'&&/^(qoder|workbuddy):.+$/.test(key)))];
   }
   detectorAvailable(){
@@ -99,6 +104,7 @@ export class AgentRules {
   async auto(enabled){if(typeof enabled!=='boolean')throw new Error('无效自动记录选项');await this.store.mutate(s=>{s.preferences.autoRecordRules=enabled;});this.changed();return this.read();}
   async detector(model){if(model!==RULE_DETECTOR_DEFAULT&&model!=='session'&&!this.knownModel(model))throw new Error('请选择 deepseek、session 或已知的 Qoder / WorkBuddy 模型 key');await this.store.mutate(s=>{s.preferences.rulesDetectorModel=model;});this.detectorError=null;this.changed();return this.read();}
   observe(session,text,originTurnId=this.getOriginTurnId?.(session.id)??null){
+    if(/^(opencode|openai):/.test(session.selection?.modelKey??'')&&this.detectorModel()!=='session'){this.stats.skipped++;return;}
     if(this.closed||session.recordRules===false||this.store.state.preferences.autoRecordRules===false||typeof text!=='string'||text.trim().startsWith('/')||[...text.replace(/\s/gu,'')].length<4){this.stats.skipped++;return;}
     const existing=this.jobs.get(session.id);if(existing){existing.latest=text;existing.originTurnId=originTurnId;return;}
     const job={latest:text,originTurnId};this.jobs.set(session.id,job);

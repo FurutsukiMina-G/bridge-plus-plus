@@ -1,3 +1,4 @@
+import {claudeProbeEnv} from './claude-isolation.mjs';
 import {readFile,stat} from 'node:fs/promises';
 import {join,dirname,resolve,delimiter} from 'node:path';
 import {discoverRuntimes,nativeNode} from './runtime-paths.mjs';
@@ -17,6 +18,8 @@ async function probeCliVersion(id,executable,execute){
 }
 async function asarPackage(path,archive){let file;try{file=await archive.open(path);const header=Buffer.alloc(16);await file.read(header,0,16,0);const size=header.readUInt32LE(12),offset=8+header.readUInt32LE(4);if(size>16*1024*1024)return null;const bytes=Buffer.alloc(size);await file.read(bytes,0,size,16);const tree=JSON.parse(bytes.toString()),item=tree.files?.['package.json'];if(!item||item.size>256*1024||!Number.isInteger(Number(item.offset)))return null;const content=Buffer.alloc(item.size);await file.read(content,0,item.size,offset+Number(item.offset));return JSON.parse(content.toString());}catch{return null;}finally{await file?.close();}}
 export async function packageMetadata(runtime,{archive=externalArchive}={}){
+  if(runtime.id==='pi'&&runtime.executable)return safeJson(join(dirname(runtime.executable),'../../package.json'));
+  if(runtime.id==='opencode'&&runtime.executable)return safeJson(join(dirname(runtime.executable),'../package.json'));
   if(runtime.id==='kimi'&&runtime.executable&&/\.[cm]?js$/i.test(runtime.executable))return safeJson(join(dirname(runtime.executable),'../package.json'));
   if(runtime.id==='claude'&&runtime.executable)return safeJson(join(dirname(runtime.executable),'../claude-code/package.json'));
   const dir=runtime.desktop?dirname(runtime.desktop):runtime.executable?dirname(runtime.executable):null;if(!dir)return null;
@@ -27,8 +30,8 @@ export async function packageMetadata(runtime,{archive=externalArchive}={}){
 export async function inspectEnvironments(preferences,{userData,node=nativeNode(),discover=discoverRuntimes,registryRows=[],fileVersion=executableVersion,execute=environmentProcess,archive=externalArchive,env=process.env,isPackaged=false}={}){
   const rows=Array.isArray(registryRows)?registryRows:[];
   const verifyManagedKimi=async(path,version)=>{let result;try{result=await execute(node.command,[...node.args,path,'--version'],{timeoutMs:20000,env:node.env});}catch(error){if(error.code==='ETIMEDOUT')return {ok:true,warning:'托管 Kimi 校验超时，本次未能核实'};return {ok:false,warning:'托管 Kimi 校验未通过，已改用内置版本：'+(error.message??'进程启动失败')};}if(result.code!==0)return {ok:false,warning:`托管 Kimi 校验未通过，已改用内置版本：进程退出码 ${result.code}`};const actual=versionText(result.stdout);return actual===version?{ok:true,warning:null}:{ok:false,warning:`托管 Kimi 校验未通过，已改用内置版本：版本不一致（期望 ${version}，实际 ${actual??'未知'}）`};};
-  const verifyManagedClaude=async(path,version)=>{let result;try{result=await execute(path,['--version'],{timeoutMs:20000,env:node.env});}catch(error){if(error.code==='ETIMEDOUT')return {ok:true,warning:'托管 Claude Code 校验超时，本次未能核实'};return {ok:false,warning:'托管 Claude Code 校验未通过：'+(error.message??'进程启动失败')};}if(result.code!==0)return {ok:false,warning:`托管 Claude Code 校验未通过：进程退出码 ${result.code}`};const actual=versionText(result.stdout);return actual===version?{ok:true,warning:null}:{ok:false,warning:`托管 Claude Code 校验未通过：版本不一致（期望 ${version}，实际 ${actual??'未知'}）`};};
-  let runtimes;try{runtimes=await discover(preferences,{userData,dshRegistry:rows,verifyManagedKimi,verifyManagedClaude,env,isPackaged});}catch{runtimes=['dsh','kimi','codex','claude','antigravity'].map(id=>({id,name:{dsh:'DeepSeek Harness',kimi:'Kimi Code',codex:'Codex',claude:'Claude Code',antigravity:'Antigravity'}[id],installed:false,status:'error',reason:'环境路径检测失败，请在设置 → 开发环境重新检测',executable:null,warning:null}));}
+  const verifyManagedClaude=async(path,version)=>{let result;try{result=await execute(path,['--version'],{timeoutMs:20000,env:claudeProbeEnv(userData),exactEnv:true});}catch(error){if(error.code==='ETIMEDOUT')return {ok:true,warning:'托管 Claude Code 校验超时，本次未能核实'};return {ok:false,warning:'托管 Claude Code 校验未通过：'+(error.message??'进程启动失败')};}if(result.code!==0)return {ok:false,warning:`托管 Claude Code 校验未通过：进程退出码 ${result.code}`};const actual=versionText(result.stdout);return actual===version?{ok:true,warning:null}:{ok:false,warning:`托管 Claude Code 校验未通过：版本不一致（期望 ${version}，实际 ${actual??'未知'}）`};};
+  let runtimes;try{runtimes=await discover(preferences,{userData,dshRegistry:rows,verifyManagedKimi,verifyManagedClaude,env,isPackaged});}catch{runtimes=['dsh','kimi','codex','claude','antigravity','opencode','pi'].map(id=>({id,name:{pi:'Pi',opencode:'OpenCode',dsh:'DeepSeek Harness',kimi:'Kimi Code',codex:'Codex',claude:'Claude Code',antigravity:'Antigravity'}[id],installed:false,status:'error',reason:'环境路径检测失败，请在设置 → 开发环境重新检测',executable:null,warning:null}));}
   return Promise.all(runtimes.map(r=>inspectEnvironment(r,{registryRows:rows,fileVersion,execute,archive})));
 }
 

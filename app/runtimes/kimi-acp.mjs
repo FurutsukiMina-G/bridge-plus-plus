@@ -13,7 +13,7 @@ import {commandView} from '../services/slash-commands.mjs';
 export function mergeKimiConfig(base,overlay,originalHome){const result={...base,...overlay,providers:{...base.providers,...overlay.providers},models:{...base.models,...overlay.models},thinking:{...base.thinking,...overlay.thinking}};if(base.default_permission_mode)result.default_permission_mode=base.default_permission_mode;for(const [field,folder]of [['extra_skill_dirs','skills'],['extra_agent_dirs','agents']]){const path=join(originalHome,folder);result[field]=[...new Set([...(base[field]??[]),...(existsSync(path)?[path]:[])])];}return result;}
 export function kimiAcpConfig({model,variant,endpoint,session}){
   const q=JSON.stringify,selection=session.selection;
-  return `default_model = "workbench"\ndefault_permission_mode = "manual"\nauto_session_title = false\n\n[providers.workbench]\ntype = "openai"\nbase_url = ${q(endpoint.baseURL)}\napi_key_env = "AWB_GATEWAY_KEY"\n\n[models.workbench]\nprovider = "workbench"\nmodel = ${q(variant.id)}\ndisplay_name = ${q(model.name)}\nmax_context_size = ${selection.contextBudget??selection.contextTokens??model.defaultContextTokens??model.contextMaximum??32768}\nmax_output_size = ${model.maxOutputTokens??32000}\ncapabilities = ${q(['tool_use',...(model.images===true?['image_in']:[]),...(model.reasoning.some(e=>e!=='none')?['thinking']:[])])}\nsupport_efforts = ${q(model.reasoning.filter(e=>e!=='none'))}\n${selection.reasoning&&selection.reasoning!=='none'?`default_effort = ${q(selection.reasoning)}\n`:''}\n[thinking]\nenabled = ${(selection.reasoning??model.defaultReasoning)!=='none'&&model.reasoning.some(e=>e!=='none')}\n${selection.reasoning&&selection.reasoning!=='none'?`effort = ${q(selection.reasoning)}\n`:''}`;
+  return `default_model = "workbench"\ndefault_permission_mode = "manual"\nauto_session_title = false\n\n[providers.workbench]\ntype = "openai"\nbase_url = ${q(endpoint.baseURL)}\napi_key_env = "AWB_GATEWAY_KEY"\n\n[models.workbench]\nprovider = "workbench"\nmodel = ${q(variant.id)}\ndisplay_name = ${q(model.name)}\nmax_context_size = ${selection.contextBudget??selection.contextTokens??model.defaultContextTokens??model.contextMaximum??32768}\nmax_output_size = ${model.maxOutputTokens??32000}\ncapabilities = ${q(['tool_use',...(model.images===true?['image_in']:[]),...(model.reasoning.some(e=>e!=='none')?['thinking']:[])])}\n${model.reasoning.some(e=>e!=='none')?'support_efforts = '+q(model.reasoning.filter(e=>e!=='none'))+'\n':''}${model.reasoning.includes('none')?'off_effort = "none"\n':''}${selection.reasoning&&selection.reasoning!=='none'?`default_effort = ${q(selection.reasoning)}\n`:''}\n[thinking]\nenabled = ${(selection.reasoning??model.defaultReasoning)!=='none'&&model.reasoning.some(e=>e!=='none')}\n${selection.reasoning&&selection.reasoning!=='none'?`effort = ${q(selection.reasoning)}\n`:''}`;
 }
 export function kimiAcpEvent(update){
   switch(update.sessionUpdate){
@@ -29,8 +29,8 @@ export function kimiPermissionChoices(options=[]){const kinds={allow_once:'appro
 export function kimiStopStatus(reason){return ['cancelled','max_tokens','max_turn_requests'].includes(reason)?'interrupted':reason==='end_turn'?'completed':'failed';}
 export function kimiStopReason(result={}){
  if(result.stopReason==='end_turn'&&!result.error)return undefined;
- if(result.stopReason==='cancelled')return {kind:'cancelled',message:'Kimi 原生任务已取消。'};
- return runtimeReason(result.error??`Kimi 本轮结束原因：${failureText(result.stopReason)||'未提供 stopReason'}。`);
+ if(result.stopReason==='cancelled')return {kind:'cancelled',message:'ACP 原生任务已取消。'};
+ return runtimeReason(result.error??`ACP 本轮结束原因：${failureText(result.stopReason)||'未提供 stopReason'}。`);
 }
 export function kimiElicitationQuestions(params={}){
   const properties=params.requestedSchema?.properties??{},lines=String(params.message??'').split('\n');
@@ -101,10 +101,14 @@ export function kimiPermissionQuestionResult(params,choice,answer={}){
       for(const file of ['mcp.json'])try{await writeFile(join(home,file),await readFile(join(original,file)),{mode:0o600});}catch(e){if(e.code!=='ENOENT')throw e;}
     }
     this.checkOpen();let command=this.runtime.executable,args=['acp'];if(/\.[cm]?js$/i.test(command)){const node=nativeNode();args=[...node.args,command,...args];command=node.command;Object.assign(env,node.env);}
-    this.rpc=new RpcProcess((this.launchProcess??launch)(command,args,{cwd:this.project.path,env}),{jsonrpc:true,timeoutMs:180000,maxEventBytes:72*1024*1024});this.rpc.on('message',m=>{void this.enqueue(()=>this.closed?undefined:this.message(m));});this.rpc.on('closed',e=>{void this.enqueue(async()=>{if(!this.closed&&this.running&&!this.pendingPrompt){this.running=false;await this.emit({type:'error',text:e.message});await this.emit({type:'turn-end',status:'failed'});}});});
-    const result=await this.rpc.request('initialize',{protocolVersion:1,clientInfo:{name:'agent-workbench',title:'Bridge++',version:'0.1.13'},clientCapabilities:{elicitation:{form:{}}}});
+    await this.connectAcp(command,args,{cwd:this.project.path,env});
+  }
+  async connectAcp(command,args,options){
+    this.rpc=new RpcProcess((this.launchProcess??launch)(command,args,options),{jsonrpc:true,timeoutMs:180000,maxEventBytes:72*1024*1024});this.rpc.on('message',m=>{void this.enqueue(()=>this.closed?undefined:this.message(m));});this.rpc.on('closed',e=>{void this.enqueue(async()=>{if(!this.closed&&this.running&&!this.pendingPrompt){this.running=false;await this.emit({type:'error',text:e.message});await this.emit({type:'turn-end',status:'failed'});}});});
+    const result=await this.rpc.request('initialize',{protocolVersion:1,clientInfo:{name:'agent-workbench',title:'Bridge++',version:'0.1.27'},clientCapabilities:{elicitation:{form:{}}}});
     this.promptCapabilities=result.agentCapabilities?.promptCapabilities??{};
     this.checkOpen();await this.emit({type:'notice',text:`${result.agentInfo?.name??'Kimi Code'} ${result.agentInfo?.version??''} · ACP 已连接。`});
+    if(this.openSession)return this.openSession(result);
     const created=await this.rpc.request(this.session.nativeId?'session/resume':'session/new',{cwd:this.project.path,mcpServers:[],...(this.session.nativeId?{sessionId:this.session.nativeId}:{})});this.nativeId=created.sessionId??this.session.nativeId;await this.saveNative(this.nativeId);
     if(this.permissionMode!=null){
       const modeId=KIMI_PERMISSION_IDS[this.permissionMode];
@@ -117,7 +121,7 @@ export function kimiPermissionQuestionResult(params,choice,answer={}){
     // JSON-RPC IDs restart with the native process; persisted approval IDs cannot.
     if(m.id!==undefined&&m.method==='elicitation/create'){
       if(this.permissionMode==='readonly'){this.rpc.respond(m.id,{action:'decline'});await this.emit({type:'error',source:'native-permission',code:'permission_denied',text:'只读模式下已自动放弃 Kimi 提问；本轮不自动续作。'});return;}
-      const id=`kimi:${randomUUID()}`;this.requests.set(id,m);await this.emit({type:'question',approvalId:id,name:'ask_user_question',data:{questions:kimiElicitationQuestions(m.params)}});return;
+      const id=`${this.runtime?.id??'kimi'}:${randomUUID()}`;this.requests.set(id,m);await this.emit({type:'question',approvalId:id,name:'ask_user_question',data:{questions:kimiElicitationQuestions(m.params)}});return;
     }
     if(m.id!==undefined&&m.method==='session/request_permission'){
       if(this.permissionMode==='readonly'){const reject=m.params?.options?.find(o=>o.kind==='reject_once');this.rpc.respond(m.id,{outcome:reject?{outcome:'selected',optionId:reject.optionId}:{outcome:'cancelled'}});await this.emit({type:'error',source:'native-permission',code:'permission_denied',text:'只读规划模式已拒绝 Kimi 原生工具执行请求；本轮不自动续作。'});return;}
@@ -125,9 +129,9 @@ export function kimiPermissionQuestionResult(params,choice,answer={}){
       if(question){
         // Nothing the Bridge++ form could show: skip natively instead of a card whose "allow" picks the first option.
         if(!question.questions[0].options.length){this.rpc.respond(m.id,kimiPermissionQuestionResult(m.params,'reject'));await this.emit({type:'notice',text:'Kimi 发来的提问无法在 Bridge++ 里显示，已按跳过处理。'});return;}
-        const id=`kimi:${randomUUID()}`;this.requests.set(id,m);await this.emit({type:'question',approvalId:id,name:'ask_user_question',data:question});return;
+        const id=`${this.runtime?.id??'kimi'}:${randomUUID()}`;this.requests.set(id,m);await this.emit({type:'question',approvalId:id,name:'ask_user_question',data:question});return;
       }
-      const id=`kimi:${randomUUID()}`;this.requests.set(id,m);await this.emit({type:'approval',approvalId:id,name:m.params?.toolCall?.title??'Kimi 工具操作',data:m.params,choices:kimiPermissionChoices(m.params.options)});return;
+      const id=`${this.runtime?.id??'kimi'}:${randomUUID()}`;this.requests.set(id,m);await this.emit({type:'approval',approvalId:id,name:m.params?.toolCall?.title??'ACP 工具操作',data:m.params,choices:kimiPermissionChoices(m.params.options)});return;
     }
     if(m.id!==undefined&&m.method){this.rpc.reject(m.id,'Use the native Kimi interface for this operation');await this.emit({type:'notice',text:`原生交互 ${m.method} 可在完整工具界面中处理。`});}
   }
@@ -135,7 +139,7 @@ export function kimiPermissionQuestionResult(params,choice,answer={}){
   async prompt(text,attachments=[]){
     await this.ensureStarted();this.checkOpen();
     const prompt=[...(text?[{type:'text',text}]:[]),...await Promise.all(attachments.map(async attachment=>{
-      if(!['image','audio'].includes(attachment.kind)||this.promptCapabilities?.[attachment.kind]!==true)throw new Error('Kimi ACP 握手未声明此附件能力');
+      if(!['image','audio'].includes(attachment.kind)||this.promptCapabilities?.[attachment.kind]!==true)throw new Error('ACP 握手未声明此附件能力');
       return {type:attachment.kind,mimeType:attachment.mime,data:(await readFile(attachment.path)).toString('base64')};
     }))];
     this.checkOpen();this.running=true;
@@ -144,7 +148,7 @@ export function kimiPermissionQuestionResult(params,choice,answer={}){
       if(this.closed||this.pendingPrompt!==nativeTurn)return;
       this.pendingPrompt=null;this.running=false;this.requests.clear();
       if(error||typeof result?.stopReason!=='string'){
-        const reason=runtimeReason(error,'Kimi ACP 未返回可核实的原生发送结果。');
+        const reason=runtimeReason(error,'ACP 未返回可核实的原生发送结果。');
         await this.emit({type:'error',text:reason.message});
         await this.emit({type:'turn-end',status:'failed',reason,nativeTurn,promptAdmission:error?.rpcRejected?'rejected':'unknown'});
         return;
@@ -158,7 +162,7 @@ export function kimiPermissionQuestionResult(params,choice,answer={}){
   }
   async approve(id,choice,answer){const m=this.requests.get(id);if(!m)throw new Error('授权已过期');    if(m.method==='elicitation/create'){this.rpc.respond(m.id,kimiElicitationResult(kimiElicitationQuestions(m.params),choice,answer,m.params?.requestedSchema?.properties));this.requests.delete(id);return;}
     if(m.method==='session/request_permission'&&m.params?.toolCall?.title==='AskUserQuestion'){this.rpc.respond(m.id,kimiPermissionQuestionResult(m.params,choice,answer));this.requests.delete(id);return;}
-const kinds={approve:'allow_once','approve-session':'allow_always',reject:'reject_once','reject-session':'reject_always'},chosen=(m.params.options??[]).find(o=>o.kind===kinds[choice]);if(!chosen)throw new Error('此操作未提供所选授权范围，请在 Kimi 原生窗口中处理');this.rpc.respond(m.id,{outcome:{outcome:'selected',optionId:chosen.optionId}});this.requests.delete(id);}
+const kinds={approve:'allow_once','approve-session':'allow_always',reject:'reject_once','reject-session':'reject_always'},chosen=(m.params.options??[]).find(o=>o.kind===kinds[choice]);if(!chosen)throw new Error('此操作未提供所选授权范围，请重新选择');this.rpc.respond(m.id,{outcome:{outcome:'selected',optionId:chosen.optionId}});this.requests.delete(id);}
   async cancel(){this.rpc?.notify('session/cancel',{sessionId:this.nativeId});}
   async close(){this.closed=true;this.running=false;this.ready=false;this.resolveCommands();this.requests.clear();await this.rpc?.close();}
 }

@@ -3,8 +3,8 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {quotePowerShell} from './native-launch.mjs';
 const execute=promisify(execFile);
-export async function environmentProcess(command,args,{signal,timeoutMs=15000,interactive=false,cwd,env,onChild}={}){
- signal?.throwIfAborted();const child=launch(command,args,{cwd,env,windowsHide:!interactive,...interactive?{stdio:'ignore',detached:true}:{}});onChild?.(child);if(interactive)child.unref();let stdout='',stderr='',timedOut=false;
+export async function environmentProcess(command,args,{signal,timeoutMs=15000,interactive=false,cwd,env,exactEnv=false,onChild}={}){
+ signal?.throwIfAborted();const child=launch(command,args,{cwd,env,exactEnv,windowsHide:!interactive,...interactive?{stdio:'ignore',detached:true}:{}});onChild?.(child);if(interactive)child.unref();let stdout='',stderr='',timedOut=false;
  child.stdout?.on('data',data=>stdout=(stdout+data).slice(-32768));child.stderr?.on('data',data=>stderr=(stderr+data).slice(-32768));
  const cancel=()=>{void stopProcess(child);},timer=timeoutMs?setTimeout(()=>{timedOut=true;cancel();},timeoutMs):null;signal?.addEventListener('abort',cancel,{once:true});
  try{const result=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,terminationSignal)=>resolve({code,terminationSignal}));});if(signal?.aborted)throw new DOMException('已取消','AbortError');if(timedOut)throw Object.assign(new Error('环境进程检测超时'),{code:'ETIMEDOUT',stderr,stdout});return {...result,stdout,stderr};}finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}

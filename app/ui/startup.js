@@ -19,6 +19,8 @@ const SECTIONS=[
       {path:'refreshCatalogOnStart.qoder',title:'启动时自动刷新 Qoder CN 模型目录',desc:'关闭时沿用上次的模型列表，打开软件不启动 Qoder 进程；需要时在「模型源」手动刷新。'},
       {path:'refreshCatalogOnStart.workbuddy',title:'启动时自动刷新 WorkBuddy 模型目录',desc:'关闭时沿用上次的模型列表，打开软件不启动 WorkBuddy 进程；需要时在「模型源」手动刷新。'},
       {path:'refreshCatalogOnStart.antigravity',title:'启动时自动刷新 Antigravity 模型目录',desc:'关闭时沿用上次的 Gemini 模型列表，打开软件不调用 agy CLI。'},
+      {path:'refreshCatalogOnStart.opencode',title:'启动时自动刷新 OpenCode 模型目录',desc:'读取 Go 和免费模型目录，关闭时沿用上次的列表。'},
+      {path:'refreshCatalogOnStart.openai',title:'启动时自动刷新 OpenAI 兼容 API 目录',desc:'仅在配置了接口地址后刷新。手动指定模型 ID 时不请求目录。'},
       {path:'refreshCatalogOnStart.services',title:'启动时同步刷新独立对外接口目录',desc:'关闭时打开软件不让两个对外模型服务（8646 / 8647）重新拉取目录；它们有请求时每 15 分钟自己刷新一次。'},
       {path:'backgroundUpdateChecks.environments',title:'启动时静默检查开发环境更新',desc:'每天第一次打开时检查 DSH、Kimi、Claude Code 有没有新版本；关闭后可到「运行环境」手动检查。'},
       {path:'backgroundUpdateChecks.app',title:'启动时静默检查 Bridge++ 更新',desc:'每天第一次打开时检查 Bridge++ 有没有新版本，只读一次发布信息。'}
@@ -31,6 +33,8 @@ const SECTIONS=[
       {path:'keepWarmRuntimes.dsh',title:'DeepSeek Harness (DSH) 宿主常驻',desc:'关闭时，所有 DSH 会话和完整界面窗口都空闲约 5 分钟后退出 DSH 宿主进程，释放它占的几百 MB 内存。'},
       {path:'keepWarmRuntimes.claude',title:'Claude Code 会话进程常驻',desc:'关闭时空闲约 5 分钟后退出 Claude Code 进程，下次发消息自动恢复原会话。'},
       {path:'keepWarmRuntimes.codex',title:'Codex（第三方模型）服务常驻',desc:'关闭时空闲约 5 分钟后退出 Codex app-server 进程；原生 Codex 本来就是每轮单独启动。'},
+      {path:'keepWarmRuntimes.opencode',title:'OpenCode ACP 进程常驻',desc:'保留空闲的 OpenCode 会话进程，减少下一轮的启动时间。'},
+      {path:'keepWarmRuntimes.pi',title:'Pi RPC 进程常驻',desc:'保留空闲的 Pi 会话进程，减少下一轮的启动时间。'},
       {path:'keepWarmRuntimes.kimi',title:'Kimi Code ACP 进程常驻',desc:'关闭时空闲约 5 分钟后退出 Kimi ACP 进程，下次发消息自动恢复原会话。'}
     ],
     note:'Antigravity CLI 每轮单独启动，这一轮结束就退出，不会常驻。'

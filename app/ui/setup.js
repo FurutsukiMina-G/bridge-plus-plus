@@ -8,13 +8,13 @@ import {resetText,upstreamText} from './upstream.js';
  * snapshot reports and never guess a status the backend did not give. */
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
-const tiles={dsh:'DS',kimi:'Ki',codex:'Cx',antigravity:'AG',claude:'CC'};
+const tiles={dsh:'DS',kimi:'Ki',codex:'Cx',antigravity:'AG',claude:'CC',opencode:'OC',pi:'Pi'};
 const tile=r=>`<span class="rt-tile rt-${esc(r?.id??'none')}">${esc(tiles[r?.id]??'?')}</span>`;
 
 /** A runtime the workbench may use: the backend's status when it reports one, otherwise whether it was found. */
 export const usable=r=>!!r&&(r.status?r.status==='ready':!!r.installed);
 // DSH's two modes without a sandbox. DSH confirms them in its own window, so Bridge++ does too.
-const permissionWarnings={dsh:{
+const permissionWarnings={pi:{auto:{title:'允许 Pi 自动执行工具？',text:'Pi 将直接读写文件和执行命令，没有额外沙箱。',confirm:'允许自动执行'}},opencode:{auto:{title:'允许 OpenCode 自动执行工具？',text:'OpenCode 将直接执行工具，包括编辑文件和运行命令。',confirm:'允许自动执行'}},dsh:{
   auto:{title:'确认启用完全权限？',text:'这一档没有沙箱，也不再询问：Agent 可以直接改文件、运行外部命令，包括敏感操作。只在你信任当前任务时使用。',confirm:'启用完全权限'},
   'auto-review':{title:'确认启用自动审查？',text:'这一档没有沙箱。每次工具调用前由当前模型审查，审查拒绝的调用再由你决定。这是 DSH 的实验功能，可能误放行或误拒绝，也会多消耗 token。',confirm:'启用自动审查'},
 },claude:{
@@ -34,9 +34,9 @@ export function unusableReason(r){
 // Codex and Antigravity sign in to services that some networks cannot reach; say so where it matters.
 const networkNotes={codex:'需要能访问 OpenAI 的网络与账号',antigravity:'需要能访问 Google 的网络与账号',claude:'由 Bridge++ 从 npm 仓库下载安装（约 345 MB），不需要 Anthropic 账号'};
 /** Runtimes Bridge++ runs only as a tool executor, without a native window to open. */
-const executorOnly=new Set(['claude']);
+const executorOnly=new Set(['claude','opencode','pi']);
 // Claude Code: what keeps it apart from the Claude desktop app and from Anthropic, shown on its card.
-const isolationNotes={claude:'独立的配置目录，不登录、不带任何 Anthropic 凭据；只连 Bridge++ 本地网关，用 Qoder CN / WorkBuddy 模型。不读写本机 Claude 桌面版的数据。'};
+const isolationNotes={claude:'独立的配置目录，不登录、不带任何 Anthropic 凭据；只连 Bridge++ 本地网关，使用所选模型源。不读写本机 Claude 桌面版的数据。'};
 const kindNames={managed:'由 Bridge++ 管理',bundled:'随 Bridge++ 附带',system:'系统安装'};
 const jobVerbs={install:'安装',update:'更新'};
 const ago=date=>{
@@ -81,7 +81,7 @@ function environmentActions(env,r,{canOpenNative}){
   else if(!busy&&a.update&&!a.check&&usable(r))list.push(`<button class="btn sm" data-env-update="${esc(r.id)}">${icon('download')}运行官方更新</button>`);
   if(!busy&&a.check)list.push(`<button class="btn sm" data-env-check="${esc(r.id)}">${icon('refresh')}检查更新</button>`);
   if(env?.page)list.push(`<button class="btn sm" data-env-page="${esc(r.id)}">${icon('external')}官方页面</button>`);
-  list.push(`<button class="btn sm" data-configure-runtime="${esc(r.id)}">指定路径</button>`);
+  if(!['pi','opencode','claude'].includes(r.id))list.push(`<button class="btn sm" data-configure-runtime="${esc(r.id)}">指定路径</button>`);
   if(usable(r))list.push(`${executorOnly.has(r.id)?'':`<button class="btn sm" data-open-runtime="${esc(r.id)}" ${canOpenNative?'':'disabled'}>${icon('external')}原生程序</button>`}<button class="link-btn" data-use-runtime="${esc(r.id)}">用于新会话</button>`);
   return`<div class="card-actions">${list.join('')}</div>`;
 }
@@ -101,7 +101,7 @@ export function environmentCardHtml(r,env,{permissions='',canOpenNative=false}={
 
 /* ---------- model-source interfaces for other agents ---------- */
 const serviceStates={running:'运行中',stopped:'已停止',starting:'正在启动',error:'出错',checking:'正在核实',unavailable:'不可用',crashed:'已异常退出'};
-const sourceLogos={qoder:'Q',workbuddy:'W'};
+const sourceLogos={qoder:'Q',workbuddy:'W',opencode:'OC',openai:'AI'};
 const profileNames={dsh:'DeepSeek Harness',kimi:'Kimi Code',codex:'Codex CLI'};
 function serviceStatus(s){
   const busyPort=s.error?.code==='port_in_use'||!!s.portOwner;
@@ -191,7 +191,7 @@ function guideEnvRow(r,env){
   const sub=status==='ready'?r.description:busy?'':r.checking?r.description:unusableReason(r)+(networkNotes[r.id]?` · ${networkNotes[r.id]}`:'');
   return`<div class="guide-row">${tile(r)}<span class="guide-main"><span class="guide-name">${esc(r.name)}${recommended.has(r.id)?'<span class="mi-tag">推荐</span>':''}</span><span class="guide-sub">${esc(sub)}</span>${env?.job?.state==='failed'?`<span class="guide-error">${esc(env.job.message??'失败')}</span>`:''}</span>${side}</div>`;
 }
-const sourceTitles={qoder:'Qoder CN',workbuddy:'WorkBuddy',antigravity:'Antigravity · Gemini'};
+const sourceTitles={qoder:'Qoder CN',workbuddy:'WorkBuddy',opencode:'OpenCode',openai:'OpenAI 兼容 API',antigravity:'Antigravity · Gemini'};
 /** What a model source still needs: its component first, then a sign-in that lets the catalog load. */
 /** The source's sign-in is missing, expired or rejected, as its catalog or its balance read last found (user 11-23). */
 export const loginProblem=catalog=>[catalog?.errorDetails,catalog?.account?.errorDetails].find(d=>d?.code==='login_required')??null;
@@ -221,8 +221,9 @@ export function sourceCardHtml(id,description,c,component){
   const status={ready:'ready',error:'error',component:'warn',working:'loading',loading:'loading'}[now.key]??'none';
   const count=c?.models?.filter(m=>m.enabled).length;
   const actions=working?`<button class="btn sm" data-source-cancel="${esc(id)}">${icon('close')}取消</button>`:now.key==='component'?`${sourceInstallButton(id)}${sourcePageButton(id,component)}`:`<button class="btn sm" data-refresh-source="${esc(id)}" ${loading?'disabled':''}>${icon('refresh')}${loading?'读取中':'刷新目录'}</button>${now.key==='error'?sourcePageButton(id,component):''}`;
+  const configure=['opencode','openai'].includes(id)?`<button class="btn sm" data-configure-source="${id}">配置</button>`:'';
   const detail=component?`<span class="source-package mono" title="下载到本机的组件">${esc(component.package)} ${esc(component.installedVersion??component.version)}</span>`:'';
-  return`<article class="source-card"><div class="card-top"><span class="source-logo ${esc(id)}">${sourceLogos[id]??'G'}</span><span class="card-status ${status}">${working||loading?'<span class="spinner"></span>':'<span class="status-dot"></span>'}${now.label}</span></div><h3>${esc(sourceTitles[id]??id)}</h3><p>${esc(description)}</p>${now.key==='component'||now.key==='error'?`<p class="source-hint">${esc(component?.signIn??'')}</p>`:''}${detail}${component?.status==='error'&&component.error?`<div class="error-box">${esc(component.error)}</div>`:''}${now.key==='error'&&(loginProblem(c)?.message??c?.error)?`<div class="error-box">${esc(loginProblem(c)?.message??c.error)}</div>`:''}${jobHtml(component?.job)}<div class="card-foot"><span><b>${count??'—'}</b> 个可用模型${c?.checkedAt?` · ${ago(c.checkedAt)}`:''}</span><span class="source-actions">${actions}</span></div></article>`;
+  return`<article class="source-card"><div class="card-top"><span class="source-logo ${esc(id)}">${sourceLogos[id]??'G'}</span><span class="card-status ${status}">${working||loading?'<span class="spinner"></span>':'<span class="status-dot"></span>'}${now.label}</span></div><h3>${esc(sourceTitles[id]??id)}</h3><p>${esc(description)}</p>${now.key==='component'||now.key==='error'?`<p class="source-hint">${esc(component?.signIn??'')}</p>`:''}${detail}${component?.status==='error'&&component.error?`<div class="error-box">${esc(component.error)}</div>`:''}${now.key==='error'&&(loginProblem(c)?.message??c?.error)?`<div class="error-box">${esc(loginProblem(c)?.message??c.error)}</div>`:''}${jobHtml(component?.job)}<div class="card-foot"><span><b>${count??'—'}</b> 个可用模型${c?.checkedAt?` · ${ago(c.checkedAt)}`:''}</span><span class="source-actions">${configure}${actions}</span></div></article>`;
 }
 /** The welcome guide: at least one environment, a model source and a folder. */
 export function onboardingHtml(snap){

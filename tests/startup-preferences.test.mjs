@@ -86,12 +86,16 @@ test('startup settings HTML renders all presets and cold/prewarm toggles cleanly
     'refreshCatalogOnStart.qoder',
     'refreshCatalogOnStart.workbuddy',
     'refreshCatalogOnStart.antigravity',
+    'refreshCatalogOnStart.opencode',
+    'refreshCatalogOnStart.openai',
     'refreshCatalogOnStart.services',
     'backgroundUpdateChecks.environments',
     'backgroundUpdateChecks.app',
     'keepWarmRuntimes.dsh',
     'keepWarmRuntimes.claude',
     'keepWarmRuntimes.codex',
+    'keepWarmRuntimes.opencode',
+    'keepWarmRuntimes.pi',
     'keepWarmRuntimes.kimi',
     'keepWarmWorkers.qoder',
     'keepWarmWorkers.workbuddy',
@@ -426,7 +430,7 @@ test('Environments.canReuseCache verifies cached executables without spawning, a
   t.after(()=>store.close());
   const fakeExe=join(userData,'codex.exe');
   await writeFile(fakeExe,'fake-codex-binary');
-  const cached=['dsh','kimi','codex','claude','antigravity'].map(id=>({
+  const cached=['dsh','kimi','codex','claude','antigravity','opencode','pi'].map(id=>({
     id,name:id,status:id==='codex'?'ready':'missing',installed:id==='codex',executable:id==='codex'?fakeExe:null
   }));
   const cache=new RuntimeCache({userData,appVersion:'0.1.25-r1'});

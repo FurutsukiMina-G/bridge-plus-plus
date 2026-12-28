@@ -19,7 +19,7 @@ export const SOURCE_RATE_DEFAULTS={workbuddy:330,qoder:null};
 export const SOURCE_OUT_RATE_DEFAULTS={workbuddy:1580,qoder:null};
 export const SOURCE_CACHED_WEIGHT={workbuddy:0.02,qoder:1};
 const EFF_SOURCES=['workbuddy','qoder'];
-const KNOWN_RUNTIMES=new Set(['claude','kimi','codex','dsh','antigravity']);
+const KNOWN_RUNTIMES=new Set(['claude','kimi','codex','dsh','antigravity','opencode','pi']);
 const KNOWN_CREDIT_REASON_SET=new Set(['account_changed','balance_increased','native_activity','unattributed_request','concurrent_sessions','previous_session_pending','mixed_segments','process_restart','legacy_history','mixed_turns','non_monotonic_snapshot','balance_unavailable','stale_balance','no_anchor','unpriced_usage','settlement_pending','unsupported_source']);
 
 export const LOW_BALANCE_THRESHOLD=500;
@@ -1071,11 +1071,11 @@ export function isKimiFamily(model){
 
 function isRuntimeCompatible(modelKey,model,runtimeId){
   if(!KNOWN_RUNTIMES.has(runtimeId))return false;
-  if(modelKey==='native')return !['claude','dsh'].includes(runtimeId);
+  if(modelKey==='native')return !['claude','dsh','opencode','pi'].includes(runtimeId);
   if(!model||!model.enabled||model.tools===false)return false;
   if(model.boundRuntime&&runtimeId!==model.boundRuntime)return false;
-  if(runtimeId==='claude'&&!['qoder','workbuddy'].includes(model.source))return false;
-  if(runtimeId==='dsh'&&!['qoder','workbuddy'].includes(model.source))return false;
+  if(runtimeId==='claude'&&!['qoder','workbuddy','opencode','openai'].includes(model.source))return false;
+  if(runtimeId==='dsh'&&!['qoder','workbuddy','opencode','openai'].includes(model.source))return false;
   if(runtimeId==='antigravity'&&model.source!=='antigravity')return false;
   return true;
 }
@@ -1131,7 +1131,7 @@ export function resolveDefaults({modelKey=null,runtimeId=null,purpose=null,prefe
       const saved=preferences?.modelDefaults?.[resolvedModelKey]?.runtimeId;
       if(typeof saved==='string'&&isRuntimeCompatible(resolvedModelKey,model,saved)){
         resolvedRuntimeId=saved;
-      }else if(model&&['qoder','workbuddy'].includes(model.source)){
+      }else if(model&&['qoder','workbuddy','opencode','openai'].includes(model.source)){
         resolvedRuntimeId=isKimiFamily(model)?'kimi':'claude';
       }
     }

@@ -1,21 +1,21 @@
 # Bridge++
 
-Windows 桌面 Agent 开发工作台。把 Qoder CN、WorkBuddy 等模型源接到 DeepSeek Harness（DSH）、Kimi Code、Codex CLI、Claude Code 等开发环境里，在一个窗口里管理项目、会话和模型。
+Windows 桌面 Agent 开发工作台。先选运行环境，再选模型，在同一个窗口里管理项目、会话、授权和文件变更。
 
-> 这是个人维护的非官方项目，与 Qoder、腾讯、DeepSeek、月之暗面、OpenAI、Google 没有关联。
+> 个人维护的非官方项目，与所支持的模型服务及开发工具厂商无隶属关系。
 
 ## 功能
 
-- **一个窗口用多个环境**：DSH、Kimi Code、Codex CLI、Claude Code、Antigravity，会话按文件夹分组，工具、技能、MCP 和子代理都留在各环境自己的原生流程里。
-- **模型和环境自由搭配**：Qoder CN、WorkBuddy 的模型可以在 DSH、Kimi Code、Codex CLI、Claude Code 里用，上下文窗口和思考强度按来源声明的能力选择。两个源的模型都走上游的原生函数调用，工具参数由上游结构化给出，长参数和一次多个调用不会被写坏；同一个任务的多步工具调用在上游保持同一个会话，缓存命中更高。
-- **价格、余额和用量**：模型菜单里每个模型都标出当前的积分倍率，错峰折扣、限时免费和 DeepSeek 峰谷价会按当前时间计算。两个模型源的积分余额显示在顶栏的会话标题旁边，点一下重新读取。打开模型菜单或一轮对话结束时，超过 5 分钟没更新的价格和余额会重新读取。每轮结束时显示本轮和这个会话累计的请求数、输入输出 tokens 和积分：Qoder 的模型显示实际扣的积分；WorkBuddy 不按请求回报积分，Bridge++ 按各模型实测的单价估算，只有这个会话在用 WorkBuddy 时，再用余额的变化核对实际扣了多少，估算和实扣差得多时会标出来。会话可以设积分预算，用完自动停下。
-- **Claude Code 只当工具执行器**：只用上面这些模型源的模型，不登录、不连接 Anthropic，也不读写你本机 Claude 的配置和数据。“自动审查”模式下由 Bridge++ 用同一个模型代为审查，拿不准的操作交给你确认。在 Windows 上用 Claude Code 自带的 PowerShell 工具执行命令：装了 PowerShell 7 就用 7，否则用系统自带的 Windows PowerShell 5.1。
+- **七种运行环境**　DeepSeek Harness（DSH）、Kimi Code、Codex CLI、Claude Code、OpenCode、Pi 和 Antigravity。工具、权限、技能、MCP 和子任务由所选运行环境提供，支持范围因环境而异。
+- **模型与运行环境分别选择**　Qoder CN、WorkBuddy、OpenCode Go 和 OpenAI 兼容 API 可搭配支持工作台网关的运行环境。OpenCode 免费模型仅限 OpenCode，Gemini 目录绑定 Antigravity。思考档位和上下文窗口以来源实际声明为准。
+- **价格、余额和用量**　顶栏显示 Qoder CN 和 WorkBuddy 的可用余额，模型菜单按来源信息显示积分倍率和优惠。WorkBuddy 按模型估算积分，在只有一个会话使用 WorkBuddy 时结合余额变动核对实扣。支持积分预算的会话可设置上限。缓存命中率按上游报告的输入量计算。
+- **Claude Code 隔离运行**　Bridge++ 单独安装和管理 Claude Code，使用独立的配置目录、用户目录和本地模型网关，不需要个人 Claude 登录。自动审查由当前模型处理，拿不准的操作再交给你确认。请按任务选择工具权限，允许执行的命令仍有当前 Windows 用户的文件访问能力。
 - **Codex 用模型源时与你自己的 Codex 分开**：这类会话用 Bridge++ 自己的 Codex 配置目录，不带你的 Codex 登录、已批准的命令、历史和电脑/浏览器控制插件，只保留文档类插件和 node_repl；沙箱用不需要管理员权限的 unelevated 模式。
 - **长期要求**：你在对话里提出的长期要求（比如“以后都先说结论”）会被自动识别并记在 Bridge++ 自己的 AGENTS.md 里，对话中提示，可以一键撤销；之后所有环境和模型都会看到。可以在“设置 › 长期要求”里查看、编辑、关闭自动记录，或换识别用的模型（默认用 DeepSeek Flash）。
 - **斜杠命令**：在输入框打 `/` 列出当前执行环境自己的命令和技能，边打边筛选，↑↓ 选择、Enter 或 Tab 填入。Claude Code、Kimi Code、DSH 用它们自己的命令列表，用模型源的 Codex 提供 `/compact`、`/review`、`/goal`。和 Bridge++ 自己的控制冲突的命令（切换模型、清空会话、退出、设置、权限等）不出现在菜单里，手动输入时会提示改用 Bridge++ 对应的功能。
 - **会话管理**：每个文件夹只列出最近 7 天用过的会话，更早的收在“7 天前的 N 个会话”里，点一下展开。会话可以单个或批量删除（右键菜单，或按住 Ctrl / Shift 多选），删除会一并清掉 Bridge++ 和各运行环境为它保存的数据；原生 Codex、Antigravity 和原生 Kimi 的对话保存在各自程序里，不会删除。已归档的会话可以在“设置 › 通用”里一次删除。
-- **运行中插话**：任务运行时可以直接发消息。DSH 和网关模型的 Codex 会把消息插进正在运行的这一轮，其他环境排队到本轮结束后自动发出。
-- **对外接口**：把模型源变成本机 OpenAI 兼容接口，一键接入 DSH、Kimi Code、Codex CLI，也可以给其他 Agent 用，支持开机在后台运行。密钥只能复制，界面上不显示明文。
+- **运行中插话**：任务运行时可以直接发消息。DSH、Claude Code 和使用网关模型的 Codex 会把消息插进正在运行的这一轮，其他环境排队到本轮结束后自动发出。
+- **对外接口**：把 Qoder CN 和 WorkBuddy 变成本机 OpenAI 兼容接口，一键接入 DSH、Kimi Code、Codex CLI，也可以给其他 Agent 用，支持开机在后台运行。密钥只能复制，界面上不显示明文。
 - **环境管理**：首次启动有引导，之后可以在设置里检查更新和更新环境。没配置好的环境不会出现在可选项里，只要有一个能用就能开始。
 - **权限模式**：按环境选择授权方式，比如 DSH 的仅可查看、工作区内修改、自动审查、完全权限。
 - **命令先确认**：在终端面板运行的命令，以及从 Bridge++ 打开的原生客户端，都先用系统对话框显示完整命令和工作目录，确认后才执行。
@@ -30,7 +30,7 @@ Windows 桌面 Agent 开发工作台。把 Qoder CN、WorkBuddy 等模型源接�
 ## 安装
 
 1. 到 [Releases](../../releases/latest) 下载 `Bridge++-Setup-<版本>.exe`，双击运行。不需要管理员权限，装好后自动打开。
-2. 安装包没有代码签名，Windows 可能提示“已保护你的电脑”：点“更多信息”，再点“仍要运行”。
+2. 安装包未做代码签名。请从本仓库的发布页下载，安装前可用 PowerShell 的 `Get-FileHash` 核对发布说明中的 SHA-256。
 
 系统要求：Windows 10 或 11，64 位。
 
@@ -38,16 +38,26 @@ Windows 桌面 Agent 开发工作台。把 Qoder CN、WorkBuddy 等模型源接�
 
 首次启动会打开引导，分三步：
 
-1. **开发环境**：至少准备一个。Kimi Code 已内置，其他环境可以在引导里下载或指定路径。Codex CLI 和 Antigravity 需要能访问 OpenAI、Google 的网络和账号，没有也不影响使用其他环境。
-2. **模型源**：安装包不附带任何模型源。在引导里点“下载组件”，组件会从 npm 下载到你的电脑；账号用官方客户端登录，再点“重新检测”。
+1. **开发环境**　安装包内置 Kimi Code 2.11.1、OpenCode 2.6.7 和 Pi 1.12.0。Claude Code 可单独下载安装。DSH、Codex CLI 和 Antigravity 可使用已有安装。
+2. **模型源**　按需要选择一个来源。Qoder CN 和 WorkBuddy 的 SDK 组件可在引导里从 npm 下载。其他来源可在「设置 › 模型源」中配置。
 
    | 模型源 | 需要 |
    |---|---|
    | Qoder CN | [Qoder CN](https://qoder.cn/) 账号，用官方客户端或 CLI 登录 |
    | WorkBuddy | [WorkBuddy](https://www.workbuddy.cn/) 账号，用官方桌面端登录 |
+   | OpenCode Go | 在 Windows 版 OpenCode 登录并选好 Go 工作区，或配置个人 API Key |
+   | OpenCode 免费模型 | 选择 OpenCode 运行环境，供应范围和限额由上游决定 |
+   | OpenAI 兼容 API | 支持 Chat Completions、流式输出和工具调用的服务地址，按服务要求填写密钥 |
    | Antigravity · Gemini | 已登录的 Antigravity，由它原生运行 |
 
 3. **工作文件夹**：选一个项目文件夹。
+## OpenCode 和 OpenAI 兼容 API
+
+**OpenCode Go**　如果已登录本机 OpenCode 桌面版，点「刷新目录」即可。使用其他账号时，在「配置」里填 Go API Key。已保存的密钥优先，其次是环境变量 `OPENCODE_GO_API_KEY`，最后使用本机登录。登录过期或工作区不匹配时，请先在 OpenCode 里确认账号。选择内置 OpenCode 搭配 Go 时，工作台保留自己的会话标题，并省去重复的标题请求。
+
+**免费模型**　其他环境中，免费模型栏默认折叠。点击并确认后会切换到 OpenCode 并展开列表。手动切换到其他环境时需要重新选择模型，不会自动改用收费型号。
+
+**OpenAI 兼容 API**　填写 Base URL，例如 `http://127.0.0.1:8080/v1`。远程地址要求 HTTPS。本机服务可使用回环 HTTP 地址。留空模型 ID 时读取 `GET /models`，也可以用逗号分隔手动填写多个 ID。更换地址时请重新填写密钥。仅提供 Responses 接口的服务暂不支持。
 
 ## 给其他 Agent 用
 
@@ -55,7 +65,7 @@ Windows 桌面 Agent 开发工作台。把 Qoder CN、WorkBuddy 等模型源接�
 
 ## 从源码运行
 
-需要 Node.js 22.19 或更高版本（打包固定用 `.node-version` 里的版本），并且能访问 npm 官方仓库。`npm ci` 时 Qoder SDK 的安装脚本还要从 `static.qoder.com.cn` 下载官方运行时。
+Windows x64，Node.js 24.15 或更高版本。构建固定使用 `.node-version` 指定的 Node.js 24.24.0。安装依赖时需要连接 npm，Qoder SDK 还会从 `static.qoder.com.cn` 下载官方运行时。
 
 ```bash
 npm ci
@@ -89,11 +99,11 @@ npm run package:installer
 ## 数据和隐私
 
 - 项目、会话和设置保存在本机 `%APPDATA%\AgentWorkbench`。
-- Bridge++ 本身不收集数据。对话内容只发给你选择的模型服务。
-- 模型源的登录信息由各自的官方客户端管理，Bridge++ 只在本机读取，用来发起你的请求和查询积分余额。
+- 会话由所选模型服务处理。长期要求识别、联网搜索及其他工具可能产生额外请求，详见相应设置。
+- 自填 API 密钥由系统加密保存在本机。复用 OpenCode 登录时，Bridge++ 先验证官方桌面 CLI 签名，再通过 `auth export opencode` 在内存里读取该集成，仅使用当前活跃且与 Go 工作区匹配的连接。登录令牌不会写入工作台配置或会话，也不会传给执行工具的进程。
 - 检查更新：每天第一次启动时向 `api.github.com` 查询本仓库的最新 Release，不附带任何个人数据；更新包只从 GitHub 下载，发布提供了 SHA-256 时会核对。
 - 导出反馈的 zip 只保存在你的电脑上，不会自动上传。
-- 长期要求保存在本机 `%APPDATA%\AgentWorkbench\workspace\AGENTS.md`。自动识别会把你发的每条消息作为一次辅助请求发给识别模型，按模型的积分倍率计费：默认是会话所用模型源自己的 DeepSeek Flash，所以消息不会多发给别的服务；会话用原生模型（不经过 Bridge++ 模型源）时交给 WorkBuddy 的 DeepSeek Flash。识别模型用不了时会改用另一个模型源的 DeepSeek Flash。不想要可以在“设置 › 长期要求”里关掉。
+- 长期要求保存在本机工作区的 `AGENTS.md`。Qoder 与 WorkBuddy 会话的自动识别可能向其他已配置的识别源发送消息并产生费用。使用 OpenCode Go 或 OpenAI 兼容 API 时，只有明确选择跟随会话才调用当前模型做识别。免费模型不做此项辅助调用。可在「设置 › 长期要求」关闭自动记录。
 - 对外接口的固定端口（8646、8647）只监听本机。同一台电脑上如果有其他账号先占用了端口，接入的客户端可能把密钥和请求发给对方：多人共用的电脑请留意卡片上的端口占用提示，或换一个端口。
 
 ## 说明

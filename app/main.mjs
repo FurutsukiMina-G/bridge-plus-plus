@@ -1,4 +1,6 @@
-import {app,BrowserWindow,ipcMain,dialog,shell,Menu,clipboard,nativeTheme,screen,protocol,net} from 'electron';
+import {OpenCodeLogin} from './services/opencode-login.mjs';
+import {CompatibleSources} from './services/compatible-sources.mjs';
+import {app,safeStorage,BrowserWindow,ipcMain,dialog,shell,Menu,clipboard,nativeTheme,screen,protocol,net} from 'electron';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {join,dirname,basename,isAbsolute,relative,resolve,sep} from 'node:path';
 import {mkdir,writeFile,stat,copyFile,readdir} from 'node:fs/promises';
@@ -80,7 +82,7 @@ async function confirmCommand(command,cwd){
 }
 const methods={
   ...agentRulesMethods(()=>sessions.agentRules),
-  async snapshot(){return workbenchSnapshot({store,sourceComponents,modelServices,environments,runtimes,attachmentCapabilityService,boot,appVersion:app.getVersion(),appUpdates});},
+  async snapshot(){return {...await workbenchSnapshot({store,sourceComponents,modelServices,environments,runtimes,attachmentCapabilityService,boot,appVersion:app.getVersion(),appUpdates}),compatible:providers.compatible.view()};},
   ...sourceComponentMethods(()=>sourceComponents,url=>shell.openExternal(url)),
   ...fileOperationMethods(()=>store,{shell,createWindow:options=>{const preview=new BrowserWindow({...options,parent:window});nativeWindows.add(preview);preview.on('closed',()=>nativeWindows.delete(preview));return preview;}}),
   ...feedbackMethods(()=>store,{
@@ -125,6 +127,16 @@ const methods={
   async 'git:init'({projectId}){return git(store.project(id(projectId)).path,['init','-b','main']);},
   async 'git:stage'({projectId,paths}){return gitStage(store.project(id(projectId)).path,paths);},
   async 'git:commit'({projectId,message}){return gitCommit(store.project(id(projectId)).path,message);},
+  async 'provider:configure'({source,...patch}){
+    if(providers.refreshing.has(source)||providers.configuring)throw new Error('请等模型源刷新完成');
+    providers.configuring=true;
+    try{
+      await providers.compatible.configure(source,patch);
+      await store.mutate(state=>{delete state.catalog[source];});
+      await providers.refresh(source);
+      return true;
+    }finally{providers.configuring=false;send('workbench:change');}
+  },
   async 'provider:refresh'({source}){if(source==='antigravity')await refreshAntigravitySource(store,runtimes.find(r=>r.id==='antigravity'),store.root,diff=>send('workbench:event',{type:'catalog-diff',...diff}));else await providers.refresh(source);return true;},
   async 'provider:account'({source,force=false}={}){if(!['qoder','workbuddy'].includes(source))throw new Error('Unknown model source');const account=await providers.account(source,{force:force===true});send('workbench:change');return account;},
   async 'update:check'(){return appUpdates.check({manual:true});},
@@ -135,7 +147,7 @@ const methods={
   async 'runtime:refresh'(){return refreshEnvironmentRuntimes({registry:true});},
   async 'runtime:permission'({runtimeId,mode,selection}){return saveRuntimePermission(store,runtimes,id(runtimeId),mode,selection);},
   async 'native:models'({runtimeId,projectId}){if(runtimeId==='codex'&&shouldRefreshCodex(store.state.preferences.runtimes,runtimes.find(r=>r.id==='codex'),await findCodex()))await refreshEnvironmentRuntimes({registry:false});const runtime=runtimes.find(r=>r.id===runtimeId);assertRuntimeReady(runtime,environments.busyReason(runtimeId));const cwd=projectId?store.project(id(projectId)).path:store.root;return runtimeId==='codex'?nativeMediaCatalog.get(runtime,cwd,{refresh:true}):nativeModels(runtime,cwd);},
-  async 'runtime:configure'({runtimeId}){if(!runtimes.some(r=>r.id===runtimeId))throw new Error('Unknown runtime');const result=await dialog.showOpenDialog(window,{title:'选择原生运行程序',filters:[{name:'可执行程序 / Node 入口',extensions:['exe','mjs','js']}],properties:['openFile']});if(result.canceled)return null;await store.mutate(s=>{s.preferences.runtimes[runtimeId]={...s.preferences.runtimes[runtimeId],executable:result.filePaths[0]};});return methods['runtime:refresh']();},
+  async 'runtime:configure'({runtimeId}){if(['claude','opencode','pi'].includes(runtimeId))throw new Error('此环境由 Bridge++ 单独管理');if(!runtimes.some(r=>r.id===runtimeId))throw new Error('Unknown runtime');const result=await dialog.showOpenDialog(window,{title:'选择原生运行程序',filters:[{name:'可执行程序 / Node 入口',extensions:['exe','mjs','js']}],properties:['openFile']});if(result.canceled)return null;await store.mutate(s=>{s.preferences.runtimes[runtimeId]={...s.preferences.runtimes[runtimeId],executable:result.filePaths[0]};});return methods['runtime:refresh']();},
   async 'preference:theme'({theme}){if(!['system','light','dark'].includes(theme))throw new Error('Invalid theme');await store.mutate(s=>{s.preferences.theme=theme;});applyChrome();},
   async 'preference:startup'(patch){
     const next=await store.mutate(s=>s.preferences.startup=mergeStartupPreferences(s.preferences.startup,patch,{explicit:true}));
@@ -143,7 +155,7 @@ const methods={
     void gateway?.workers.applyPolicy();
     return normalizeStartupPreferences(next);
   },
-  async 'preference:save'({modelKey,value}){if(typeof modelKey!=='string'||!value||typeof value!=='object')throw new Error('Invalid preference');await store.mutate(s=>{s.preferences.modelDefaults[modelKey]={runtimeId:value.runtimeId,nativeModel:value.nativeModel,reasoning:value.reasoning,contextTokens:value.contextTokens,contextBudget:value.contextBudget};});},
+  async 'preference:save'({modelKey,value}){if(typeof modelKey!=='string'||!value||typeof value!=='object')throw new Error('Invalid preference');if(modelKey.startsWith('opencode:free:')&&value.runtimeId!=='opencode')throw new Error('免费模型只能与 OpenCode 运行环境搭配');await store.mutate(s=>{s.preferences.modelDefaults[modelKey]={runtimeId:value.runtimeId,nativeModel:value.nativeModel,reasoning:value.reasoning,contextTokens:value.contextTokens,contextBudget:value.contextBudget};});},
   async 'session:create'(args){return sessions.create(args);},
   async 'session:commands'({sessionId}){return sessions.commands(id(sessionId));},
   async 'runtime:commands'({runtimeId,modelKey}){if(typeof modelKey!=='string')throw new Error('请选择模型');return sessions.runtimeCommands(id(runtimeId),modelKey);},
@@ -174,6 +186,7 @@ const methods={
   async 'session:archive'({sessionId}){const session=store.sessionForRequest(id(sessionId));if(['running','starting','waiting'].includes(session.status))throw new Error('请先停止运行中的会话');await store.mutate(()=>{session.archived=true;});},
   async 'session:delete'({sessionIds}){return sessions.deleteSessions(sessionIds);},
   async 'native:open'({runtimeId,projectId,sessionId}){
+    if(['pi','opencode'].includes(runtimeId))throw new Error('请在 Bridge++ 会话中使用此运行环境');
     if(runtimeId==='claude')throw new Error('Claude Code 在 Bridge++ 里只作为工具执行器运行，不提供原生界面。');
     const runtime=runtimes.find(r=>r.id===runtimeId);if(!runtime?.installed)throw new Error('运行程序未安装');const {path:cwd}=store.project(id(projectId));const session=sessionId?store.sessionForRequest(id(sessionId)):null;if(session&&(session.projectId!==projectId||session.runtimeId!==runtimeId))throw new Error('Session runtime/project mismatch');
     if(session)await sessions.refreshNative(session.id);
@@ -254,7 +267,10 @@ async function main(){
   }
   await markFreshUserData(process.env.AWB_DATA_DIR||app.getPath('userData'),{appData:app.getPath('appData'),installDir:app.isPackaged?dirname(process.execPath):null}).catch(()=>{});if(!app.requestSingleInstanceLock()){app.exit(0);return;}app.on('second-instance',()=>{if(window&&!window.isDestroyed()){window.restore();window.show();window.focus();}});await step('app.whenReady',()=>app.whenReady());Menu.setApplicationMenu(null);store=await step('Store.open',()=>new Store(join(app.getPath('userData'),'workspace'),{publishStreamMs:32}).open());await step('applyAntigravityMediaEvidence',()=>applyAntigravityMediaEvidence(store).catch(()=>{}));const userData=app.getPath('userData'),node=nativeNode();sourceComponents=new SourceComponents({userData,node,isPackaged:app.isPackaged,fetchImpl:(url,init)=>net.fetch(url,init),onInstalled:source=>providers.refresh(source)});sourceComponents.on('event',event=>send('workbench:event',event));sourceComponents.on('change',()=>send('workbench:change'));await step('sourceComponents.init',()=>sourceComponents.init());const runtimeCache=new RuntimeCache({userData,appVersion:app.getVersion()});environments=new Environments({store,userData,node,isPackaged:app.isPackaged,fetchImpl:(url,init)=>net.fetch(url,init),canUpdate:environmentBusy,runtimeCache,onRefresh:()=>refreshEnvironmentRuntimes({scan:false})});environments.on('event',event=>send('workbench:event',event));environments.on('change',()=>send('workbench:change'));runtimes=await step('environments.restore',()=>environments.restore());
   const startupPrefs=()=>normalizeStartupPreferences(store.state.preferences.startup);
-  providers=await step('ProviderService.init',()=>new ProviderService(store,node,{components:sourceComponents}).init());gateway=new Gateway(store,providers,node,{workerEnv:source=>workerBridgeEnv(startupPrefs(),source),workerConfigKey:source=>workerConfigKey(startupPrefs(),source),workerIdleMs:source=>workerIdleMsFor(startupPrefs(),source),canReclaimWorker:(source,runtimeId)=>!sessions?.isWorkerBusy(source,runtimeId)});media=await step('MediaService.init',()=>new MediaService(store).init());protocol.handle('bridge-media',request=>media.response(request));sessions=new Sessions(store,providers,gateway,runtimes,{media,capabilities:attachmentCapabilities,runtimeReady:id=>environments.busyReason(id)??environments.checkingReason(id),startupPolicy:startupPrefs});
+  const directory=join(userData,'providers');
+  const goLogin=new OpenCodeLogin({directory,onChange:()=>send('workbench:change')});
+  const compatible=await new CompatibleSources({directory,goLogin,vault:safeStorage,fetchImpl:(url,init)=>net.fetch(url,{...init,useSessionCookies:false})}).init();
+  providers=await step('ProviderService.init',()=>new ProviderService(store,node,{components:sourceComponents,compatible}).init());gateway=new Gateway(store,providers,node,{workerEnv:source=>workerBridgeEnv(startupPrefs(),source),workerConfigKey:source=>workerConfigKey(startupPrefs(),source),workerIdleMs:source=>workerIdleMsFor(startupPrefs(),source),canReclaimWorker:(source,runtimeId)=>!sessions?.isWorkerBusy(source,runtimeId)});media=await step('MediaService.init',()=>new MediaService(store).init());protocol.handle('bridge-media',request=>media.response(request));sessions=new Sessions(store,providers,gateway,runtimes,{media,capabilities:attachmentCapabilities,runtimeReady:id=>environments.busyReason(id)??environments.checkingReason(id),startupPolicy:startupPrefs});
   const cleanupWarnings=await step('Sessions.resumeSessionCleanup',()=>sessions.resumeSessionCleanup()).catch(()=>[{warning:'无法读取待清理的会话'}]);
   for(const {warning} of cleanupWarnings)console.warn('会话清理尚未完成：'+warning);
   modelServices=new ModelServices({userData,node,components:sourceComponents,runtimeFor:id=>runtimes.find(r=>r.id===id),appVersion:app.getVersion()});modelServices.on('change',()=>send('workbench:change'));
@@ -313,10 +329,11 @@ async function main(){
   if(!process.env.AWB_QA&&!process.env.AWB_SMOKE_EXIT_MS){
     const prefs=startupPrefs();
     if(prefs.backgroundUpdateChecks.environments)void environments.backgroundChecks();
-    for(const source of ['qoder','workbuddy','antigravity']){
-      const ready=source==='antigravity'?runtimes.find(r=>r.id==='antigravity')?.status==='ready':sourceComponents.snapshot().find(row=>row.id===source)?.status==='ready';
+    for(const source of ['qoder','workbuddy','antigravity','opencode','openai']){
+      const ready=source==='opencode'?true:source==='openai'?!!providers.compatible.view().openai.baseURL:source==='antigravity'?runtimes.find(r=>r.id==='antigravity')?.status==='ready':sourceComponents.snapshot().find(row=>row.id===source)?.status==='ready';
       const hasCached=Array.isArray(store.state.catalog?.[source]?.models)&&store.state.catalog[source].models.length>0;
       if(ready&&(prefs.refreshCatalogOnStart[source]||!hasCached))void methods['provider:refresh']({source}).catch(()=>{});
+      else if(source==='opencode')void compatible.detectLogin().catch(()=>{});
     }
     if(prefs.backgroundUpdateChecks.app)void appUpdates.checkDaily();
     if(prefs.refreshCatalogOnStart.services)void serviceBoot.then(()=>{for(const id of ['qoder','workbuddy'])void modelServices.refreshModels(id).catch(()=>{});});

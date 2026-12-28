@@ -1,3 +1,4 @@
+import {directSource} from './compatible-sources.mjs';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {join,resolve,dirname} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -51,22 +52,37 @@ export function workbuddyAccountError(error){
 }
 
 export class ProviderService extends EventEmitter {
-  constructor(store,node,{components=null,workerScript=join(ROOT,'app/services/provider-worker.mjs'),cwd=ROOT,loginBackoffDir=join(components?.userData??store.root,'providers','login-backoff')}={}){super();this.store=store;this.node=node;Object.assign(this,{components,workerScript,cwd,loginBackoffDir});this.workers=new Map();this.refreshing=new Map();this.accounting=new Map();this.searchActive=0;this.searchWaiting=[];this.closed=false;}
+  constructor(store,node,{components=null,compatible=null,workerScript=join(ROOT,'app/services/provider-worker.mjs'),cwd=ROOT,loginBackoffDir=join(components?.userData??store.root,'providers','login-backoff')}={}){super();this.compatible=compatible;this.store=store;this.node=node;Object.assign(this,{components,workerScript,cwd,loginBackoffDir});this.workers=new Map();this.refreshing=new Map();this.accounting=new Map();this.searchActive=0;this.searchWaiting=[];this.closed=false;}
   searchSlot(signal){
     signal?.throwIfAborted();return new Promise((resolve,reject)=>{const entry={cancel:error=>{this.searchWaiting=this.searchWaiting.filter(item=>item!==entry);signal?.removeEventListener('abort',abort);reject(error);},take:()=>{signal?.removeEventListener('abort',abort);if(this.closed||signal?.aborted){reject(signal?.reason??new Error('模型来源已关闭'));return;}this.searchActive++;let released=false;resolve(()=>{if(released)return;released=true;this.searchActive--;this.searchWaiting.shift()?.take();});}},abort=()=>entry.cancel(signal.reason);if(this.searchActive<2)entry.take();else{this.searchWaiting.push(entry);signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();}});
   }
-  async init(){if(this.components)for(const {id}of SOURCE_DEFINITIONS)await this.componentReady(id);return this;}
+  async init(){
+    if(this.components)for(const {id}of SOURCE_DEFINITIONS)await this.componentReady(id);
+    // Older cached directories offered free models on every runtime.
+    const free=m=>m.source==='opencode'&&m.tier==='free'&&m.boundRuntime!=='opencode';
+    if(this.compatible&&this.store.state.catalog?.opencode?.models?.some(free)){
+      await this.store.mutate(state=>{for(const model of state.catalog.opencode.models.filter(free))model.boundRuntime='opencode';});
+    }
+    return this;
+  }
   async componentReady(source){if(!this.components)return true;try{await this.components.environment(source);return true;}catch{await this.store.mutate(s=>{s.catalog[source]={status:'needs-component',models:[],error:componentRequired(source).message,checkedAt:new Date().toISOString()};});return false;}}
   // A background refresh (the periodic re-read behind the balance) shows no loading
   // state and, when it fails, leaves the listed catalog and its status untouched.
-  refresh(source,{background=false}={}){if(this.closed)return Promise.reject(new Error('Model source service closed'));if(!['qoder','workbuddy'].includes(source))return Promise.reject(new Error('Unknown model source'));if(this.refreshing.has(source))return this.refreshing.get(source);const task=this.refreshOne(source,{background}).finally(()=>{if(this.refreshing.get(source)===task)this.refreshing.delete(source);});this.refreshing.set(source,task);return task;}
+  refresh(source,{background=false}={}){if(this.closed)return Promise.reject(new Error('Model source service closed'));if(!['qoder','workbuddy'].includes(source)&&!(this.compatible&&directSource(source)))return Promise.reject(new Error('Unknown model source'));if(this.refreshing.has(source))return this.refreshing.get(source);const task=this.refreshOne(source,{background}).finally(()=>{if(this.refreshing.get(source)===task)this.refreshing.delete(source);});this.refreshing.set(source,task);return task;}
   async refreshOne(source,{background=false}={}){
-    if(!await this.componentReady(source))return [];
+    if(!directSource(source)&&!await this.componentReady(source))return [];
     const prior=this.store.state.catalog[source],entry={status:'loading',checkedAt:new Date().toISOString(),models:prior?.models??[],...(prior?.account?{account:prior.account}:{})};if(!background)await this.store.mutate(s=>{s.catalog[source]=entry;});
     const dir=join(this.store.root,'providers',source);await mkdir(dir,{recursive:true});
     let readStartedAt=new Date().toISOString();
     try{
       readStartedAt=new Date().toISOString();
+      if(directSource(source)){
+        const models=await this.compatible.catalog(source);
+        if(!models.length)throw new Error('未读取到支持聊天的模型，请检查模型源配置');
+        await this.store.mutate(s=>{s.catalog[source]={status:'ready',checkedAt:new Date().toISOString(),models,...source==='opencode'&&this.compatible.warning?{warning:this.compatible.warning}:{}};});
+        const diff=catalogDiff(entry.models,models);if(diff)this.emit('catalog-diff',{source,...diff});
+        return models;
+      }
       const result=await this.runWorker(source,'catalog',{},90000),normalize=source==='qoder'?normalizeQoder:normalizeWorkbuddy,fetchedAt=new Date().toISOString();
       const models=result.models.map(raw=>normalize(raw,fetchedAt)).filter(Boolean);if(!models.length)throw new Error('模型源返回了空目录');
       // The same worker session already read the balance; a failure there only

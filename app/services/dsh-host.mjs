@@ -61,7 +61,7 @@ export class DshHost extends EventEmitter {
     if(typeof sessionId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(sessionId))throw new Error('Invalid DSH application session');
     const id=`agentworkbench-${model.source}-${sessionId}`,apiKeyEnv=`AWB_${model.source.toUpperCase()}_KEY`;
     await this.rpc('credentials/set',{ref:apiKeyEnv,value:endpoint.key});
-    const configured={id:variant.id,name:model.name,contextWindow:variant.contextWindow??32768,maxTokens:variant.maxTokens,input:['text',...(model.images===true?['image']:[])],reasoningEfforts:dshEfforts(variant.efforts)};
+    const configured={id:variant.id,name:model.name,contextWindow:variant.contextWindow??32768,maxTokens:variant.maxTokens,input:['text',...(model.images===true?['image']:[])],reasoningEfforts:variant.efforts.length?dshEfforts(variant.efforts):false};
     const provider={displayName:`Bridge++ · ${model.source}`,apiKeyEnv,api:'openai-completions',baseURL:endpoint.baseURL,compat:{supportsDeveloperRole:false,supportsUsageInStreaming:true,maxTokensField:'max_tokens',supportsReasoningEffort:true},models:[configured]};
     await this.rpc('settings/mutate',{ns:'llm-pi-ai',expectedRevision:row.revision,ops:[{op:'set',path:['providers',id],value:provider}]});return id;
   }

@@ -1,11 +1,12 @@
 import {mkdir,writeFile,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
+import {compatibleDesktopQA} from './compatible-desktop-qa.mjs';
 import {runRegression} from './desktop-regression.mjs';
 import {catalogModel,desktopDriver,preferredNativeModel,recordBranch} from './desktop-qa-support.mjs';
 import {unusableReason} from '../app/ui/setup.js';
 
-const runtimeIds=['antigravity','claude','codex','dsh','kimi'];
+const runtimeIds=['antigravity','claude','codex','dsh','kimi','opencode','pi'];
 const ready=runtime=>runtime?.status==='ready';
 const modelSelector=(attribute,key)=>`[${attribute}=${JSON.stringify(key)}]`;
 
@@ -218,7 +219,15 @@ export async function run({window,methods,store,withCommandResponses,withService
       await click('[data-settings-tab="sources"]');
       await until(async()=>await js('document.querySelectorAll("#model-rows [data-use-model]").length')===keys.length,'catalog rows');
       assert.deepEqual((await js('[...document.querySelectorAll("#model-rows [data-use-model]")].map(el=>el.dataset.useModel)')).sort(),keys);
-      assert.equal(await js('document.querySelectorAll(".source-card").length'),3);
+      assert.equal(await js('document.querySelectorAll(".source-card").length'),5);
+      for(const id of ['opencode','openai']){
+        await click('[data-configure-source="'+id+'"]');
+        assert.equal(await js('document.querySelector("#source-secret").type'),'password');
+        assert.equal(await js('document.querySelector("#source-secret").value'),'');
+        if(id==='openai')assert.ok(await exists('#source-url'));
+        await capture('02-'+id);
+        await click('#modal-cancel');
+      }
       if(!keys.length)assert.ok(await exists('#model-rows .table-empty'));
       await capture('02-model-catalog');
       return {probeFound:probe!==null};
@@ -232,6 +241,9 @@ export async function run({window,methods,store,withCommandResponses,withService
       const cards=await js('[...document.querySelectorAll(".runtime-card .rt-tile")].map(el=>el.classList[1].slice(3))');
       assert.deepEqual(cards.sort(),runtimeIds);
       await capture('03-runtimes');
+      await js('document.querySelector(".runtime-card .rt-opencode").closest("article").scrollIntoView({block:"center"})');
+      await new Promise(resolve=>setTimeout(resolve,350));
+      await capture('03-opencode-pi');
       await click('#close-settings');
       await click('[data-rtab="files"]');
       assert.ok(await exists('#tree, #rp-body .pane-empty'));
@@ -252,6 +264,7 @@ export async function run({window,methods,store,withCommandResponses,withService
       await methods['preference:theme']({theme});
     });
     await runRegression({driver,methods,store,capture,branch,runtimes,withCommandResponses,withServiceClipboard});
+    await branch('compatibleSourcesAndRuntimes',()=>compatibleDesktopQA({driver,methods,store,runtimes,capture}));
     await branch('permissionsIPC',()=>checkPermissions({driver,branch}));
     assert.equal(report.rendererErrors.length,0,report.rendererErrors.join('\n'));
     report.passed=true;

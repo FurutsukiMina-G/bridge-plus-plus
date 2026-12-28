@@ -18695,10 +18695,10 @@ function toolFilePath(args) {
 
 // app/ui/setup.js
 var esc5 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-var tiles = { dsh: "DS", kimi: "Ki", codex: "Cx", antigravity: "AG", claude: "CC" };
+var tiles = { dsh: "DS", kimi: "Ki", codex: "Cx", antigravity: "AG", claude: "CC", opencode: "OC", pi: "Pi" };
 var tile = (r) => `<span class="rt-tile rt-${esc5(r?.id ?? "none")}">${esc5(tiles[r?.id] ?? "?")}</span>`;
 var usable = (r) => !!r && (r.status ? r.status === "ready" : !!r.installed);
-var permissionWarnings = { dsh: {
+var permissionWarnings = { pi: { auto: { title: "\u5141\u8BB8 Pi \u81EA\u52A8\u6267\u884C\u5DE5\u5177\uFF1F", text: "Pi \u5C06\u76F4\u63A5\u8BFB\u5199\u6587\u4EF6\u548C\u6267\u884C\u547D\u4EE4\uFF0C\u6CA1\u6709\u989D\u5916\u6C99\u7BB1\u3002", confirm: "\u5141\u8BB8\u81EA\u52A8\u6267\u884C" } }, opencode: { auto: { title: "\u5141\u8BB8 OpenCode \u81EA\u52A8\u6267\u884C\u5DE5\u5177\uFF1F", text: "OpenCode \u5C06\u76F4\u63A5\u6267\u884C\u5DE5\u5177\uFF0C\u5305\u62EC\u7F16\u8F91\u6587\u4EF6\u548C\u8FD0\u884C\u547D\u4EE4\u3002", confirm: "\u5141\u8BB8\u81EA\u52A8\u6267\u884C" } }, dsh: {
   auto: { title: "\u786E\u8BA4\u542F\u7528\u5B8C\u5168\u6743\u9650\uFF1F", text: "\u8FD9\u4E00\u6863\u6CA1\u6709\u6C99\u7BB1\uFF0C\u4E5F\u4E0D\u518D\u8BE2\u95EE\uFF1AAgent \u53EF\u4EE5\u76F4\u63A5\u6539\u6587\u4EF6\u3001\u8FD0\u884C\u5916\u90E8\u547D\u4EE4\uFF0C\u5305\u62EC\u654F\u611F\u64CD\u4F5C\u3002\u53EA\u5728\u4F60\u4FE1\u4EFB\u5F53\u524D\u4EFB\u52A1\u65F6\u4F7F\u7528\u3002", confirm: "\u542F\u7528\u5B8C\u5168\u6743\u9650" },
   "auto-review": { title: "\u786E\u8BA4\u542F\u7528\u81EA\u52A8\u5BA1\u67E5\uFF1F", text: "\u8FD9\u4E00\u6863\u6CA1\u6709\u6C99\u7BB1\u3002\u6BCF\u6B21\u5DE5\u5177\u8C03\u7528\u524D\u7531\u5F53\u524D\u6A21\u578B\u5BA1\u67E5\uFF0C\u5BA1\u67E5\u62D2\u7EDD\u7684\u8C03\u7528\u518D\u7531\u4F60\u51B3\u5B9A\u3002\u8FD9\u662F DSH \u7684\u5B9E\u9A8C\u529F\u80FD\uFF0C\u53EF\u80FD\u8BEF\u653E\u884C\u6216\u8BEF\u62D2\u7EDD\uFF0C\u4E5F\u4F1A\u591A\u6D88\u8017 token\u3002", confirm: "\u542F\u7528\u81EA\u52A8\u5BA1\u67E5" }
 }, claude: {
@@ -18715,8 +18715,8 @@ function unusableReason(r) {
   return { missing: `${r.name} \u5C1A\u672A\u5B89\u88C5`, "needs-setup": `${r.name} \u8FD8\u9700\u8981\u5B8C\u6210\u8BBE\u7F6E`, error: `${r.name} \u68C0\u6D4B\u5931\u8D25` }[statusOf(r)] ?? "";
 }
 var networkNotes = { codex: "\u9700\u8981\u80FD\u8BBF\u95EE OpenAI \u7684\u7F51\u7EDC\u4E0E\u8D26\u53F7", antigravity: "\u9700\u8981\u80FD\u8BBF\u95EE Google \u7684\u7F51\u7EDC\u4E0E\u8D26\u53F7", claude: "\u7531 Bridge++ \u4ECE npm \u4ED3\u5E93\u4E0B\u8F7D\u5B89\u88C5\uFF08\u7EA6 345 MB\uFF09\uFF0C\u4E0D\u9700\u8981 Anthropic \u8D26\u53F7" };
-var executorOnly = /* @__PURE__ */ new Set(["claude"]);
-var isolationNotes = { claude: "\u72EC\u7ACB\u7684\u914D\u7F6E\u76EE\u5F55\uFF0C\u4E0D\u767B\u5F55\u3001\u4E0D\u5E26\u4EFB\u4F55 Anthropic \u51ED\u636E\uFF1B\u53EA\u8FDE Bridge++ \u672C\u5730\u7F51\u5173\uFF0C\u7528 Qoder CN / WorkBuddy \u6A21\u578B\u3002\u4E0D\u8BFB\u5199\u672C\u673A Claude \u684C\u9762\u7248\u7684\u6570\u636E\u3002" };
+var executorOnly = /* @__PURE__ */ new Set(["claude", "opencode", "pi"]);
+var isolationNotes = { claude: "\u72EC\u7ACB\u7684\u914D\u7F6E\u76EE\u5F55\uFF0C\u4E0D\u767B\u5F55\u3001\u4E0D\u5E26\u4EFB\u4F55 Anthropic \u51ED\u636E\uFF1B\u53EA\u8FDE Bridge++ \u672C\u5730\u7F51\u5173\uFF0C\u4F7F\u7528\u6240\u9009\u6A21\u578B\u6E90\u3002\u4E0D\u8BFB\u5199\u672C\u673A Claude \u684C\u9762\u7248\u7684\u6570\u636E\u3002" };
 var kindNames2 = { managed: "\u7531 Bridge++ \u7BA1\u7406", bundled: "\u968F Bridge++ \u9644\u5E26", system: "\u7CFB\u7EDF\u5B89\u88C5" };
 var jobVerbs = { install: "\u5B89\u88C5", update: "\u66F4\u65B0" };
 var ago = (date) => {
@@ -18759,7 +18759,7 @@ function environmentActions(env, r, { canOpenNative }) {
   else if (!busy2 && a3.update && !a3.check && usable(r)) list.push(`<button class="btn sm" data-env-update="${esc5(r.id)}">${icon("download")}\u8FD0\u884C\u5B98\u65B9\u66F4\u65B0</button>`);
   if (!busy2 && a3.check) list.push(`<button class="btn sm" data-env-check="${esc5(r.id)}">${icon("refresh")}\u68C0\u67E5\u66F4\u65B0</button>`);
   if (env?.page) list.push(`<button class="btn sm" data-env-page="${esc5(r.id)}">${icon("external")}\u5B98\u65B9\u9875\u9762</button>`);
-  list.push(`<button class="btn sm" data-configure-runtime="${esc5(r.id)}">\u6307\u5B9A\u8DEF\u5F84</button>`);
+  if (!["pi", "opencode", "claude"].includes(r.id)) list.push(`<button class="btn sm" data-configure-runtime="${esc5(r.id)}">\u6307\u5B9A\u8DEF\u5F84</button>`);
   if (usable(r)) list.push(`${executorOnly.has(r.id) ? "" : `<button class="btn sm" data-open-runtime="${esc5(r.id)}" ${canOpenNative ? "" : "disabled"}>${icon("external")}\u539F\u751F\u7A0B\u5E8F</button>`}<button class="link-btn" data-use-runtime="${esc5(r.id)}">\u7528\u4E8E\u65B0\u4F1A\u8BDD</button>`);
   return `<div class="card-actions">${list.join("")}</div>`;
 }
@@ -18776,7 +18776,7 @@ function environmentCardHtml(r, env, { permissions = "", canOpenNative = false }
     ${scanning ? "" : environmentActions(env, r, { canOpenNative })}</article>`;
 }
 var serviceStates = { running: "\u8FD0\u884C\u4E2D", stopped: "\u5DF2\u505C\u6B62", starting: "\u6B63\u5728\u542F\u52A8", error: "\u51FA\u9519", checking: "\u6B63\u5728\u6838\u5B9E", unavailable: "\u4E0D\u53EF\u7528", crashed: "\u5DF2\u5F02\u5E38\u9000\u51FA" };
-var sourceLogos = { qoder: "Q", workbuddy: "W" };
+var sourceLogos = { qoder: "Q", workbuddy: "W", opencode: "OC", openai: "AI" };
 var profileNames = { dsh: "DeepSeek Harness", kimi: "Kimi Code", codex: "Codex CLI" };
 function serviceStatus(s) {
   const busyPort = s.error?.code === "port_in_use" || !!s.portOwner;
@@ -18857,7 +18857,7 @@ function guideEnvRow(r, env) {
   const sub2 = status === "ready" ? r.description : busy2 ? "" : r.checking ? r.description : unusableReason(r) + (networkNotes[r.id] ? ` \xB7 ${networkNotes[r.id]}` : "");
   return `<div class="guide-row">${tile(r)}<span class="guide-main"><span class="guide-name">${esc5(r.name)}${recommended.has(r.id) ? '<span class="mi-tag">\u63A8\u8350</span>' : ""}</span><span class="guide-sub">${esc5(sub2)}</span>${env?.job?.state === "failed" ? `<span class="guide-error">${esc5(env.job.message ?? "\u5931\u8D25")}</span>` : ""}</span>${side}</div>`;
 }
-var sourceTitles = { qoder: "Qoder CN", workbuddy: "WorkBuddy", antigravity: "Antigravity \xB7 Gemini" };
+var sourceTitles = { qoder: "Qoder CN", workbuddy: "WorkBuddy", opencode: "OpenCode", openai: "OpenAI \u517C\u5BB9 API", antigravity: "Antigravity \xB7 Gemini" };
 var loginProblem = (catalog) => [catalog?.errorDetails, catalog?.account?.errorDetails].find((d) => d?.code === "login_required") ?? null;
 function sourceState(catalog, component) {
   if (running(component?.job)) return { key: "working", label: "\u6B63\u5728\u4E0B\u8F7D\u7EC4\u4EF6" };
@@ -18884,8 +18884,9 @@ function sourceCardHtml(id, description, c, component) {
   const status = { ready: "ready", error: "error", component: "warn", working: "loading", loading: "loading" }[now.key] ?? "none";
   const count2 = c?.models?.filter((m) => m.enabled).length;
   const actions = working ? `<button class="btn sm" data-source-cancel="${esc5(id)}">${icon("close")}\u53D6\u6D88</button>` : now.key === "component" ? `${sourceInstallButton(id)}${sourcePageButton(id, component)}` : `<button class="btn sm" data-refresh-source="${esc5(id)}" ${loading ? "disabled" : ""}>${icon("refresh")}${loading ? "\u8BFB\u53D6\u4E2D" : "\u5237\u65B0\u76EE\u5F55"}</button>${now.key === "error" ? sourcePageButton(id, component) : ""}`;
+  const configure = ["opencode", "openai"].includes(id) ? `<button class="btn sm" data-configure-source="${id}">\u914D\u7F6E</button>` : "";
   const detail = component ? `<span class="source-package mono" title="\u4E0B\u8F7D\u5230\u672C\u673A\u7684\u7EC4\u4EF6">${esc5(component.package)} ${esc5(component.installedVersion ?? component.version)}</span>` : "";
-  return `<article class="source-card"><div class="card-top"><span class="source-logo ${esc5(id)}">${sourceLogos[id] ?? "G"}</span><span class="card-status ${status}">${working || loading ? '<span class="spinner"></span>' : '<span class="status-dot"></span>'}${now.label}</span></div><h3>${esc5(sourceTitles[id] ?? id)}</h3><p>${esc5(description)}</p>${now.key === "component" || now.key === "error" ? `<p class="source-hint">${esc5(component?.signIn ?? "")}</p>` : ""}${detail}${component?.status === "error" && component.error ? `<div class="error-box">${esc5(component.error)}</div>` : ""}${now.key === "error" && (loginProblem(c)?.message ?? c?.error) ? `<div class="error-box">${esc5(loginProblem(c)?.message ?? c.error)}</div>` : ""}${jobHtml(component?.job)}<div class="card-foot"><span><b>${count2 ?? "\u2014"}</b> \u4E2A\u53EF\u7528\u6A21\u578B${c?.checkedAt ? ` \xB7 ${ago(c.checkedAt)}` : ""}</span><span class="source-actions">${actions}</span></div></article>`;
+  return `<article class="source-card"><div class="card-top"><span class="source-logo ${esc5(id)}">${sourceLogos[id] ?? "G"}</span><span class="card-status ${status}">${working || loading ? '<span class="spinner"></span>' : '<span class="status-dot"></span>'}${now.label}</span></div><h3>${esc5(sourceTitles[id] ?? id)}</h3><p>${esc5(description)}</p>${now.key === "component" || now.key === "error" ? `<p class="source-hint">${esc5(component?.signIn ?? "")}</p>` : ""}${detail}${component?.status === "error" && component.error ? `<div class="error-box">${esc5(component.error)}</div>` : ""}${now.key === "error" && (loginProblem(c)?.message ?? c?.error) ? `<div class="error-box">${esc5(loginProblem(c)?.message ?? c.error)}</div>` : ""}${jobHtml(component?.job)}<div class="card-foot"><span><b>${count2 ?? "\u2014"}</b> \u4E2A\u53EF\u7528\u6A21\u578B${c?.checkedAt ? ` \xB7 ${ago(c.checkedAt)}` : ""}</span><span class="source-actions">${configure}${actions}</span></div></article>`;
 }
 function onboardingHtml(snap) {
   const envs = new Map((snap.environments ?? []).map((e) => [e.id, e]));
@@ -18985,6 +18986,8 @@ var tools = {
   claude: { ...common, Bash: "cmd", PowerShell: "cmd" },
   kimi: { ...common, ReadFile: "read", WriteFile: "write", StrReplaceFile: "edit", Shell: "cmd", SetTodoList: "plan" },
   codex: { apply_patch: "edit", update_plan: "plan" },
+  opencode: { read: "read", grep: "search", glob: "search", edit: "edit", write: "write", shell: "cmd", bash: "cmd", todowrite: "plan" },
+  pi: { read: "read", grep: "search", find: "search", edit: "edit", write: "write", bash: "cmd" },
   dsh: { read: "read", grep: "search", glob: "search", edit: "edit", write: "write", pwsh: "cmd", todo: "plan", todo_write: "plan", todowrite: "plan" }
 };
 
@@ -18993,10 +18996,10 @@ var object = (value) => value && typeof value === "object" && !Array.isArray(val
 var bool = (value, fallback) => typeof value === "boolean" ? value : fallback;
 var DEFAULT_STARTUP_PREFERENCES = Object.freeze({
   requestEconomy: ECONOMY_DEFAULTS,
-  refreshCatalogOnStart: Object.freeze({ qoder: false, workbuddy: false, antigravity: false, services: false }),
+  refreshCatalogOnStart: Object.freeze({ qoder: false, workbuddy: false, antigravity: false, opencode: false, openai: false, services: false }),
   checkEnvironmentsOnStart: false,
   backgroundUpdateChecks: Object.freeze({ app: true, environments: true }),
-  keepWarmRuntimes: Object.freeze({ dsh: false, claude: false, codex: false, kimi: false }),
+  keepWarmRuntimes: Object.freeze({ dsh: false, claude: false, codex: false, kimi: false, opencode: false, pi: false }),
   keepWarmWorkers: Object.freeze({ qoder: false, workbuddy: false }),
   prewarmSources: Object.freeze({ qoder: false, workbuddy: false })
 });
@@ -19004,19 +19007,19 @@ var STARTUP_PRESETS = Object.freeze({
   cold: DEFAULT_STARTUP_PREFERENCES,
   balanced: Object.freeze({
     requestEconomy: ECONOMY_DEFAULTS,
-    refreshCatalogOnStart: Object.freeze({ qoder: false, workbuddy: false, antigravity: false, services: false }),
+    refreshCatalogOnStart: Object.freeze({ qoder: false, workbuddy: false, antigravity: false, opencode: false, openai: false, services: false }),
     checkEnvironmentsOnStart: false,
     backgroundUpdateChecks: Object.freeze({ app: true, environments: true }),
-    keepWarmRuntimes: Object.freeze({ dsh: true, claude: true, codex: true, kimi: true }),
+    keepWarmRuntimes: Object.freeze({ dsh: true, claude: true, codex: true, kimi: true, opencode: true, pi: true }),
     keepWarmWorkers: Object.freeze({ qoder: true, workbuddy: true }),
     prewarmSources: Object.freeze({ qoder: false, workbuddy: false })
   }),
   warm: Object.freeze({
     requestEconomy: ECONOMY_DEFAULTS,
-    refreshCatalogOnStart: Object.freeze({ qoder: true, workbuddy: true, antigravity: true, services: true }),
+    refreshCatalogOnStart: Object.freeze({ qoder: true, workbuddy: true, antigravity: true, opencode: true, openai: true, services: true }),
     checkEnvironmentsOnStart: true,
     backgroundUpdateChecks: Object.freeze({ app: true, environments: true }),
-    keepWarmRuntimes: Object.freeze({ dsh: true, claude: true, codex: true, kimi: true }),
+    keepWarmRuntimes: Object.freeze({ dsh: true, claude: true, codex: true, kimi: true, opencode: true, pi: true }),
     keepWarmWorkers: Object.freeze({ qoder: true, workbuddy: true }),
     prewarmSources: Object.freeze({ qoder: true, workbuddy: true })
   })
@@ -19034,6 +19037,8 @@ function normalizeStartupPreferences(value) {
       qoder: bool(refresh.qoder, DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.qoder),
       workbuddy: bool(refresh.workbuddy, DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.workbuddy),
       antigravity: bool(refresh.antigravity, DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.antigravity),
+      opencode: bool(refresh.opencode, DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.opencode),
+      openai: bool(refresh.openai, DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.openai),
       services: bool(refresh.services, DEFAULT_STARTUP_PREFERENCES.refreshCatalogOnStart.services)
     },
     checkEnvironmentsOnStart: bool(raw.checkEnvironmentsOnStart, DEFAULT_STARTUP_PREFERENCES.checkEnvironmentsOnStart),
@@ -19045,6 +19050,8 @@ function normalizeStartupPreferences(value) {
       dsh: bool(runtimes.dsh, DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.dsh),
       claude: bool(runtimes.claude, DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.claude),
       codex: bool(runtimes.codex, DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.codex),
+      opencode: bool(runtimes.opencode, DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.opencode),
+      pi: bool(runtimes.pi, DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.pi),
       kimi: bool(runtimes.kimi, DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.kimi)
     },
     keepWarmWorkers: {
@@ -19058,9 +19065,9 @@ function normalizeStartupPreferences(value) {
   };
 }
 var GROUPS = {
-  refreshCatalogOnStart: ["qoder", "workbuddy", "antigravity", "services"],
+  refreshCatalogOnStart: ["qoder", "workbuddy", "antigravity", "opencode", "openai", "services"],
   backgroundUpdateChecks: ["app", "environments"],
-  keepWarmRuntimes: ["dsh", "claude", "codex", "kimi"],
+  keepWarmRuntimes: ["dsh", "claude", "codex", "kimi", "opencode", "pi"],
   keepWarmWorkers: ["qoder", "workbuddy"],
   prewarmSources: ["qoder", "workbuddy"]
 };
@@ -19082,6 +19089,8 @@ var SECTIONS = [
       { path: "refreshCatalogOnStart.qoder", title: "\u542F\u52A8\u65F6\u81EA\u52A8\u5237\u65B0 Qoder CN \u6A21\u578B\u76EE\u5F55", desc: "\u5173\u95ED\u65F6\u6CBF\u7528\u4E0A\u6B21\u7684\u6A21\u578B\u5217\u8868\uFF0C\u6253\u5F00\u8F6F\u4EF6\u4E0D\u542F\u52A8 Qoder \u8FDB\u7A0B\uFF1B\u9700\u8981\u65F6\u5728\u300C\u6A21\u578B\u6E90\u300D\u624B\u52A8\u5237\u65B0\u3002" },
       { path: "refreshCatalogOnStart.workbuddy", title: "\u542F\u52A8\u65F6\u81EA\u52A8\u5237\u65B0 WorkBuddy \u6A21\u578B\u76EE\u5F55", desc: "\u5173\u95ED\u65F6\u6CBF\u7528\u4E0A\u6B21\u7684\u6A21\u578B\u5217\u8868\uFF0C\u6253\u5F00\u8F6F\u4EF6\u4E0D\u542F\u52A8 WorkBuddy \u8FDB\u7A0B\uFF1B\u9700\u8981\u65F6\u5728\u300C\u6A21\u578B\u6E90\u300D\u624B\u52A8\u5237\u65B0\u3002" },
       { path: "refreshCatalogOnStart.antigravity", title: "\u542F\u52A8\u65F6\u81EA\u52A8\u5237\u65B0 Antigravity \u6A21\u578B\u76EE\u5F55", desc: "\u5173\u95ED\u65F6\u6CBF\u7528\u4E0A\u6B21\u7684 Gemini \u6A21\u578B\u5217\u8868\uFF0C\u6253\u5F00\u8F6F\u4EF6\u4E0D\u8C03\u7528 agy CLI\u3002" },
+      { path: "refreshCatalogOnStart.opencode", title: "\u542F\u52A8\u65F6\u81EA\u52A8\u5237\u65B0 OpenCode \u6A21\u578B\u76EE\u5F55", desc: "\u8BFB\u53D6 Go \u548C\u514D\u8D39\u6A21\u578B\u76EE\u5F55\uFF0C\u5173\u95ED\u65F6\u6CBF\u7528\u4E0A\u6B21\u7684\u5217\u8868\u3002" },
+      { path: "refreshCatalogOnStart.openai", title: "\u542F\u52A8\u65F6\u81EA\u52A8\u5237\u65B0 OpenAI \u517C\u5BB9 API \u76EE\u5F55", desc: "\u4EC5\u5728\u914D\u7F6E\u4E86\u63A5\u53E3\u5730\u5740\u540E\u5237\u65B0\u3002\u624B\u52A8\u6307\u5B9A\u6A21\u578B ID \u65F6\u4E0D\u8BF7\u6C42\u76EE\u5F55\u3002" },
       { path: "refreshCatalogOnStart.services", title: "\u542F\u52A8\u65F6\u540C\u6B65\u5237\u65B0\u72EC\u7ACB\u5BF9\u5916\u63A5\u53E3\u76EE\u5F55", desc: "\u5173\u95ED\u65F6\u6253\u5F00\u8F6F\u4EF6\u4E0D\u8BA9\u4E24\u4E2A\u5BF9\u5916\u6A21\u578B\u670D\u52A1\uFF088646 / 8647\uFF09\u91CD\u65B0\u62C9\u53D6\u76EE\u5F55\uFF1B\u5B83\u4EEC\u6709\u8BF7\u6C42\u65F6\u6BCF 15 \u5206\u949F\u81EA\u5DF1\u5237\u65B0\u4E00\u6B21\u3002" },
       { path: "backgroundUpdateChecks.environments", title: "\u542F\u52A8\u65F6\u9759\u9ED8\u68C0\u67E5\u5F00\u53D1\u73AF\u5883\u66F4\u65B0", desc: "\u6BCF\u5929\u7B2C\u4E00\u6B21\u6253\u5F00\u65F6\u68C0\u67E5 DSH\u3001Kimi\u3001Claude Code \u6709\u6CA1\u6709\u65B0\u7248\u672C\uFF1B\u5173\u95ED\u540E\u53EF\u5230\u300C\u8FD0\u884C\u73AF\u5883\u300D\u624B\u52A8\u68C0\u67E5\u3002" },
       { path: "backgroundUpdateChecks.app", title: "\u542F\u52A8\u65F6\u9759\u9ED8\u68C0\u67E5 Bridge++ \u66F4\u65B0", desc: "\u6BCF\u5929\u7B2C\u4E00\u6B21\u6253\u5F00\u65F6\u68C0\u67E5 Bridge++ \u6709\u6CA1\u6709\u65B0\u7248\u672C\uFF0C\u53EA\u8BFB\u4E00\u6B21\u53D1\u5E03\u4FE1\u606F\u3002" }
@@ -19094,6 +19103,8 @@ var SECTIONS = [
       { path: "keepWarmRuntimes.dsh", title: "DeepSeek Harness (DSH) \u5BBF\u4E3B\u5E38\u9A7B", desc: "\u5173\u95ED\u65F6\uFF0C\u6240\u6709 DSH \u4F1A\u8BDD\u548C\u5B8C\u6574\u754C\u9762\u7A97\u53E3\u90FD\u7A7A\u95F2\u7EA6 5 \u5206\u949F\u540E\u9000\u51FA DSH \u5BBF\u4E3B\u8FDB\u7A0B\uFF0C\u91CA\u653E\u5B83\u5360\u7684\u51E0\u767E MB \u5185\u5B58\u3002" },
       { path: "keepWarmRuntimes.claude", title: "Claude Code \u4F1A\u8BDD\u8FDB\u7A0B\u5E38\u9A7B", desc: "\u5173\u95ED\u65F6\u7A7A\u95F2\u7EA6 5 \u5206\u949F\u540E\u9000\u51FA Claude Code \u8FDB\u7A0B\uFF0C\u4E0B\u6B21\u53D1\u6D88\u606F\u81EA\u52A8\u6062\u590D\u539F\u4F1A\u8BDD\u3002" },
       { path: "keepWarmRuntimes.codex", title: "Codex\uFF08\u7B2C\u4E09\u65B9\u6A21\u578B\uFF09\u670D\u52A1\u5E38\u9A7B", desc: "\u5173\u95ED\u65F6\u7A7A\u95F2\u7EA6 5 \u5206\u949F\u540E\u9000\u51FA Codex app-server \u8FDB\u7A0B\uFF1B\u539F\u751F Codex \u672C\u6765\u5C31\u662F\u6BCF\u8F6E\u5355\u72EC\u542F\u52A8\u3002" },
+      { path: "keepWarmRuntimes.opencode", title: "OpenCode ACP \u8FDB\u7A0B\u5E38\u9A7B", desc: "\u4FDD\u7559\u7A7A\u95F2\u7684 OpenCode \u4F1A\u8BDD\u8FDB\u7A0B\uFF0C\u51CF\u5C11\u4E0B\u4E00\u8F6E\u7684\u542F\u52A8\u65F6\u95F4\u3002" },
+      { path: "keepWarmRuntimes.pi", title: "Pi RPC \u8FDB\u7A0B\u5E38\u9A7B", desc: "\u4FDD\u7559\u7A7A\u95F2\u7684 Pi \u4F1A\u8BDD\u8FDB\u7A0B\uFF0C\u51CF\u5C11\u4E0B\u4E00\u8F6E\u7684\u542F\u52A8\u65F6\u95F4\u3002" },
       { path: "keepWarmRuntimes.kimi", title: "Kimi Code ACP \u8FDB\u7A0B\u5E38\u9A7B", desc: "\u5173\u95ED\u65F6\u7A7A\u95F2\u7EA6 5 \u5206\u949F\u540E\u9000\u51FA Kimi ACP \u8FDB\u7A0B\uFF0C\u4E0B\u6B21\u53D1\u6D88\u606F\u81EA\u52A8\u6062\u590D\u539F\u4F1A\u8BDD\u3002" }
     ],
     note: "Antigravity CLI \u6BCF\u8F6E\u5355\u72EC\u542F\u52A8\uFF0C\u8FD9\u4E00\u8F6E\u7ED3\u675F\u5C31\u9000\u51FA\uFF0C\u4E0D\u4F1A\u5E38\u9A7B\u3002"
@@ -19795,10 +19806,10 @@ function effErrorMessage(error, context = "") {
 var $2 = (selector) => document.querySelector(selector);
 var esc8 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 var labels = { idle: "\u51C6\u5907\u5C31\u7EEA", starting: "\u6B63\u5728\u8FDE\u63A5", running: "\u8FD0\u884C\u4E2D", waiting: "\u7B49\u5F85\u6388\u6743", completed: "\u5DF2\u5B8C\u6210", failed: "\u8FD0\u884C\u5931\u8D25", interrupted: "\u5DF2\u4E2D\u65AD", paused: "\u5DF2\u6682\u505C" };
-var sourceNames = { qoder: "Qoder CN", workbuddy: "WorkBuddy", antigravity: "Antigravity \xB7 Gemini" };
-var tiles2 = { dsh: "DS", kimi: "Ki", codex: "Cx", antigravity: "AG", claude: "CC" };
-var gatewayOnly = (runtimeId) => runtimeId === "dsh" || runtimeId === "claude";
-var hasNativeUi = (runtimeId) => runtimeId !== "claude";
+var sourceNames = { qoder: "Qoder CN", workbuddy: "WorkBuddy", opencode: "OpenCode", openai: "OpenAI \u517C\u5BB9 API", antigravity: "Antigravity \xB7 Gemini" };
+var tiles2 = { dsh: "DS", kimi: "Ki", codex: "Cx", antigravity: "AG", claude: "CC", opencode: "OC", pi: "Pi" };
+var gatewayOnly = (runtimeId) => runtimeId === "dsh" || runtimeId === "claude" || runtimeId === "opencode" || runtimeId === "pi";
+var hasNativeUi = (runtimeId) => runtimeId !== "claude" && !["opencode", "pi"].includes(runtimeId);
 var choiceLabels = { approve: "\u5141\u8BB8\u8FD9\u6B21", "approve-session": "\u672C\u4F1A\u8BDD\u59CB\u7EC8\u5141\u8BB8", reject: "\u62D2\u7EDD", "reject-session": "\u672C\u4F1A\u8BDD\u59CB\u7EC8\u62D2\u7EDD" };
 var resolvedLabels = { approve: "\u5DF2\u5141\u8BB8", "approve-session": "\u5DF2\u5141\u8BB8\uFF08\u672C\u4F1A\u8BDD\uFF09", reject: "\u5DF2\u62D2\u7EDD", "reject-session": "\u5DF2\u62D2\u7EDD\uFF08\u672C\u4F1A\u8BDD\uFF09", expired: "\u5DF2\u8FC7\u671F" };
 var busyStates = ["running", "starting", "waiting"];
@@ -19811,6 +19822,7 @@ var state = {
   historyLoading: null,
   runtimeId: "dsh",
   modelKey: null,
+  requireModelSelection: false,
   reasoning: "",
   contextTokens: null,
   contextBudget: null,
@@ -20063,7 +20075,7 @@ function compatible(runtimeId, model) {
   return runtimeId === "antigravity" ? model.source === "antigravity" : model.source !== "antigravity";
 }
 function preferredModel(runtimeId) {
-  const list = models().filter((m) => compatible(runtimeId, m));
+  const list = models().filter((m) => compatible(runtimeId, m) && !["opencode", "openai"].includes(m.source));
   return list.find((m) => /deepseek.*flash/i.test(m.name)) ?? list[0];
 }
 function fallbackModel(runtimeId) {
@@ -20073,6 +20085,7 @@ function fallbackModel(runtimeId) {
   };
   if (remembered === "native" && !gatewayOnly(runtimeId)) return "native";
   if (usable2(remembered)) return remembered;
+  if (/^(opencode|openai):/.test(remembered ?? "")) return null;
   const paired = Object.entries(state.snapshot?.preferences.modelDefaults ?? {}).find(([key, v2]) => v2?.runtimeId === runtimeId && usable2(key));
   if (paired) return paired[0];
   if (runtimeId === "kimi" || runtimeId === "codex") return "native";
@@ -20084,6 +20097,11 @@ function validBudget(model, budget, context) {
 }
 var budgetMax = (model, context) => model?.source === "qoder" && context ? context : model?.contextMaximum ?? null;
 function selectModel(key) {
+  if (key?.startsWith("opencode:free:") && state.runtimeId !== "opencode") {
+    toast("\u514D\u8D39\u6A21\u578B\u4EC5\u9650 OpenCode \u8FD0\u884C\u73AF\u5883\u3002", true);
+    return;
+  }
+  state.requireModelSelection = false;
   state.modelKey = key;
   if (key) {
     ui.models = { ...ui.models, [state.runtimeId]: key };
@@ -20103,7 +20121,7 @@ function selectModel(key) {
   state.nativeModel = model?.boundRuntime ? model.id : "";
   schedulePreflight();
 }
-function selectRuntime(runtimeId) {
+function selectRuntime(runtimeId, { browseFree = false } = {}) {
   if (!usable(runtime(runtimeId))) {
     toast(unusableReason(runtime(runtimeId)) || "\u8FD9\u4E2A\u8FD0\u884C\u73AF\u5883\u6682\u65F6\u4E0D\u80FD\u4F7F\u7528", true);
     return false;
@@ -20112,6 +20130,11 @@ function selectRuntime(runtimeId) {
   ui.runtimeId = runtimeId;
   saveUi();
   const current = state.modelKey;
+  if (browseFree || current?.startsWith("opencode:free:") && runtimeId !== "opencode") {
+    Object.assign(state, { modelKey: null, requireModelSelection: true, reasoning: "", nativeModel: "", contextTokens: null, contextBudget: null });
+    schedulePreflight();
+    return true;
+  }
   if (current === "native" && !gatewayOnly(runtimeId) && (ui.models?.[runtimeId] ?? (runtimeId === "antigravity" ? null : "native")) === "native") {
     selectModel("native");
     return true;
@@ -20191,7 +20214,7 @@ async function snapshot() {
     state.events = [];
     metrics.clear();
   }
-  if (!state.modelKey) {
+  if (!state.modelKey && !state.requireModelSelection) {
     const remembered = runtime(ui.runtimeId);
     state.runtimeId = usable(remembered) ? remembered.id : state.snapshot.runtimes.find(usable)?.id ?? "dsh";
     const key = fallbackModel(state.runtimeId);
@@ -21077,7 +21100,7 @@ function renderBanner() {
       return;
     }
     if (env && !usable(env)) notes.push(env.checking ? `${unusableReason(env)}\u2026` : `${unusableReason(env)}\u3002\u8BF7\u6362\u4E00\u4E2A\u8FD0\u884C\u73AF\u5883\uFF0C\u6216\u5230\u8BBE\u7F6E \u2192 \u8FD0\u884C\u73AF\u5883\u5904\u7406\u3002`);
-    else if (!state.modelKey) notes.push(state.runtimeId === "dsh" ? "DSH \u7EDF\u4E00\u4F1A\u8BDD\u9700\u8981 Qoder CN \u6216 WorkBuddy \u6A21\u578B\u3002\u8BF7\u5728\u8BBE\u7F6E \u2192 \u6A21\u578B\u6E90\u4E0B\u8F7D\u7EC4\u4EF6\u5E76\u767B\u5F55\u3002" : state.runtimeId === "claude" ? "Claude Code \u5728 Bridge++ \u91CC\u53EA\u7528 Qoder CN \u6216 WorkBuddy \u7684\u6A21\u578B\uFF0C\u4E0D\u7528 Claude \u6A21\u578B\u3002\u8BF7\u5728\u8BBE\u7F6E \u2192 \u6A21\u578B\u6E90\u4E0B\u8F7D\u7EC4\u4EF6\u5E76\u767B\u5F55\u3002" : "\u8BF7\u9009\u62E9\u6A21\u578B\u3002");
+    else if (!state.modelKey) notes.push(state.requireModelSelection ? state.runtimeId === "opencode" ? "\u8BF7\u9009\u62E9\u8981\u4F7F\u7528\u7684\u6A21\u578B\u3002" : "\u514D\u8D39\u6A21\u578B\u4EC5\u9650 OpenCode\uFF0C\u8BF7\u4E3A\u5F53\u524D\u73AF\u5883\u91CD\u65B0\u9009\u62E9\u6A21\u578B\u3002" : gatewayOnly(state.runtimeId) ? "\u8BF7\u5728\u8BBE\u7F6E \u2192 \u6A21\u578B\u6E90\u914D\u7F6E\u53EF\u7528\u6765\u6E90\uFF0C\u518D\u9009\u62E9\u6A21\u578B\u3002" : "\u8BF7\u9009\u62E9\u6A21\u578B\u3002");
     else if (state.modelKey !== "native" && !currentModel()) notes.push("\u6240\u9009\u6A21\u578B\u4E0D\u5728\u5F53\u524D\u76EE\u5F55\u4E2D\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u6216\u5237\u65B0\u6A21\u578B\u6E90\u3002");
   }
   const limit = s && !busy(s) ? limitNotice(s.lastFailure) : "";
@@ -21527,6 +21550,7 @@ function openMenu(anchor, kind) {
   if (kind === "model") {
     state.menuSearch = "";
     openGroups.clear();
+    if (!session() && state.runtimeId === "opencode") openGroups.add(freeGroup);
     const s = session();
     const base = s?.selectionNext ?? s?.selection;
     if (s) state.params = { reasoning: base.reasoning ?? "", contextTokens: base.contextTokens ?? null, contextBudget: base.contextBudget ?? null };
@@ -21707,9 +21731,10 @@ function sessionsMenuHtml() {
   const item = (act, ico, name, sub2 = "", cls = "", disabled = false) => `<button class="menu-item${cls}" data-sessions-menu="${act}" ${disabled ? "disabled" : ""}>${icon(ico, "mi-icon")}<span class="mi-main"><span class="mi-name">${name}</span>${sub2 ? `<span class="mi-sub">${sub2}</span>` : ""}</span></button>`;
   return `<div class="menu-label" title="${esc8(label)}">${esc8(label)}</div>` + (one ? item("open", "external", "\u6253\u5F00") + item("select", "check", selected.has(one.id) ? "\u53D6\u6D88\u9009\u62E9" : "\u9009\u62E9", "Ctrl \u70B9\u9009\u591A\u4E2A\uFF0CShift \u8FDE\u9009") : menu.label ? item("select", "check", "\u5168\u90E8\u9009\u4E2D") : "") + '<div class="menu-sep"></div>' + item("archive", "archive", one ? "\u5F52\u6863" : `\u5F52\u6863\u8FD9 ${n} \u4E2A`, "", "", allBusy) + item("delete", "trash", one ? "\u5220\u9664\u2026" : `\u5220\u9664\u8FD9 ${n} \u4E2A\u2026`, "\u6C38\u4E45\u5220\u9664\u8BB0\u5F55\u548C\u9644\u4EF6\uFF0C\u65E0\u6CD5\u6062\u590D", " danger", allBusy);
 }
-var sourcePrefix = { qoder: "Q-", workbuddy: "W-" };
+var sourcePrefix = { qoder: "Q-", workbuddy: "W-", opencode: "OC-", openai: "API-" };
 var sourceName = (m) => `${sourcePrefix[m?.source] ?? ""}${m?.name ?? ""}`;
 var openGroups = /* @__PURE__ */ new Set();
+var freeGroup = "opencode-free";
 var factorText = (v2) => Number.isFinite(v2) ? `\xD7${Number(v2.toFixed(3))}` : "";
 function clockIn(timezone, now = /* @__PURE__ */ new Date()) {
   try {
@@ -21777,17 +21802,32 @@ function priceTag(m) {
 function modelItemHtml(m) {
   return `<button class="menu-item model-item${m.key === state.modelKey ? " selected" : ""}" data-model-key="${esc8(m.key)}"><span class="mi-main"><span class="mi-name">${esc8(sourceName(m))}</span><span class="mi-sub mono">${esc8(m.id)}</span></span><span class="mi-tags">${priceTag(m)}${m.reasoning.some((e) => e !== "none") ? '<span class="mi-tag">\u601D\u8003</span>' : ""}${m.contextMaximum ? `<span class="mi-tag">${compact(m.contextMaximum)}</span>` : ""}</span>${m.key === state.modelKey ? icon("check", "mi-check") : ""}</button>`;
 }
+async function switchToFreeGroup() {
+  const pending2 = menu, previous = state.runtimeId;
+  if (pending2?.kind !== "model" || session() || $2("#modal").open) return;
+  const ok = await confirmDialog("\u5207\u6362\u8FD0\u884C\u73AF\u5883", '<p class="modal-text">\u5C06\u5207\u6362\u5230opencode\u73AF\u5883</p>');
+  if (!ok || pending2 !== menu || session() || state.runtimeId !== previous) return;
+  if (!selectRuntime("opencode", { browseFree: true })) return;
+  openGroups.add(freeGroup);
+  repaintParams();
+  const head = $2('[data-model-group="opencode-free"]');
+  head?.focus({ preventScroll: true });
+  head?.scrollIntoView({ block: "start" });
+}
 function modelListHtml() {
-  const env = state.runtimeId, q2 = state.menuSearch.trim().toLowerCase();
-  const groups = ["qoder", "workbuddy", "antigravity"].map((source) => {
-    const all = models().filter((m) => m.source === source && compatible(env, m));
-    const list = all.filter((m) => !q2 || `${sourceName(m)} ${m.name} ${m.id}`.toLowerCase().includes(q2));
+  const env = state.runtimeId, q2 = state.menuSearch.trim().toLowerCase(), catalog = models();
+  const groups = Object.keys(sourceNames).flatMap((id) => id === "opencode" ? [id, freeGroup] : [id]).map((group) => {
+    const free = group === freeGroup, requiresSwitch = free && env !== "opencode";
+    const label = free ? "OpenCode \u514D\u8D39\u6A21\u578B" : group === "opencode" ? "OpenCode Go" : sourceNames[group];
+    const all = catalog.filter((m) => free ? m.source === "opencode" && m.tier === "free" && compatible("opencode", m) : m.source === group && !(group === "opencode" && m.tier === "free") && compatible(env, m));
+    const list = all.filter((m) => !q2 || `${label} ${sourceName(m)} ${m.name} ${m.id}`.toLowerCase().includes(q2));
     if (!list.length) return "";
-    const open2 = !!q2 || openGroups.has(source), chosen = all.find((m) => m.key === state.modelKey);
-    return `<div class="model-group${open2 ? " open" : ""}"><button class="model-group-head" data-model-group="${source}" aria-expanded="${open2}">${icon("chevronRight", "mg-caret")}<span class="mg-name">${esc8(sourceNames[source])}</span><span class="mg-count">${q2 ? `${list.length}/${all.length}` : all.length} \u4E2A</span>${chosen && !open2 ? `<span class="mg-chosen" title="\u5F53\u524D\u9009\u62E9">${icon("check")}${esc8(sourceName(chosen))}</span>` : ""}</button>${open2 ? `<div class="model-group-body">${list.map(modelItemHtml).join("")}</div>` : ""}</div>`;
+    const open2 = !requiresSwitch && (!!q2 || openGroups.has(group)), chosen = all.find((m) => m.key === state.modelKey);
+    const hint = requiresSwitch ? ' aria-description="\u4EC5\u80FD\u5728opencode\u73AF\u5883\u4F7F\u7528" aria-haspopup="dialog"' : "";
+    return `<div class="model-group${open2 ? " open" : ""}"><button class="model-group-head" data-model-group="${group}" aria-expanded="${open2}"${hint}>${icon("chevronRight", "mg-caret")}<span class="mg-name">${esc8(label)}</span><span class="mg-count">${q2 ? `${list.length}/${all.length}` : all.length} \u4E2A</span>${chosen && !open2 ? `<span class="mg-chosen" title="\u5F53\u524D\u9009\u62E9">${icon("check")}${esc8(sourceName(chosen))}</span>` : ""}</button>${open2 ? `<div class="model-group-body">${list.map(modelItemHtml).join("")}</div>` : ""}</div>`;
   }).join("");
   const native = !gatewayOnly(env) && (!q2 || "\u539F\u751F native".includes(q2)) ? `<div class="menu-label">\u539F\u751F</div><button class="menu-item model-item${state.modelKey === "native" ? " selected" : ""}" data-model-key="native"><span class="mi-main"><span class="mi-name">\u539F\u751F\u6A21\u578B\u8BBE\u7F6E</span><span class="mi-sub">\u4F7F\u7528 ${esc8(runtime(env)?.name ?? "")} \u81EA\u5DF1\u7684\u6A21\u578B\u4E0E\u767B\u5F55</span></span>${state.modelKey === "native" ? icon("check", "mi-check") : ""}</button>` : "";
-  return groups + native || `<div class="menu-empty">${models().length ? "\u6CA1\u6709\u5339\u914D\u7684\u6A21\u578B" : "\u8FD8\u6CA1\u6709\u6A21\u578B\u76EE\u5F55\u3002\u8BF7\u5230\u8BBE\u7F6E \u2192 \u6A21\u578B\u6E90\u4E0B\u8F7D\u7EC4\u4EF6\u5E76\u767B\u5F55\u3002"}</div>`;
+  return groups + native || `<div class="menu-empty">${models().length ? "\u6CA1\u6709\u5339\u914D\u7684\u6A21\u578B" : "\u8FD8\u6CA1\u6709\u6A21\u578B\u76EE\u5F55\u3002\u8BF7\u5230\u8BBE\u7F6E \u2192 \u6A21\u578B\u6E90\u914D\u7F6E\u6216\u5237\u65B0\u76EE\u5F55\u3002"}</div>`;
 }
 function effortRow(model, value) {
   if (!model.reasoning.length) return `<div class="param"><span class="param-label">${icon("bulb")}\u601D\u8003\u5F3A\u5EA6</span><span class="param-inline">\u6765\u6E90\u672A\u58F0\u660E\u6863\u4F4D\uFF0C\u4F7F\u7528\u9ED8\u8BA4</span></div>`;
@@ -22129,7 +22169,7 @@ function renderTasksLive() {
   const el = $2("#tasks-live");
   if (!el) return;
   const snap = state.snapshot, live = snap.sessions.filter((s) => !s.archived && busy(s));
-  const sources2 = ["qoder", "workbuddy", "antigravity"].map((id) => {
+  const sources2 = Object.keys(sourceNames).map((id) => {
     const c = snap.catalog[id], status = c?.status ?? "none";
     return `<div class="task-row"><span class="dot ${status === "ready" ? "completed" : status === "loading" ? "running" : status === "error" ? "failed" : "idle"}"></span><span class="task-main static"><span class="task-title">${sourceNames[id]}</span><span class="task-sub">${status === "loading" ? "\u6B63\u5728\u8BFB\u53D6\u76EE\u5F55\u2026" : status === "needs-component" ? "\u9700\u8981\u4E0B\u8F7D\u7EC4\u4EF6" : status === "ready" ? `${c.models.filter((m) => m.enabled).length} \u4E2A\u6A21\u578B \xB7 ${since(c.checkedAt)}\u66F4\u65B0` : status === "error" ? esc8(c.error) : "\u5C1A\u672A\u8BFB\u53D6"}</span></span><button class="icon-btn sm" data-refresh-source="${id}" title="\u5237\u65B0\u76EE\u5F55" ${status === "loading" ? "disabled" : ""}>${icon("refresh")}</button></div>`;
   }).join("");
@@ -22182,14 +22222,50 @@ function closeSettings() {
   $2("#settings").innerHTML = "";
 }
 var sourceCard = (id, desc) => sourceCardHtml(id, desc, state.snapshot.catalog[id], state.snapshot.sourceComponents?.find((c) => c.id === id));
+function goStatus(config) {
+  if (config?.mode === "manual") return "Go \u4F7F\u7528\u5DF2\u4FDD\u5B58\u7684 API Key\u3002";
+  if (config?.mode === "environment") return "Go \u4F7F\u7528\u73AF\u5883\u53D8\u91CF\u4E2D\u7684 API Key\u3002";
+  const login = config?.login;
+  if (login?.state === "connected") return "Go \u5DF2\u901A\u8FC7\u672C\u673A OpenCode \u767B\u5F55\u9A8C\u8BC1\u3002";
+  if (login?.state === "detected") return "Go \u4F7F\u7528\u672C\u673A OpenCode \u5F53\u524D\u8D26\u53F7\u3002";
+  return login?.message ?? "\u6B63\u5728\u68C0\u6D4B\u672C\u673A OpenCode \u767B\u5F55\u3002";
+}
+function sourceCards() {
+  const options = state.snapshot.compatible ?? {};
+  return sourceCard("qoder", "\u72EC\u7ACB SDK \u526F\u672C\uFF0C\u590D\u7528\u5B98\u65B9 CLI \u767B\u5F55\u6001\u3002") + sourceCard("workbuddy", "\u72EC\u7ACB bridge \u526F\u672C\uFF0C\u590D\u7528\u672C\u673A WorkBuddy \u767B\u5F55\u6001\u3002") + sourceCard("antigravity", "\u72EC\u7ACB Gemini \u6765\u6E90\uFF0C\u56FA\u5B9A\u7531 Antigravity \u539F\u751F\u6267\u884C\u3002") + sourceCard("opencode", goStatus(options.opencode) + "\u514D\u8D39\u6A21\u578B\u4EC5\u7531 OpenCode \u8FD0\u884C\u3002" + (state.snapshot.catalog.opencode?.warning ?? "")) + sourceCard("openai", options.openai?.baseURL || "\u914D\u7F6E Chat Completions \u63A5\u53E3\uFF0C\u81EA\u52A8\u8BFB\u53D6\u6216\u624B\u52A8\u586B\u5199\u6A21\u578B ID\u3002");
+}
+function configureSource(source) {
+  const custom = source === "openai", config = state.snapshot.compatible?.[source] ?? {};
+  modal(sourceNames[source], `${custom ? `<label for="source-url">Base URL</label>
+    <input id="source-url" type="url" placeholder="https://example.com/v1" value="${esc8(config.baseURL ?? "")}" autocomplete="off" spellcheck="false">
+    <label for="source-models">\u6A21\u578B ID \xB7 \u591A\u4E2A\u7528\u9017\u53F7\u5206\u9694\uFF0C\u7559\u7A7A\u8BFB\u53D6 /models</label>
+    <input id="source-models" value="${esc8((config.modelIds ?? []).join(", "))}" autocomplete="off" spellcheck="false">` : `<p>${esc8(goStatus(config))}\u514D\u8D39\u6A21\u578B\u4EC5\u7531 OpenCode \u8FD0\u884C\uFF0C\u4E0D\u4F7F\u7528 Go \u51ED\u636E\u3002</p>`}
+    <label for="source-secret">${custom ? "API Key" : "Go API Key\uFF08\u53EF\u9009\uFF09"}</label>
+    <input id="source-secret" type="password" autocomplete="new-password" spellcheck="false" placeholder="${config.hasKey ? "\u5DF2\u914D\u7F6E\uFF0C\u7559\u7A7A\u4FDD\u7559\u539F\u5BC6\u94A5" : custom ? "\u4EC5\u4FDD\u5B58\u5728\u672C\u673A" : "\u7559\u7A7A\u4F7F\u7528\u672C\u673A\u767B\u5F55"}">
+    ${config.hasKey && config.mode !== "environment" ? '<label class="q-option"><input id="source-clear" type="checkbox">\u6E05\u9664\u5DF2\u4FDD\u5B58\u7684\u5BC6\u94A5</label>' : ""}
+    <p class="q-note">\u5BC6\u94A5\u7531\u7CFB\u7EDF\u52A0\u5BC6\u4FDD\u5B58\u3002${custom ? "\u66F4\u6362\u5730\u5740\u65F6\u9700\u91CD\u65B0\u586B\u5199\u5BC6\u94A5\u3002\u672C\u673A HTTP \u670D\u52A1\u53EF\u514D\u5BC6\u94A5\u3002" : "\u9ED8\u8BA4\u8DDF\u968F\u672C\u673A OpenCode \u5F53\u524D\u9009\u4E2D\u7684 Go \u5DE5\u4F5C\u533A\u3002\u624B\u586B\u5BC6\u94A5\u4F18\u5148\uFF0C\u672C\u673A\u767B\u5F55\u4EE4\u724C\u4E0D\u4F1A\u5199\u5165 Bridge++\u3002"}</p>`, async () => {
+    const input = $2("#source-secret"), apiKey = input.value;
+    input.value = "";
+    await call("provider:configure", { source, apiKey, clearKey: !!$2("#source-clear")?.checked, baseURL: $2("#source-url")?.value.trim(), modelIds: $2("#source-models")?.value ?? "" });
+    capCache.clear();
+    await snapshot();
+    refreshSettingsLive();
+    renderComposerControls();
+    toast("\u5DF2\u4FDD\u5B58\u5E76\u5237\u65B0\u6A21\u578B\u76EE\u5F55");
+  }, { confirm: "\u4FDD\u5B58\u5E76\u5237\u65B0" });
+  $2("#modal").addEventListener("close", () => {
+    const field = $2("#source-secret");
+    if (field) field.value = "";
+  }, { once: true });
+}
 function catalogRows() {
   const q2 = state.catalogSearch.toLowerCase(), rows = models().filter((m) => (state.catalogSource === "all" || m.source === state.catalogSource) && `${m.name} ${m.id} ${m.source}`.toLowerCase().includes(q2));
-  return rows.length ? rows.map((m) => `<tr><td><div class="model-name">${esc8(m.name)}${m.enabled ? "" : '<span class="muted"> \xB7 \u4E0D\u53EF\u7528</span>'}</div><div class="model-id mono">${esc8(m.id)}</div></td><td>${sourceNames[m.source]}</td><td>${m.contexts.length ? m.contexts.map((c) => `<span class="ctx-tag${c.tokens === m.defaultContextTokens ? " default" : ""}">${compact(c.tokens)}</span>`).join("") : '<span class="muted">\u672A\u58F0\u660E</span>'}</td><td>${m.reasoning.length ? m.reasoning.map((e) => `<span class="effort-tag">${esc8(effortName(e))}</span>`).join("") : '<span class="muted">\u9ED8\u8BA4</span>'}</td><td><button class="link-btn" data-use-model="${esc8(m.key)}" ${m.enabled ? "" : "disabled"}>\u7528\u4E8E\u65B0\u4F1A\u8BDD</button></td></tr>`).join("") : '<tr><td colspan="5" class="table-empty">\u6CA1\u6709\u5339\u914D\u7684\u6A21\u578B\u3002\u5237\u65B0\u6765\u6E90\u76EE\u5F55\u540E\uFF0C\u6240\u6709\u53EF\u7528\u6A21\u578B\u90FD\u4F1A\u5217\u5728\u8FD9\u91CC\u3002</td></tr>';
+  return rows.length ? rows.map((m) => `<tr><td><div class="model-name">${esc8(m.name)}${m.boundRuntime === "opencode" ? '<span class="ctx-tag">\u4EC5\u9650 OpenCode</span>' : ""}${m.enabled ? "" : '<span class="muted"> \xB7 \u4E0D\u53EF\u7528</span>'}</div><div class="model-id mono">${esc8(m.id)}</div></td><td>${sourceNames[m.source]}</td><td>${m.contexts.length ? m.contexts.map((c) => `<span class="ctx-tag${c.tokens === m.defaultContextTokens ? " default" : ""}">${compact(c.tokens)}</span>`).join("") : '<span class="muted">\u672A\u58F0\u660E</span>'}</td><td>${m.reasoning.length ? m.reasoning.map((e) => `<span class="effort-tag">${esc8(effortName(e))}</span>`).join("") : '<span class="muted">\u9ED8\u8BA4</span>'}</td><td><button class="link-btn" data-use-model="${esc8(m.key)}" ${m.enabled ? "" : "disabled"}>${m.boundRuntime === "opencode" ? "\u7528 OpenCode \u65B0\u5EFA" : "\u7528\u4E8E\u65B0\u4F1A\u8BDD"}</button></td></tr>`).join("") : '<tr><td colspan="5" class="table-empty">\u6CA1\u6709\u5339\u914D\u7684\u6A21\u578B\u3002\u5237\u65B0\u6765\u6E90\u76EE\u5F55\u540E\uFF0C\u6240\u6709\u53EF\u7528\u6A21\u578B\u90FD\u4F1A\u5217\u5728\u8FD9\u91CC\u3002</td></tr>';
 }
 function settingsBody(tab) {
   const snap = state.snapshot, theme = snap.preferences.theme ?? "dark";
   if (tab === "sources") return `<div class="settings-head"><h1>\u6A21\u578B\u6E90</h1><p>\u8BFB\u53D6\u8D26\u6237\u7684\u771F\u5B9E\u53EF\u7528\u76EE\u5F55\u3002\u601D\u8003\u5F3A\u5EA6\u548C\u4E0A\u4E0B\u6587\u7A97\u53E3\u4F7F\u7528\u6765\u6E90\u58F0\u660E\u7684\u80FD\u529B\uFF0C\u672A\u58F0\u660E\u7684\u4FDD\u6301\u672A\u77E5\u3002</p></div>
-    <div class="source-grid" id="source-grid">${sourceCard("qoder", "\u72EC\u7ACB SDK \u526F\u672C\uFF0C\u590D\u7528\u5B98\u65B9 CLI \u767B\u5F55\u6001\u3002")}${sourceCard("workbuddy", "\u72EC\u7ACB bridge \u526F\u672C\uFF0C\u590D\u7528\u672C\u673A WorkBuddy \u767B\u5F55\u6001\u3002")}${sourceCard("antigravity", "\u72EC\u7ACB Gemini \u6765\u6E90\uFF0C\u56FA\u5B9A\u7531 Antigravity \u539F\u751F\u6267\u884C\u3002")}</div>
+    <div class="source-grid" id="source-grid">${sourceCards()}</div>
     <div class="catalog-controls"><label class="search-field">${icon("search")}<input id="catalog-search" placeholder="\u641C\u7D22\u6A21\u578B\u540D\u79F0\u3001ID \u6216\u6765\u6E90" value="${esc8(state.catalogSearch)}" autocomplete="off"></label><select id="catalog-source"><option value="all">\u5168\u90E8\u6765\u6E90</option>${Object.entries(sourceNames).map(([id, name]) => `<option value="${id}" ${state.catalogSource === id ? "selected" : ""}>${name}</option>`).join("")}</select></div>
     <div class="table-wrap"><table class="catalog-table"><thead><tr><th>\u6A21\u578B / \u4E0A\u6E38 ID</th><th>\u6765\u6E90</th><th>\u4E0A\u4E0B\u6587\u7A97\u53E3</th><th>\u601D\u8003\u5F3A\u5EA6</th><th></th></tr></thead><tbody id="model-rows">${catalogRows()}</tbody></table></div>
     <div class="note">${icon("info")}<span>Antigravity \u6765\u6E90\u7684 Gemini \u56FA\u5B9A\u7531 Antigravity \u6267\u884C\uFF0C\u9009\u62E9\u540E\u81EA\u52A8\u5207\u6362\u5230\u8BE5\u73AF\u5883\u3002\u672C\u5730\u538B\u7F29\u9884\u7B97\u53EA\u5F71\u54CD\u8FD0\u884C\u73AF\u5883\u4F55\u65F6\u538B\u7F29\uFF0C\u4E0D\u8868\u793A\u4E0A\u6E38\u7A97\u53E3\u3002</span></div>`;
@@ -22299,7 +22375,7 @@ function runtimeCards() {
 function refreshSettingsLive() {
   if (state.settings === "sources") {
     const grid = $2("#source-grid");
-    if (grid) grid.innerHTML = sourceCard("qoder", "\u72EC\u7ACB SDK \u526F\u672C\uFF0C\u590D\u7528\u5B98\u65B9 CLI \u767B\u5F55\u6001\u3002") + sourceCard("workbuddy", "\u72EC\u7ACB bridge \u526F\u672C\uFF0C\u590D\u7528\u672C\u673A WorkBuddy \u767B\u5F55\u6001\u3002") + sourceCard("antigravity", "\u72EC\u7ACB Gemini \u6765\u6E90\uFF0C\u56FA\u5B9A\u7531 Antigravity \u539F\u751F\u6267\u884C\u3002");
+    if (grid) grid.innerHTML = sourceCards();
     const rows = $2("#model-rows");
     if (rows) rows.innerHTML = catalogRows();
   } else if (state.settings === "runtimes" || state.settings === "services") {
@@ -22891,7 +22967,7 @@ async function saveModelDefault() {
   toast("\u5DF2\u8BB0\u4F4F\u6B64\u6A21\u578B\u7684\u53C2\u6570\u642D\u914D");
 }
 document.addEventListener("mousedown", (e) => {
-  if (!menu) return;
+  if (!menu || $2("#modal").open) return;
   if (e.target.closest("#popover") || e.target.closest(`#${menu.anchorId}`)) return;
   closeMenu();
 });
@@ -23063,6 +23139,10 @@ document.addEventListener("click", (e) => {
   }
   if (el = hit("[data-model-group]")) {
     const source = el.dataset.modelGroup;
+    if (source === freeGroup && state.runtimeId !== "opencode") {
+      void action(switchToFreeGroup);
+      return;
+    }
     if (openGroups.has(source)) openGroups.delete(source);
     else openGroups.add(source);
     const list = $2("#menu-list");
@@ -23288,6 +23368,10 @@ document.addEventListener("click", (e) => {
       refreshSettingsLive();
       toast(preset === "cold" ? "\u5DF2\u5207\u6362\u4E3A\u6309\u9700\u51B7\u542F\u52A8\u6A21\u5F0F" : preset === "balanced" ? "\u5DF2\u5207\u6362\u4E3A\u5E73\u8861\u6A21\u5F0F" : "\u5DF2\u5207\u6362\u4E3A\u5168\u90E8\u9884\u542F\u52A8\u6A21\u5F0F");
     });
+    return;
+  }
+  if (el = hit("[data-configure-source]")) {
+    configureSource(el.dataset.configureSource);
     return;
   }
   if (el = hit("[data-refresh-source]")) {
@@ -23689,6 +23773,7 @@ document.addEventListener("click", (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
+  if ($2("#modal").open) return;
   const key = e.key.toLowerCase();
   if (e.key === "Escape") {
     if (menu) {
@@ -23890,7 +23975,7 @@ document.addEventListener("change", (e) => {
 });
 var refreshing = false;
 var refreshAgain = false;
-var catalogStamp = () => ["qoder", "workbuddy"].map((source) => {
+var catalogStamp = () => Object.keys(sourceNames).map((source) => {
   const c = state.snapshot?.catalog?.[source];
   return `${c?.checkedAt ?? ""}|${c?.account?.fetchedAt ?? ""}`;
 }).join(",");

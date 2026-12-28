@@ -1,10 +1,17 @@
+import {resolve} from 'node:path';
 import {build} from 'esbuild';
 import {execFileSync} from 'node:child_process';
 import {copyFile,mkdir,readdir,readFile} from 'node:fs/promises';
 import {copyRuntimeFile,copyRuntimeDirectory} from './runtime-copy.mjs';
 import {findNpmCli} from '../app/services/environment-npm.mjs';
 // The bundled runtime is whatever Node runs this build, so a release must not depend on the machine's luck.
-const pinned=(await readFile('.node-version','utf8')).trim();if(process.versions.node!==pinned)throw new Error(`打包需要 Node ${pinned}，当前是 ${process.versions.node}`);
+const pinned=(await readFile('.node-version','utf8')).trim();
+if(process.versions.node!==pinned){
+  const local=resolve('node_modules/node-win-x64/bin/node.exe');
+  if(execFileSync(local,['-v'],{encoding:'utf8',windowsHide:true}).trim()!=='v'+pinned)throw new Error('打包需要 Node '+pinned);
+  execFileSync(local,[import.meta.filename],{stdio:'inherit',windowsHide:true});
+  process.exit(0);
+}
 await mkdir('assets/runtime',{recursive:true});
 await copyRuntimeFile(process.execPath,'assets/runtime/node.exe');
 await copyRuntimeFile('assets/licenses/Node-LICENSE.txt','assets/runtime/Node-LICENSE.txt');

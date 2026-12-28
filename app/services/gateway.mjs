@@ -1,3 +1,5 @@
+import {OpenCodeLoginError} from './opencode-login.mjs';
+import {directSource} from './compatible-sources.mjs';
 import {createServer} from 'node:http';
 import {randomBytes,randomUUID,timingSafeEqual,createHash} from 'node:crypto';
 import {ROOT} from './providers.mjs';
@@ -14,7 +16,7 @@ import {bridgePromptConfig} from './runtime-prompts.mjs';
 import {assertSamplingSupported} from './request-settings.mjs';
 import {relayCompletion,requestKind,requestReportKind} from './gateway-usage.mjs';
 import {textHistory,historyText} from './history-content.mjs';
-import {stripBillingHeader} from './prompt-filters.mjs';
+import {openCodeGoMessages,stripBillingHeader} from './prompt-filters.mjs';
 import {publicServiceModel} from './model-service-catalog.mjs';
 import {failureDetails,failureText,failureValue} from './failure-details.mjs';
 import {loginFields} from '../../bridges/qoderbridge/src/login-failure.mjs';
@@ -33,7 +35,7 @@ export class Gateway {
   catalog(source,runtimeId){
     const scope=`${runtimeId}/${source}`,{batchRules,sanitize}=getRequestEconomy(this.store.state?.preferences);
     return {economy:{batchRules,sanitize},models:[...this.variants.values()].filter(x=>x.model.source===source&&x.runtimeId===runtimeId),revision:this.revisions.get(scope)??0};}
-  async register(model,variant,selection,runtimeId,sessionId){if(this.closed)throw new Error('Gateway closed');if(!['qoder','workbuddy'].includes(model.source))throw new Error('This source must use its native runtime');bridgePromptConfig(runtimeId);if(sessionId!==undefined&&(typeof sessionId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(sessionId)))throw new Error('Invalid gateway session');const scope=`${runtimeId}/${model.source}`,key=`${scope}/${variant.id}`,value=structuredClone({model,variant,selection,runtimeId});if(JSON.stringify(this.variants.get(key))!==JSON.stringify(value)){this.variants.set(key,value);this.revisions.set(scope,(this.revisions.get(scope)??0)+1);}if(sessionId)this.bindings.set(`${scope}/${sessionId}`,{variantKey:key,...structuredClone(value)});await this.start();return {baseURL:`${this.base}/${scope}${sessionId?`/session/${sessionId}`:''}/v1`,key:this.key,model:variant.id};}
+  async register(model,variant,selection,runtimeId,sessionId){if(this.closed)throw new Error('Gateway closed');if(model.boundRuntime||model.source==='opencode'&&model.tier==='free'||!['qoder','workbuddy'].includes(model.source)&&!directSource(model.source))throw new Error('This source must use its native runtime');bridgePromptConfig(runtimeId);if(sessionId!==undefined&&(typeof sessionId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(sessionId)))throw new Error('Invalid gateway session');const scope=`${runtimeId}/${model.source}`,key=`${scope}/${variant.id}`,value=structuredClone({model,variant,selection,runtimeId});if(JSON.stringify(this.variants.get(key))!==JSON.stringify(value)){this.variants.set(key,value);this.revisions.set(scope,(this.revisions.get(scope)??0)+1);}if(sessionId)this.bindings.set(`${scope}/${sessionId}`,{variantKey:key,...structuredClone(value)});await this.start();return {baseURL:`${this.base}/${scope}${sessionId?`/session/${sessionId}`:''}/v1`,key:this.key,model:variant.id};}
   forgetSession({runtimeId,id,selection}){const source=String(selection?.modelKey??'').split(':')[0];this.bindings.delete(`${runtimeId}/${source}/${id}`);}
   async ensureWorker(source,runtimeId,{retain=false}={}){
     bridgePromptConfig(runtimeId);
@@ -99,15 +101,16 @@ export class Gateway {
     res.setHeader('x-should-retry','false');
     if(!this.service&&(req.url??'').startsWith('/claude/')&&!(req.url??'').endsWith('/v1/chat/completions')){
       const path=new URL(req.url??'/', 'http://127.0.0.1').pathname;
-      return this.claudeRoute(req,res,/^\/claude\/(qoder|workbuddy)\/session\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})\/v1\/(messages(?:\/count_tokens)?|models)$/.exec(path));
+      return this.claudeRoute(req,res,/^\/claude\/(qoder|workbuddy|opencode|openai)\/session\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})\/v1\/(messages(?:\/count_tokens)?|models)$/.exec(path));
     }
     const send=(status,value)=>{if(status>=400&&value?.error){value={...value,error:failureValue(value.error,[this.key])};this.onLocalFailure?.(req,value.error,status);}res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value));};
     if(!gatewayAuthorized(req,this.key)){send(403,{error:{code:'authentication_failed',message:'模型服务鉴权失败'}});return;}
     if(req.url==='/search/anthropic/v1/messages'&&!this.service)return this.searchRoute(req,res,send);
     const external=this.service&&/^\/(?:(dsh|kimi|codex)\/)?v1\/(models|chat\/completions|responses)$/.exec(req.url??'');
-    const match=this.service?(external?[external[0],external[1]??this.service.defaultProfile,this.service.source,undefined,external[2]]:null):/^\/(dsh|kimi|codex|claude)\/(qoder|workbuddy)(?:\/session\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127}))?\/v1\/(models|chat\/completions|responses)$/.exec(req.url??'');if(!match){send(404,{error:{code:'route_not_found',message:'模型服务接口不存在'}});return;}
+    const match=this.service?(external?[external[0],external[1]??this.service.defaultProfile,this.service.source,undefined,external[2]]:null):/^\/(dsh|kimi|codex|claude|opencode|pi)\/(qoder|workbuddy|opencode|openai)(?:\/session\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127}))?\/v1\/(models|chat\/completions|responses)$/.exec(req.url??'');if(!match){send(404,{error:{code:'route_not_found',message:'模型服务接口不存在'}});return;}
     const [,runtimeId,source,sessionId,route]=match;const routeBase=this.service?`${this.base}/${runtimeId}/v1`:`${this.base}/${runtimeId}/${source}${sessionId?`/session/${sessionId}`:''}/v1`;
     const binding=sessionId?this.bindings.get(`${runtimeId}/${source}/${sessionId}`):null;
+    if(directSource(source)&&!binding){send(404,{error:{message:'缺少当前会话的模型绑定'}});return;}
     if(sessionId&&(!binding||this.store.deletingSessions?.has(sessionId))){send(404,{error:{message:'Unknown application session'}});return;}
     if(route==='models'&&req.method==='GET'&&this.service){const error=await this.emptyCatalogLogin?.();if(error){send(503,{error});return;}}
     if(route==='models'&&req.method==='GET'){const rows=this.catalog(source,runtimeId).models.filter(v=>!binding||`${runtimeId}/${source}/${v.variant.id}`===binding.variantKey);send(200,{object:'list',data:this.service?rows.map(row=>publicServiceModel(row,this.service.name)):rows.map(({variant:v})=>({id:v.id,object:'model',owned_by:source,context_window:binding?.selection.contextBudget??v.contextWindow,reasoning_efforts:v.efforts}))});return;}
@@ -120,7 +123,8 @@ export class Gateway {
     // DSH auto-review unconditionally sends temperature:0. Drop that field so
     // reviewers use source defaults; sampling overrides still cannot be forwarded.
     if(runtimeId==='dsh'&&body.temperature===0)delete body.temperature;
-    try{assertSamplingSupported(body);}catch(error){send(400,{error:{message:error.message,code:'unsupported_parameter'}});return;}
+    if(!directSource(source)&&['opencode','pi'].includes(runtimeId))for(const field of ['temperature','top_p','frequency_penalty','presence_penalty'])delete body[field];
+    try{if(!directSource(source))assertSamplingSupported(body);}catch(error){send(400,{error:{message:error.message,code:'unsupported_parameter'}});return;}
     let selected=binding??this.variants.get(`${runtimeId}/${source}/${body.model}`);
     if(!selected&&this.service){const error=await this.emptyCatalogLogin?.();if(error){send(503,{error});return;}selected=this.variants.get(`${runtimeId}/${source}/${body.model}`);}
     if(!selected){send(404,{error:{message:'Select an exact discovered model for this runtime'}});return;}
@@ -148,6 +152,7 @@ export class Gateway {
       body.messages=history.messages;
       const filtered=stripBillingHeader(body.messages);
       if(filtered!==body.messages){body.messages=filtered;this.billingHeaderFilterCount=(this.billingHeaderFilterCount??0)+1;}
+      if(source==='opencode'&&runtimeId==='opencode'&&!auxiliary)body.messages=openCodeGoMessages(body.messages,binding);
       const omitted=[...new Set([...history.omitted,...(Array.isArray(body.bridge_omitted_media)?body.bridge_omitted_media.filter(t=>typeof t==='string'&&t.length<40):[])])];delete body.bridge_omitted_media;
       if(omitted.length)await this.onUsage?.(sessionId,{type:'notice',source:'gateway',code:'media_omitted',text:'历史记录含媒体内容，当前 bridge 文本通道已保留明确的省略标记；模型没有读取媒体：'+omitted.join(', ')},turnId);
     }
@@ -181,7 +186,7 @@ export class Gateway {
     if(lighter)body.reasoning_effort=lighter;
     const includeUsage=body.stream_options?.include_usage===true;
     if(body.stream)body.stream_options={...body.stream_options,include_usage:true};
-    if(this.onEffRequest){
+    if(this.onEffRequest&&!directSource(source)){
       const capOf=value=>Number.isSafeInteger(value)&&value>0?value:null;
       const requestOutputCap=capOf(body.max_completion_tokens)??capOf(body.max_tokens);
       try{
@@ -193,20 +198,32 @@ export class Gateway {
         return;
       }
     }
-    const worker=await this.ensureWorker(source,runtimeId,{retain:true});leasedWorker=worker;controller.signal.throwIfAborted();
+    if(!directSource(source))leasedWorker=await this.ensureWorker(source,runtimeId,{retain:true});controller.signal.throwIfAborted();
     try{validateSelection(this.providers.get(selected.model.key),selected.selection);}catch(error){send(409,{error:{message:error.message}});return;}
     try{effLease?.assertCanSend?.();}catch(error){send(error.status??402,{error:{code:error.code??'EFF_BUDGET_EXHAUSTED',message:error.message,automatic_retry:false}});return;}
-    if(runtimeId==='dsh')this.lastDshSource=source;
+    if(runtimeId==='dsh'&&!directSource(source))this.lastDshSource=source;
     effSent=true;
     effLease?.markSent?.();
-    const upstream=await this.fetchGeneration(worker.url+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${worker.key}`,'x-bridge-request-kind':reportKind},body:JSON.stringify(body),signal:controller.signal});
+    let upstream,upstreamKey;
+    if(directSource(source)){
+      try{
+        const direct=await this.providers.compatible.complete(selected.model,body,controller.signal);
+        upstream=direct.response;upstreamKey=direct.key;
+      }catch(error){
+        if(!(error instanceof OpenCodeLoginError))throw error;
+        upstream=Response.json({error:{message:error.message,code:'opencode_login_required',automatic_retry:false}},{status:401});
+      }
+    }else{
+      const worker=leasedWorker;upstreamKey=worker.key;
+      upstream=await this.fetchGeneration(worker.url+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${worker.key}`,'x-bridge-request-kind':reportKind},body:JSON.stringify(body),signal:controller.signal});
+    }
     const requestId=upstream.headers.get(source==='qoder'?'x-qoderbridge-request-id':'x-request-id');
     if(sessionId&&turnId&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId??'')){
       try{await this.onUsage?.(sessionId,{type:'native-event',source:'gateway',name:'gateway/report-request',requestId},turnId);}
       catch{/* Without durable attribution the feedback exporter omits the report. */}
     }
     res.writeHead(upstream.status,{'content-type':upstream.headers.get('content-type')??'application/json','cache-control':'no-store'});
-    await relayCompletion(upstream,res,{economy,signal:controller.signal,includeUsage,auxiliary,toolsCount,reportKind,model:body.model,contextWindow:selected.selection.contextBudget??selected.variant.contextWindow,started,sanitizeError:error=>failureValue(error,[this.key,worker.key]),onReasoningChars:count=>{if(effLease?.bill&&Number.isFinite(count)&&count>0)effLease.bill.reasoningChars+=count;},onUsage:async event=>{
+    await relayCompletion(upstream,res,{economy,signal:controller.signal,includeUsage,auxiliary,toolsCount,reportKind,model:body.model,contextWindow:selected.selection.contextBudget??selected.variant.contextWindow,started,sanitizeError:error=>failureValue(error,[this.key,upstreamKey].filter(Boolean)),onReasoningChars:count=>{if(effLease?.bill&&Number.isFinite(count)&&count>0)effLease.bill.reasoningChars+=count;},onUsage:async event=>{
       if(event?.type==='usage'&&event.scope==='request'){
         effUsageSeen=true;
         if(event.shape&&!event.data?.shape)event={...event,data:{...event.data,shape:event.shape}};
@@ -215,7 +232,7 @@ export class Gateway {
     },
       onNotice:event=>this.onUsage?.(sessionId,review&&event.name==='gateway/output-limit'?{...event,name:'gateway/review-output-limit',auxiliary:true}:event,turnId),
       onSuccess:()=>{if(!review)return this.onSuccess?.(sessionId,turnId);},onFailure:async raw=>{
-      const error=failureDetails(raw,upstream.status,[this.key,worker.key]);
+      const error=failureDetails(raw,upstream.status,[this.key,upstreamKey].filter(Boolean));
       await this.onFailure?.(sessionId,error,turnId);
       await this.onUsage?.(sessionId,{type:'upstream-error',source:'gateway',provider:source,model:selected.model.name??selected.variant.name??body.model,code:error.code,message:error.message,...loginFields(error),...review?{auxiliary:true,requestKind:reportKind}:{},...error.upstream_status?{status:error.upstream_status}:{},...error.reset_at?{resetAt:error.reset_at}:{},...error.request_id?{requestId:error.request_id}:{},retrying:error.automatic_retry!==false},turnId);
       // Native clients may retry SSE errors and Kimi ACP maps provider failure to end_turn.

@@ -68,6 +68,18 @@ export function desktopDriver(window){
     await until(()=>enabled(selector),selector);
     assert.equal(await js(`(()=>{const el=${find(selector)};if(!el||el.disabled)return false;el.click();return true;})()`),true,selector);
   };
+  const mouse=async(selector,{hover=false}={})=>{
+    await until(()=>enabled(selector),selector);
+    await js(`${find(selector)}.scrollIntoView({block:'nearest'})`);
+    await pause();
+    const point=await js(`(()=>{const rect=${find(selector)}.getBoundingClientRect();return {x:Math.round(rect.x+rect.width/2),y:Math.round(rect.y+rect.height/2)};})()`);
+    contents.sendInputEvent({type:'mouseMove',...point});
+    if(!hover){
+      contents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...point});
+      contents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...point});
+    }
+    await pause();
+  };
   const input=(selector,value,event='input')=>js(`{const el=${find(selector)};el.value=${JSON.stringify(value)};el.dispatchEvent(new Event(${JSON.stringify(event)},{bubbles:true}));}`);
   const escape=()=>js('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}))');
   const call=(method,args={})=>js(`window.workbench.call(${JSON.stringify(method)},${JSON.stringify(args)})`);
@@ -90,5 +102,5 @@ export function desktopDriver(window){
     await until(()=>exists('#env-chip'),'composer after reload');
     await closeGuide();
   };
-  return {js,pause,until,exists,enabled,click,input,escape,call,text,toast,pickEnv,closeGuide,reload};
+  return {js,pause,until,exists,enabled,click,mouse,input,escape,call,text,toast,pickEnv,closeGuide,reload};
 }

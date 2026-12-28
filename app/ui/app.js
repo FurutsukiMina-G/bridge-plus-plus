@@ -22,17 +22,17 @@ import {formatBudgetChip,formatBudgetMenuSummary,formatPreflightLine,formatBudge
 const $=selector=>document.querySelector(selector);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const labels={idle:'准备就绪',starting:'正在连接',running:'运行中',waiting:'等待授权',completed:'已完成',failed:'运行失败',interrupted:'已中断',paused:'已暂停'};
-const sourceNames={qoder:'Qoder CN',workbuddy:'WorkBuddy',antigravity:'Antigravity · Gemini'};
-const tiles={dsh:'DS',kimi:'Ki',codex:'Cx',antigravity:'AG',claude:'CC'};
+const sourceNames={qoder:'Qoder CN',workbuddy:'WorkBuddy',opencode:'OpenCode',openai:'OpenAI 兼容 API',antigravity:'Antigravity · Gemini'};
+const tiles={dsh:'DS',kimi:'Ki',codex:'Cx',antigravity:'AG',claude:'CC',opencode:'OC',pi:'Pi'};
 /** Runtimes that only run Qoder CN / WorkBuddy models through the gateway: no native model choice. */
-const gatewayOnly=runtimeId=>runtimeId==='dsh'||runtimeId==='claude';
+const gatewayOnly=runtimeId=>runtimeId==='dsh'||runtimeId==='claude'||runtimeId==='opencode'||runtimeId==='pi';
 /** Claude Code runs only as a tool executor inside Bridge++: there is no native window to hand off to. */
-const hasNativeUi=runtimeId=>runtimeId!=='claude';
+const hasNativeUi=runtimeId=>runtimeId!=='claude'&&!['opencode','pi'].includes(runtimeId);
 const choiceLabels={approve:'允许这次','approve-session':'本会话始终允许',reject:'拒绝','reject-session':'本会话始终拒绝'};
 const resolvedLabels={approve:'已允许','approve-session':'已允许（本会话）',reject:'已拒绝','reject-session':'已拒绝（本会话）',expired:'已过期'};
 const busyStates=['running','starting','waiting'];
 const state={snapshot:null,projectId:null,sessionId:null,events:[],draft:'',historyLoading:null,
-  runtimeId:'dsh',modelKey:null,reasoning:'',contextTokens:null,contextBudget:null,nativeModel:'',
+  runtimeId:'dsh',modelKey:null,requireModelSelection:false,reasoning:'',contextTokens:null,contextBudget:null,nativeModel:'',
   preflight:null,draftBudget:undefined,
   tree:new Map(),expanded:new Set(),file:null,dirty:false,git:null,diffPath:null,diff:'',terminalText:'',terminalBusy:false,
   settings:null,catalogSearch:'',catalogSource:'all',sessionSearch:'',menuSearch:'',params:null,delivery:'steer',
@@ -165,7 +165,7 @@ function compatible(runtimeId,model){
   return runtimeId==='antigravity'?model.source==='antigravity':model.source!=='antigravity';
 }
 function preferredModel(runtimeId){
-  const list=models().filter(m=>compatible(runtimeId,m));
+  const list=models().filter(m=>compatible(runtimeId,m)&&!['opencode','openai'].includes(m.source));
   return list.find(m=>/deepseek.*flash/i.test(m.name))??list[0];
 }
 /** Last model used with this environment, then a saved pairing for it, then a sensible default. */
@@ -173,6 +173,7 @@ function fallbackModel(runtimeId){
   const remembered=ui.models?.[runtimeId],usable=key=>{const m=models().find(x=>x.key===key);return!!m&&compatible(runtimeId,m);};
   if(remembered==='native'&&!gatewayOnly(runtimeId))return'native';
   if(usable(remembered))return remembered;
+  if(/^(opencode|openai):/.test(remembered??''))return null;
   const paired=Object.entries(state.snapshot?.preferences.modelDefaults??{}).find(([key,v])=>v?.runtimeId===runtimeId&&usable(key));
   if(paired)return paired[0];
   if(runtimeId==='kimi'||runtimeId==='codex')return'native';
@@ -185,6 +186,11 @@ function validBudget(model,budget,context){
 /** The largest budget a selection allows: Qoder compacts inside the window it was given, others inside the model's maximum. */
 const budgetMax=(model,context)=>model?.source==='qoder'&&context?context:model?.contextMaximum??null;
 function selectModel(key){
+  if(key?.startsWith('opencode:free:')&&state.runtimeId!=='opencode'){
+    toast('免费模型仅限 OpenCode 运行环境。',true);
+    return;
+  }
+  state.requireModelSelection=false;
   state.modelKey=key;
   if(key){ui.models={...ui.models,[state.runtimeId]:key};saveUi();}
   const model=currentModel(),saved=state.snapshot?.preferences.modelDefaults??{};
@@ -202,10 +208,16 @@ function selectModel(key){
   schedulePreflight();
 }
 /** Switch the new-session environment; one that is missing or not set up is never selected. */
-function selectRuntime(runtimeId){
+function selectRuntime(runtimeId,{browseFree=false}={}){
   if(!usable(runtime(runtimeId))){toast(unusableReason(runtime(runtimeId))||'这个运行环境暂时不能使用',true);return false;}
   state.runtimeId=runtimeId;ui.runtimeId=runtimeId;saveUi();
   const current=state.modelKey;
+  if(browseFree||current?.startsWith('opencode:free:')&&runtimeId!=='opencode'){
+    // Leaving a free model must not silently pick a billable alternative.
+    Object.assign(state,{modelKey:null,requireModelSelection:true,reasoning:'',nativeModel:'',contextTokens:null,contextBudget:null});
+    schedulePreflight();
+    return true;
+  }
   if(current==='native'&&!gatewayOnly(runtimeId)&&(ui.models?.[runtimeId]??(runtimeId==='antigravity'?null:'native'))==='native'){selectModel('native');return true;}
   if(current&&current!=='native'&&compatible(runtimeId,currentModel())){ui.models={...ui.models,[runtimeId]:current};saveUi();schedulePreflight();return true;}
   const key=fallbackModel(runtimeId);
@@ -264,7 +276,7 @@ async function snapshot(){
   state.snapshot=await call('snapshot');
   if(!state.projectId||!project())activateProject(state.snapshot.projects[0]?.id??null);
   if(state.sessionId&&!session()){state.sessionId=null;state.events=[];metrics.clear();}
-  if(!state.modelKey){
+  if(!state.modelKey&&!state.requireModelSelection){
     const remembered=runtime(ui.runtimeId);
     state.runtimeId=usable(remembered)?remembered.id:state.snapshot.runtimes.find(usable)?.id??'dsh';
     const key=fallbackModel(state.runtimeId);
@@ -951,7 +963,7 @@ function renderBanner(){
       return;
     }
     if(env&&!usable(env))notes.push(env.checking?`${unusableReason(env)}…`:`${unusableReason(env)}。请换一个运行环境，或到设置 → 运行环境处理。`);
-    else if(!state.modelKey)notes.push(state.runtimeId==='dsh'?'DSH 统一会话需要 Qoder CN 或 WorkBuddy 模型。请在设置 → 模型源下载组件并登录。':state.runtimeId==='claude'?'Claude Code 在 Bridge++ 里只用 Qoder CN 或 WorkBuddy 的模型，不用 Claude 模型。请在设置 → 模型源下载组件并登录。':'请选择模型。');
+    else if(!state.modelKey)notes.push(state.requireModelSelection?(state.runtimeId==='opencode'?'请选择要使用的模型。':'免费模型仅限 OpenCode，请为当前环境重新选择模型。'):gatewayOnly(state.runtimeId)?'请在设置 → 模型源配置可用来源，再选择模型。':'请选择模型。');
     else if(state.modelKey!=='native'&&!currentModel())notes.push('所选模型不在当前目录中，请重新选择或刷新模型源。');
   }
   const limit=s&&!busy(s)?limitNotice(s.lastFailure):'';
@@ -1319,6 +1331,7 @@ function openMenu(anchor,kind){
   menu={kind,anchorId:anchor.id};
   if(kind==='model'){
     state.menuSearch='';openGroups.clear();
+    if(!session()&&state.runtimeId==='opencode')openGroups.add(freeGroup);
     const s=session();
     // A queued change is what the next turn will use, so the controls start from it.
     const base=s?.selectionNext??s?.selection;
@@ -1469,9 +1482,9 @@ function sessionsMenuHtml(){
 }
 /* Two sources carry models with near-identical names (DeepSeek Flash on both), so a model is
  * always shown with its source's letter, and each source is a group that opens on demand. */
-const sourcePrefix={qoder:'Q-',workbuddy:'W-'};
+const sourcePrefix={qoder:'Q-',workbuddy:'W-',opencode:'OC-',openai:'API-'};
 const sourceName=m=>`${sourcePrefix[m?.source]??''}${m?.name??''}`;
-const openGroups=new Set();
+const openGroups=new Set(),freeGroup='opencode-free';
 /* ---------- model price ----------
  * model.pricing (B4): {base, original, free, limited, windows:[{start:'HH:mm',end:'HH:mm',timezone,factor,label}], peak, badge, unit, fetchedAt}
  * A window multiplies the base (factor 0.4 = 4 折); start > end crosses midnight. */
@@ -1522,18 +1535,35 @@ function priceTag(m){
 function modelItemHtml(m){
   return`<button class="menu-item model-item${m.key===state.modelKey?' selected':''}" data-model-key="${esc(m.key)}"><span class="mi-main"><span class="mi-name">${esc(sourceName(m))}</span><span class="mi-sub mono">${esc(m.id)}</span></span><span class="mi-tags">${priceTag(m)}${m.reasoning.some(e=>e!=='none')?'<span class="mi-tag">思考</span>':''}${m.contextMaximum?`<span class="mi-tag">${compact(m.contextMaximum)}</span>`:''}</span>${m.key===state.modelKey?icon('check','mi-check'):''}</button>`;
 }
+async function switchToFreeGroup(){
+  const pending=menu,previous=state.runtimeId;
+  if(pending?.kind!=='model'||session()||$('#modal').open)return;
+  const ok=await confirmDialog('切换运行环境','<p class="modal-text">将切换到opencode环境</p>');
+  if(!ok||pending!==menu||session()||state.runtimeId!==previous)return;
+  if(!selectRuntime('opencode',{browseFree:true}))return;
+  openGroups.add(freeGroup);
+  repaintParams();
+  const head=$('[data-model-group="opencode-free"]');
+  head?.focus({preventScroll:true});
+  head?.scrollIntoView({block:'start'});
+}
 function modelListHtml(){
-  const env=state.runtimeId,q=state.menuSearch.trim().toLowerCase();
-  const groups=['qoder','workbuddy','antigravity'].map(source=>{
-    const all=models().filter(m=>m.source===source&&compatible(env,m));
-    const list=all.filter(m=>!q||`${sourceName(m)} ${m.name} ${m.id}`.toLowerCase().includes(q));
+  const env=state.runtimeId,q=state.menuSearch.trim().toLowerCase(),catalog=models();
+  const groups=Object.keys(sourceNames).flatMap(id=>id==='opencode'?[id,freeGroup]:[id]).map(group=>{
+    const free=group===freeGroup,requiresSwitch=free&&env!=='opencode';
+    const label=free?'OpenCode 免费模型':group==='opencode'?'OpenCode Go':sourceNames[group];
+    const all=catalog.filter(m=>free
+      ?m.source==='opencode'&&m.tier==='free'&&compatible('opencode',m)
+      :m.source===group&&!(group==='opencode'&&m.tier==='free')&&compatible(env,m));
+    const list=all.filter(m=>!q||`${label} ${sourceName(m)} ${m.name} ${m.id}`.toLowerCase().includes(q));
     if(!list.length)return'';
-    // A search shows every match; otherwise a group stays closed until it is opened.
-    const open=!!q||openGroups.has(source),chosen=all.find(m=>m.key===state.modelKey);
-    return`<div class="model-group${open?' open':''}"><button class="model-group-head" data-model-group="${source}" aria-expanded="${open}">${icon('chevronRight','mg-caret')}<span class="mg-name">${esc(sourceNames[source])}</span><span class="mg-count">${q?`${list.length}/${all.length}`:all.length} 个</span>${chosen&&!open?`<span class="mg-chosen" title="当前选择">${icon('check')}${esc(sourceName(chosen))}</span>`:''}</button>${open?`<div class="model-group-body">${list.map(modelItemHtml).join('')}</div>`:''}</div>`;
+    // Search may expose the group, but cannot bypass the runtime confirmation.
+    const open=!requiresSwitch&&(!!q||openGroups.has(group)),chosen=all.find(m=>m.key===state.modelKey);
+    const hint=requiresSwitch?' aria-description="仅能在opencode环境使用" aria-haspopup="dialog"':'';
+    return`<div class="model-group${open?' open':''}"><button class="model-group-head" data-model-group="${group}" aria-expanded="${open}"${hint}>${icon('chevronRight','mg-caret')}<span class="mg-name">${esc(label)}</span><span class="mg-count">${q?`${list.length}/${all.length}`:all.length} 个</span>${chosen&&!open?`<span class="mg-chosen" title="当前选择">${icon('check')}${esc(sourceName(chosen))}</span>`:''}</button>${open?`<div class="model-group-body">${list.map(modelItemHtml).join('')}</div>`:''}</div>`;
   }).join('');
   const native=!gatewayOnly(env)&&(!q||'原生 native'.includes(q))?`<div class="menu-label">原生</div><button class="menu-item model-item${state.modelKey==='native'?' selected':''}" data-model-key="native"><span class="mi-main"><span class="mi-name">原生模型设置</span><span class="mi-sub">使用 ${esc(runtime(env)?.name??'')} 自己的模型与登录</span></span>${state.modelKey==='native'?icon('check','mi-check'):''}</button>`:'';
-  return groups+native||`<div class="menu-empty">${models().length?'没有匹配的模型':'还没有模型目录。请到设置 → 模型源下载组件并登录。'}</div>`;
+  return groups+native||`<div class="menu-empty">${models().length?'没有匹配的模型':'还没有模型目录。请到设置 → 模型源配置或刷新目录。'}</div>`;
 }
 function effortRow(model,value){
   if(!model.reasoning.length)return`<div class="param"><span class="param-label">${icon('bulb')}思考强度</span><span class="param-inline">来源未声明档位，使用默认</span></div>`;
@@ -1794,7 +1824,7 @@ function renderTasksLive(){
   const el=$('#tasks-live');
   if(!el)return;
   const snap=state.snapshot,live=snap.sessions.filter(s=>!s.archived&&busy(s));
-  const sources=['qoder','workbuddy','antigravity'].map(id=>{
+  const sources=Object.keys(sourceNames).map(id=>{
     const c=snap.catalog[id],status=c?.status??'none';
     return`<div class="task-row"><span class="dot ${status==='ready'?'completed':status==='loading'?'running':status==='error'?'failed':'idle'}"></span><span class="task-main static"><span class="task-title">${sourceNames[id]}</span><span class="task-sub">${status==='loading'?'正在读取目录…':status==='needs-component'?'需要下载组件':status==='ready'?`${c.models.filter(m=>m.enabled).length} 个模型 · ${since(c.checkedAt)}更新`:status==='error'?esc(c.error):'尚未读取'}</span></span><button class="icon-btn sm" data-refresh-source="${id}" title="刷新目录" ${status==='loading'?'disabled':''}>${icon('refresh')}</button></div>`;
   }).join('');
@@ -1842,14 +1872,48 @@ function closeSettings(){
   $('#settings').innerHTML='';
 }
 const sourceCard=(id,desc)=>sourceCardHtml(id,desc,state.snapshot.catalog[id],state.snapshot.sourceComponents?.find(c=>c.id===id));
+function goStatus(config){
+  if(config?.mode==='manual')return 'Go 使用已保存的 API Key。';
+  if(config?.mode==='environment')return 'Go 使用环境变量中的 API Key。';
+  const login=config?.login;
+  if(login?.state==='connected')return 'Go 已通过本机 OpenCode 登录验证。';
+  if(login?.state==='detected')return 'Go 使用本机 OpenCode 当前账号。';
+  return login?.message??'正在检测本机 OpenCode 登录。';
+}
+function sourceCards(){
+  const options=state.snapshot.compatible??{};
+  return sourceCard('qoder','独立 SDK 副本，复用官方 CLI 登录态。')+
+    sourceCard('workbuddy','独立 bridge 副本，复用本机 WorkBuddy 登录态。')+
+    sourceCard('antigravity','独立 Gemini 来源，固定由 Antigravity 原生执行。')+
+    sourceCard('opencode',goStatus(options.opencode)+'免费模型仅由 OpenCode 运行。'+(state.snapshot.catalog.opencode?.warning??''))+
+    sourceCard('openai',options.openai?.baseURL||'配置 Chat Completions 接口，自动读取或手动填写模型 ID。');
+}
+function configureSource(source){
+  const custom=source==='openai',config=state.snapshot.compatible?.[source]??{};
+  modal(sourceNames[source],`${custom?`<label for="source-url">Base URL</label>
+    <input id="source-url" type="url" placeholder="https://example.com/v1" value="${esc(config.baseURL??'')}" autocomplete="off" spellcheck="false">
+    <label for="source-models">模型 ID · 多个用逗号分隔，留空读取 /models</label>
+    <input id="source-models" value="${esc((config.modelIds??[]).join(', '))}" autocomplete="off" spellcheck="false">`:
+    `<p>${esc(goStatus(config))}免费模型仅由 OpenCode 运行，不使用 Go 凭据。</p>`}
+    <label for="source-secret">${custom?'API Key':'Go API Key（可选）'}</label>
+    <input id="source-secret" type="password" autocomplete="new-password" spellcheck="false" placeholder="${config.hasKey?'已配置，留空保留原密钥':custom?'仅保存在本机':'留空使用本机登录'}">
+    ${config.hasKey&&config.mode!=='environment'?'<label class="q-option"><input id="source-clear" type="checkbox">清除已保存的密钥</label>':''}
+    <p class="q-note">密钥由系统加密保存。${custom?'更换地址时需重新填写密钥。本机 HTTP 服务可免密钥。':'默认跟随本机 OpenCode 当前选中的 Go 工作区。手填密钥优先，本机登录令牌不会写入 Bridge++。'}</p>`,async()=>{
+      const input=$('#source-secret'),apiKey=input.value;
+      input.value='';
+      await call('provider:configure',{source,apiKey,clearKey:!!$('#source-clear')?.checked,baseURL:$('#source-url')?.value.trim(),modelIds:$('#source-models')?.value??''});
+      capCache.clear();await snapshot();refreshSettingsLive();renderComposerControls();toast('已保存并刷新模型目录');
+    },{confirm:'保存并刷新'});
+  $('#modal').addEventListener('close',()=>{const field=$('#source-secret');if(field)field.value='';},{once:true});
+}
 function catalogRows(){
   const q=state.catalogSearch.toLowerCase(),rows=models().filter(m=>(state.catalogSource==='all'||m.source===state.catalogSource)&&`${m.name} ${m.id} ${m.source}`.toLowerCase().includes(q));
-  return rows.length?rows.map(m=>`<tr><td><div class="model-name">${esc(m.name)}${m.enabled?'':'<span class="muted"> · 不可用</span>'}</div><div class="model-id mono">${esc(m.id)}</div></td><td>${sourceNames[m.source]}</td><td>${m.contexts.length?m.contexts.map(c=>`<span class="ctx-tag${c.tokens===m.defaultContextTokens?' default':''}">${compact(c.tokens)}</span>`).join(''):'<span class="muted">未声明</span>'}</td><td>${m.reasoning.length?m.reasoning.map(e=>`<span class="effort-tag">${esc(effortName(e))}</span>`).join(''):'<span class="muted">默认</span>'}</td><td><button class="link-btn" data-use-model="${esc(m.key)}" ${m.enabled?'':'disabled'}>用于新会话</button></td></tr>`).join(''):'<tr><td colspan="5" class="table-empty">没有匹配的模型。刷新来源目录后，所有可用模型都会列在这里。</td></tr>';
+  return rows.length?rows.map(m=>`<tr><td><div class="model-name">${esc(m.name)}${m.boundRuntime==='opencode'?'<span class="ctx-tag">仅限 OpenCode</span>':''}${m.enabled?'':'<span class="muted"> · 不可用</span>'}</div><div class="model-id mono">${esc(m.id)}</div></td><td>${sourceNames[m.source]}</td><td>${m.contexts.length?m.contexts.map(c=>`<span class="ctx-tag${c.tokens===m.defaultContextTokens?' default':''}">${compact(c.tokens)}</span>`).join(''):'<span class="muted">未声明</span>'}</td><td>${m.reasoning.length?m.reasoning.map(e=>`<span class="effort-tag">${esc(effortName(e))}</span>`).join(''):'<span class="muted">默认</span>'}</td><td><button class="link-btn" data-use-model="${esc(m.key)}" ${m.enabled?'':'disabled'}>${m.boundRuntime==='opencode'?'用 OpenCode 新建':'用于新会话'}</button></td></tr>`).join(''):'<tr><td colspan="5" class="table-empty">没有匹配的模型。刷新来源目录后，所有可用模型都会列在这里。</td></tr>';
 }
 function settingsBody(tab){
   const snap=state.snapshot,theme=snap.preferences.theme??'dark';
   if(tab==='sources')return`<div class="settings-head"><h1>模型源</h1><p>读取账户的真实可用目录。思考强度和上下文窗口使用来源声明的能力，未声明的保持未知。</p></div>
-    <div class="source-grid" id="source-grid">${sourceCard('qoder','独立 SDK 副本，复用官方 CLI 登录态。')}${sourceCard('workbuddy','独立 bridge 副本，复用本机 WorkBuddy 登录态。')}${sourceCard('antigravity','独立 Gemini 来源，固定由 Antigravity 原生执行。')}</div>
+    <div class="source-grid" id="source-grid">${sourceCards()}</div>
     <div class="catalog-controls"><label class="search-field">${icon('search')}<input id="catalog-search" placeholder="搜索模型名称、ID 或来源" value="${esc(state.catalogSearch)}" autocomplete="off"></label><select id="catalog-source"><option value="all">全部来源</option>${Object.entries(sourceNames).map(([id,name])=>`<option value="${id}" ${state.catalogSource===id?'selected':''}>${name}</option>`).join('')}</select></div>
     <div class="table-wrap"><table class="catalog-table"><thead><tr><th>模型 / 上游 ID</th><th>来源</th><th>上下文窗口</th><th>思考强度</th><th></th></tr></thead><tbody id="model-rows">${catalogRows()}</tbody></table></div>
     <div class="note">${icon('info')}<span>Antigravity 来源的 Gemini 固定由 Antigravity 执行，选择后自动切换到该环境。本地压缩预算只影响运行环境何时压缩，不表示上游窗口。</span></div>`;
@@ -1915,7 +1979,7 @@ function runtimeCards(){
 function refreshSettingsLive(){
   if(state.settings==='sources'){
     const grid=$('#source-grid');
-    if(grid)grid.innerHTML=sourceCard('qoder','独立 SDK 副本，复用官方 CLI 登录态。')+sourceCard('workbuddy','独立 bridge 副本，复用本机 WorkBuddy 登录态。')+sourceCard('antigravity','独立 Gemini 来源，固定由 Antigravity 原生执行。');
+    if(grid)grid.innerHTML=sourceCards();
     const rows=$('#model-rows');
     if(rows)rows.innerHTML=catalogRows();
   }else if(state.settings==='runtimes'||state.settings==='services'){
@@ -2363,7 +2427,7 @@ async function saveModelDefault(){
 
 /* ---------- events ---------- */
 document.addEventListener('mousedown',e=>{
-  if(!menu)return;
+  if(!menu||$('#modal').open)return;
   if(e.target.closest('#popover')||e.target.closest(`#${menu.anchorId}`))return;
   closeMenu();
 });
@@ -2443,6 +2507,10 @@ document.addEventListener('click',e=>{
   }
   if((el=hit('[data-model-group]'))){
     const source=el.dataset.modelGroup;
+    if(source===freeGroup&&state.runtimeId!=='opencode'){
+      void action(switchToFreeGroup);
+      return;
+    }
     if(openGroups.has(source))openGroups.delete(source);else openGroups.add(source);
     const list=$('#menu-list');if(list){list.innerHTML=modelListHtml();placeMenu();}
     return;
@@ -2527,6 +2595,7 @@ document.addEventListener('click',e=>{
     });
     return;
   }
+  if((el=hit('[data-configure-source]'))){configureSource(el.dataset.configureSource);return;}
   if((el=hit('[data-refresh-source]'))){
     const source=el.dataset.refreshSource;
     void action(async()=>{
@@ -2653,6 +2722,7 @@ document.addEventListener('click',e=>{
   }
 });
 document.addEventListener('keydown',e=>{
+  if($('#modal').open)return;
   const key=e.key.toLowerCase();
   if(e.key==='Escape'){
     if(menu){closeMenu();e.preventDefault();return;}
@@ -2752,7 +2822,7 @@ document.addEventListener('change',e=>{
 // One snapshot at a time: changes that arrive while it is in flight are folded into a single follow-up.
 let refreshing=false,refreshAgain=false;
 /** Changes whenever a source's catalog or balance is re-read, so an open model menu can reprice at once. */
-const catalogStamp=()=>['qoder','workbuddy'].map(source=>{const c=state.snapshot?.catalog?.[source];return`${c?.checkedAt??''}|${c?.account?.fetchedAt??''}`;}).join(',');
+const catalogStamp=()=>Object.keys(sourceNames).map(source=>{const c=state.snapshot?.catalog?.[source];return`${c?.checkedAt??''}|${c?.account?.fetchedAt??''}`;}).join(',');
 async function refreshFromBackend(){
   if(refreshing){refreshAgain=true;return;}
   refreshing=true;

@@ -1,3 +1,4 @@
+import {claudeProfile,prepareClaudeProfile} from '../services/claude-isolation.mjs';
 import {existsSync} from 'node:fs';
 import {mkdir,readFile,readdir,stat} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -38,7 +39,7 @@ async function hasNativeRecord(configDir,id){
 // Claude Code reads these besides the prefixed ones; inherited values change its behaviour.
 export const CLAUDE_DROPPED_ENV=['API_TIMEOUT_MS','API_FORCE_IDLE_TIMEOUT','AWS_BEARER_TOKEN_BEDROCK','BASH_DEFAULT_TIMEOUT_MS','BASH_MAX_TIMEOUT_MS','BASH_MAX_OUTPUT_LENGTH','CLOUD_ML_REGION','IS_DEMO','IS_SANDBOX','MAX_THINKING_TOKENS','MAX_MCP_OUTPUT_TOKENS','MAX_STRUCTURED_OUTPUT_RETRIES','SLASH_COMMAND_TOOL_CHAR_BUDGET','USE_API_CONTEXT_MANAGEMENT','USE_BUILTIN_RIPGREP','USE_LOCAL_OAUTH','USE_STAGING_OAUTH','USER_TYPE','FORCE_AUTOUPDATE_PLUGINS','FORCE_CODE_TERMINAL','FORCE_PROMPT_CACHING_5M','ENABLE_BETA_TRACING_DETAILED','ENABLE_CLAUDEAI_MCP_SERVERS','ENABLE_ENHANCED_TELEMETRY_BETA','ENABLE_MCP_LARGE_OUTPUT_FILES','ENABLE_PROMPT_CACHING_1H','ENABLE_PROMPT_CACHING_1H_BEDROCK','ENABLE_TOOL_SEARCH','DISABLE_AUTOUPDATER','DISABLE_AUTO_COMPACT','DISABLE_BRIEF_MODE_STOP_HOOK','DISABLE_BUG_COMMAND','DISABLE_COMPACT','DISABLE_COST_WARNINGS','DISABLE_DOCTOR_COMMAND','DISABLE_ERROR_REPORTING','DISABLE_EXTRA_USAGE_COMMAND','DISABLE_FEEDBACK_COMMAND','DISABLE_GROWTHBOOK','DISABLE_INSTALLATION_CHECKS','DISABLE_INSTALL_GITHUB_APP_COMMAND','DISABLE_INTERLEAVED_THINKING','DISABLE_LOGIN_COMMAND','DISABLE_LOGOUT_COMMAND','DISABLE_MICROCOMPACT','DISABLE_TELEMETRY','DISABLE_UPDATES','DISABLE_UPGRADE_COMMAND'];
 const CLAUDE_DROPPED_NAMES=new Set(CLAUDE_DROPPED_ENV),CLAUDE_DROPPED_PREFIXES=['VERTEX_REGION_','DISABLE_PROMPT_CACHING'];
-const claudeDropped=key=>{const upper=key.toUpperCase();return CLAUDE_DROPPED_NAMES.has(upper)||CLAUDE_DROPPED_PREFIXES.some(prefix=>upper.startsWith(prefix))||/^(ANTHROPIC_|CLAUDE|MCP_|OTEL_)/i.test(key);};
+const claudeDropped=key=>{const upper=key.toUpperCase();return CLAUDE_DROPPED_NAMES.has(upper)||CLAUDE_DROPPED_PREFIXES.some(prefix=>upper.startsWith(prefix))||/^(ANTHROPIC_|CLAUDE|MCP_|OTEL_|OPENCODE|OPENAI_|AWB_)/i.test(key);};
 const CLAUDE_OPTIONAL_OUTPUT_ENV={CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION:'0',CLAUDE_CODE_ENABLE_AWAY_SUMMARY:'0'};
 
 export function claudeLaunchSettings(options,{platform=process.platform}={}){
@@ -47,7 +48,7 @@ export function claudeLaunchSettings(options,{platform=process.platform}={}){
   // Native shell tool selection: ask for the PowerShell tool on Windows; every
   // version keeps its native Bash registration as the fallback.
   const shellEnv=platform==='win32'?{CLAUDE_CODE_USE_POWERSHELL_TOOL:'1'}:{};
-  Object.assign(env,{CLAUDE_CONFIG_DIR:configDir,ANTHROPIC_BASE_URL:String(endpoint.baseURL).replace(/\/v1\/?$/,''),ANTHROPIC_AUTH_TOKEN:endpoint.key,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',DISABLE_TELEMETRY:'1',DISABLE_ERROR_REPORTING:'1',DISABLE_AUTOUPDATER:'1',DISABLE_LOGIN_COMMAND:'1',CLAUDE_CODE_DISABLE_LAUNCHER_SIGN_IN:'1',CLAUDE_CODE_ATTRIBUTION_HEADER:'0',CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:'1',CLAUDE_CODE_DISABLE_CRON:'1'});
+  Object.assign(env,{...claudeProfile(configDir),CLAUDE_CONFIG_DIR:configDir,ANTHROPIC_BASE_URL:String(endpoint.baseURL).replace(/\/v1\/?$/,''),ANTHROPIC_AUTH_TOKEN:endpoint.key,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',DISABLE_TELEMETRY:'1',DISABLE_ERROR_REPORTING:'1',DISABLE_AUTOUPDATER:'1',DISABLE_LOGIN_COMMAND:'1',CLAUDE_CODE_DISABLE_LAUNCHER_SIGN_IN:'1',CLAUDE_CODE_ATTRIBUTION_HEADER:'0',CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:'1',CLAUDE_CODE_DISABLE_CRON:'1'});
   Object.assign(env,CLAUDE_OPTIONAL_OUTPUT_ENV,shellEnv);
   // Loopback must never go through a user proxy: the gateway is always local.
   const mergeNoProxy=value=>{const items=String(value??'').split(',').map(item=>item.trim()).filter(Boolean);for(const item of ['127.0.0.1','localhost','::1'])if(!items.includes(item))items.push(item);return items.join(',');};
@@ -60,7 +61,7 @@ export function claudeLaunchSettings(options,{platform=process.platform}={}){
   const output=model.maxOutputTokens??variant.maxOutputTokens;if(Number.isFinite(output)&&output>0)env.CLAUDE_CODE_MAX_OUTPUT_TOKENS=String(output);
   // Only the controlled values belong in flag settings, never the inherited process environment.
   const controlled={CLAUDE_CONFIG_DIR:env.CLAUDE_CONFIG_DIR,ANTHROPIC_BASE_URL:env.ANTHROPIC_BASE_URL,...Object.fromEntries(MODEL_ENV.map(key=>[key,variant.id])),...(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS?{CLAUDE_CODE_MAX_CONTEXT_TOKENS:env.CLAUDE_CODE_MAX_CONTEXT_TOKENS}:{}),...(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW?{CLAUDE_CODE_AUTO_COMPACT_WINDOW:env.CLAUDE_CODE_AUTO_COMPACT_WINDOW}:{}),...(env.CLAUDE_CODE_MAX_OUTPUT_TOKENS?{CLAUDE_CODE_MAX_OUTPUT_TOKENS:env.CLAUDE_CODE_MAX_OUTPUT_TOKENS}:{}),CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',DISABLE_TELEMETRY:'1',DISABLE_ERROR_REPORTING:'1',DISABLE_AUTOUPDATER:'1',DISABLE_LOGIN_COMMAND:'1',CLAUDE_CODE_DISABLE_LAUNCHER_SIGN_IN:'1',CLAUDE_CODE_ATTRIBUTION_HEADER:'0',CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:'1',CLAUDE_CODE_DISABLE_CRON:'1',NO_PROXY:env.NO_PROXY,no_proxy:env.no_proxy,CLAUDE_CODE_USE_BEDROCK:'0',CLAUDE_CODE_USE_VERTEX:'0',CLAUDE_CODE_USE_FOUNDRY:'0'};
-  const args=['-p','--input-format','stream-json','--output-format','stream-json','--verbose','--include-partial-messages','--permission-prompt-tool','stdio','--model',variant.id,'--disallowedTools','ScheduleWakeup'];
+  const args=['-p','--setting-sources','','--strict-mcp-config','--input-format','stream-json','--output-format','stream-json','--verbose','--include-partial-messages','--permission-prompt-tool','stdio','--model',variant.id,'--disallowedTools','ScheduleWakeup'];
   if(resume&&session.nativeId)args.push('--resume',session.nativeId);else args.push('--session-id',session.id);
   if(permissionMode!=null){const mode=claudePermissionNative(permissionMode,options.runtime);args.push('--permission-mode',mode);if(mode==='bypassPermissions')args.push('--allow-dangerously-skip-permissions');}
   // A tool executor keeps no memory of its own between sessions: the model would otherwise spend requests
@@ -87,7 +88,7 @@ export class ClaudeAdapter extends RuntimeLifecycle {
   }
   async start(){
     this.checkOpen();const credentials=join(this.configDir,'.credentials.json');if(existsSync(credentials))throw new Error(`Bridge++ 的 Claude Code 私有配置目录里出现了登录凭据文件，Bridge++ 保持非登录态；请删除 ${credentials} 后重试`);
-    await mkdir(this.configDir,{recursive:true});
+    await prepareClaudeProfile(this.configDir);
     const rules=await this.agentRules?.injection();await writeRulesFile(join(this.configDir,'CLAUDE.md'),rulesDocument(rules?.text??''));
     if(rules?.version&&!this.commandDiscovery)await this.saveNative(this.session.nativeId,{rulesVersion:rules.version});
     const resume=!!this.session.nativeId&&await hasNativeRecord(this.configDir,this.session.id);
