@@ -106,12 +106,12 @@ test('the gateway keeps session binding and upstream error details private on bo
 test('preflight and session creation keep provider separate from runtime, with no native fallback',()=>{
   const model=compatibleModel(chat('flash'),'go','https://example.com');
   const catalog={opencode:{models:[model]}};
-  for(const runtimeId of ['opencode','pi','kimi','dsh','claude','codex']){
+  for(const runtimeId of ['opencode','pi','zcode','kimi','dsh','claude','codex']){
     const result=resolveDefaults({runtimeId,modelKey:model.key},catalog,[{id:runtimeId,status:'ready'}]);
     assert.equal(result.runtimeId,runtimeId);assert.equal(result.modelKey,model.key);
     const validate=selection=>Sessions.prototype.validate.call({providers:{get:()=>model}},runtimeId,selection);
     assert.equal(validate(select(model)).contextTokens,1000000);
-    if(['opencode','pi','claude'].includes(runtimeId))assert.throws(()=>validate({modelKey:'native'}));
+    if(['opencode','pi','zcode','claude'].includes(runtimeId))assert.throws(()=>validate({modelKey:'native'}));
   }
   for(const id of ['opencode','pi'])assert.equal(permissionCatalog({id}).default,'ask');
   const options={model,variant:variantFor(model,select(model)),session:{selection:select(model)},endpoint:{baseURL:'http://127.0.0.1:1/v1',key:randomUUID()}};

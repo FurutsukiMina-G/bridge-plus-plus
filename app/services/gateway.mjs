@@ -35,8 +35,23 @@ export class Gateway {
   catalog(source,runtimeId){
     const scope=`${runtimeId}/${source}`,{batchRules,sanitize}=getRequestEconomy(this.store.state?.preferences);
     return {economy:{batchRules,sanitize},models:[...this.variants.values()].filter(x=>x.model.source===source&&x.runtimeId===runtimeId),revision:this.revisions.get(scope)??0};}
-  async register(model,variant,selection,runtimeId,sessionId){if(this.closed)throw new Error('Gateway closed');if(model.boundRuntime||model.source==='opencode'&&model.tier==='free'||!['qoder','workbuddy'].includes(model.source)&&!directSource(model.source))throw new Error('This source must use its native runtime');bridgePromptConfig(runtimeId);if(sessionId!==undefined&&(typeof sessionId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(sessionId)))throw new Error('Invalid gateway session');const scope=`${runtimeId}/${model.source}`,key=`${scope}/${variant.id}`,value=structuredClone({model,variant,selection,runtimeId});if(JSON.stringify(this.variants.get(key))!==JSON.stringify(value)){this.variants.set(key,value);this.revisions.set(scope,(this.revisions.get(scope)??0)+1);}if(sessionId)this.bindings.set(`${scope}/${sessionId}`,{variantKey:key,...structuredClone(value)});await this.start();return {baseURL:`${this.base}/${scope}${sessionId?`/session/${sessionId}`:''}/v1`,key:this.key,model:variant.id};}
-  forgetSession({runtimeId,id,selection}){const source=String(selection?.modelKey??'').split(':')[0];this.bindings.delete(`${runtimeId}/${source}/${id}`);}
+  // ZCode reads an API key from a file. Give it only this session's Chat
+  // Completions route and revoke it when the native process goes away.
+  zcodeRoutes=new Map();
+  zcodeEndpoint(baseURL,model){
+    const path=new URL(baseURL).pathname+'/chat/completions', key=randomBytes(32).toString('hex');
+    const grant={key,active:false};
+    this.zcodeRoutes.set(path,grant);
+    return {baseURL,model,key,setActive:(value,mode)=>{grant.active=value===true;grant.readonly=mode==='readonly';},
+      revoke:()=>{if(this.zcodeRoutes.get(path)===grant)this.zcodeRoutes.delete(path);}};
+  }
+  async register(model,variant,selection,runtimeId,sessionId){
+    if(runtimeId==='zcode'&&!sessionId)throw new Error('ZCode 需要绑定会话');
+    if(this.closed)throw new Error('Gateway closed');if(model.boundRuntime||model.source==='opencode'&&model.tier==='free'||!['qoder','workbuddy'].includes(model.source)&&!directSource(model.source))throw new Error('This source must use its native runtime');bridgePromptConfig(runtimeId);if(sessionId!==undefined&&(typeof sessionId!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(sessionId)))throw new Error('Invalid gateway session');const scope=`${runtimeId}/${model.source}`,key=`${scope}/${variant.id}`,value=structuredClone({model,variant,selection,runtimeId});if(JSON.stringify(this.variants.get(key))!==JSON.stringify(value)){this.variants.set(key,value);this.revisions.set(scope,(this.revisions.get(scope)??0)+1);}if(sessionId)this.bindings.set(`${scope}/${sessionId}`,{variantKey:key,...structuredClone(value)});await this.start();
+    const baseURL=`${this.base}/${scope}${sessionId?`/session/${sessionId}`:''}/v1`;
+    return runtimeId==='zcode'?this.zcodeEndpoint(baseURL,variant.id):{baseURL,key:this.key,model:variant.id};
+  }
+  forgetSession({runtimeId,id,selection}){const source=String(selection?.modelKey??'').split(':')[0];this.bindings.delete(`${runtimeId}/${source}/${id}`);if(runtimeId==='zcode')this.zcodeRoutes.delete(`/zcode/${source}/session/${id}/v1/chat/completions`);}
   async ensureWorker(source,runtimeId,{retain=false}={}){
     bridgePromptConfig(runtimeId);
     const worker=await this.workers.ensure(source,runtimeId,{retain});
@@ -104,10 +119,13 @@ export class Gateway {
       return this.claudeRoute(req,res,/^\/claude\/(qoder|workbuddy|opencode|openai)\/session\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})\/v1\/(messages(?:\/count_tokens)?|models)$/.exec(path));
     }
     const send=(status,value)=>{if(status>=400&&value?.error){value={...value,error:failureValue(value.error,[this.key])};this.onLocalFailure?.(req,value.error,status);}res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value));};
-    if(!gatewayAuthorized(req,this.key)){send(403,{error:{code:'authentication_failed',message:'模型服务鉴权失败'}});return;}
+    const scoped=!this.service&&req.url?.startsWith('/zcode/');
+    const grant=scoped?this.zcodeRoutes.get(req.url):null;
+    const authorized=scoped?req.method==='POST'&&grant?.active&&gatewayAuthorized(req,grant.key):gatewayAuthorized(req,this.key);
+    if(!authorized){send(403,{error:{code:'authentication_failed',message:'模型服务鉴权失败'}});return;}
     if(req.url==='/search/anthropic/v1/messages'&&!this.service)return this.searchRoute(req,res,send);
     const external=this.service&&/^\/(?:(dsh|kimi|codex)\/)?v1\/(models|chat\/completions|responses)$/.exec(req.url??'');
-    const match=this.service?(external?[external[0],external[1]??this.service.defaultProfile,this.service.source,undefined,external[2]]:null):/^\/(dsh|kimi|codex|claude|opencode|pi)\/(qoder|workbuddy|opencode|openai)(?:\/session\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127}))?\/v1\/(models|chat\/completions|responses)$/.exec(req.url??'');if(!match){send(404,{error:{code:'route_not_found',message:'模型服务接口不存在'}});return;}
+    const match=this.service?(external?[external[0],external[1]??this.service.defaultProfile,this.service.source,undefined,external[2]]:null):/^\/(dsh|kimi|codex|claude|opencode|pi|zcode)\/(qoder|workbuddy|opencode|openai)(?:\/session\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127}))?\/v1\/(models|chat\/completions|responses)$/.exec(req.url??'');if(!match){send(404,{error:{code:'route_not_found',message:'模型服务接口不存在'}});return;}
     const [,runtimeId,source,sessionId,route]=match;const routeBase=this.service?`${this.base}/${runtimeId}/v1`:`${this.base}/${runtimeId}/${source}${sessionId?`/session/${sessionId}`:''}/v1`;
     const binding=sessionId?this.bindings.get(`${runtimeId}/${source}/${sessionId}`):null;
     if(directSource(source)&&!binding){send(404,{error:{message:'缺少当前会话的模型绑定'}});return;}
@@ -117,13 +135,19 @@ export class Gateway {
     if(!['chat/completions','responses'].includes(route)||req.method!=='POST'){send(405,{error:{code:'method_not_allowed',message:'此模型接口不支持该 HTTP 方法'}});return;}
     let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>32*1024*1024){send(413,{error:{message:'Request exceeds 32 MiB'}});return;}chunks.push(chunk);}let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{send(400,{error:{message:'Invalid JSON'}});return;}
     if(!body||typeof body!=='object'||Array.isArray(body)){send(400,{error:{message:'JSON object required'}});return;}
+    if(scoped&&JSON.stringify(body).includes(grant.key)){
+      send(400,{error:{message:'消息包含当前 ZCode 会话的本机凭据，已阻止发送'}});return;
+    }
+    if(grant?.readonly&&body.tools!=null&&(!Array.isArray(body.tools)||body.tools.some(t=>t?.function?.name!=='Read'))){
+      send(403,{error:{message:'ZCode 未应用只读工具限制，已停止发送'}});return;
+    }
     // Only requests that declare tools are real agent turns; side requests carry none
     // or forbid tool calls. One rule for chat, Anthropic messages and Codex responses.
     const {auxiliary,toolsCount}=requestKind(body,req.headers);
     // DSH auto-review unconditionally sends temperature:0. Drop that field so
     // reviewers use source defaults; sampling overrides still cannot be forwarded.
     if(runtimeId==='dsh'&&body.temperature===0)delete body.temperature;
-    if(!directSource(source)&&['opencode','pi'].includes(runtimeId))for(const field of ['temperature','top_p','frequency_penalty','presence_penalty'])delete body[field];
+    if(!directSource(source)&&['opencode','pi','zcode'].includes(runtimeId))for(const field of ['temperature','top_p','frequency_penalty','presence_penalty'])delete body[field];
     try{if(!directSource(source))assertSamplingSupported(body);}catch(error){send(400,{error:{message:error.message,code:'unsupported_parameter'}});return;}
     let selected=binding??this.variants.get(`${runtimeId}/${source}/${body.model}`);
     if(!selected&&this.service){const error=await this.emptyCatalogLogin?.();if(error){send(503,{error});return;}selected=this.variants.get(`${runtimeId}/${source}/${body.model}`);}
@@ -135,6 +159,7 @@ export class Gateway {
       selected={...selected,selection:{...selected.selection,reasoning:effort??null}};
       try{const inspect=value=>{if(Array.isArray(value)){for(const part of value)inspect(part);}else if(value&&typeof value==='object'){if(['input_image','image_url','image'].includes(value.type))historyText([value],()=>{},true);else{inspect(value.content);inspect(value.input);}}};inspect(body.messages??body.input);}catch{send(400,{error:{code:'unsupported_content',message:'图片只接受有效的内联 data URL，并遵守媒体大小上限；Bridge++ 不代取远程图片或本地路径。'}});return;}
     }
+    if(scoped&&(!grant.active||this.zcodeRoutes.get(req.url)!==grant)){send(403,{error:{message:'ZCode 会话已关闭'}});return;}
     if(binding!==null&&binding.variantKey!==`${runtimeId}/${source}/${body.model}`){send(409,{error:{message:'此会话未选择该模型或参数'}});return;}
     try{validateSelection(this.providers.get(selected.model.key),selected.selection);}catch(error){send(409,{error:{message:error.message}});return;}
     if(res.destroyed)return;
@@ -211,7 +236,8 @@ export class Gateway {
         upstream=direct.response;upstreamKey=direct.key;
       }catch(error){
         if(!(error instanceof OpenCodeLoginError))throw error;
-        upstream=Response.json({error:{message:error.message,code:'opencode_login_required',automatic_retry:false}},{status:401});
+        const local=['missing','untrusted','notReady','unavailable','providerMismatch'].includes(error.state);
+        upstream=Response.json({error:{message:error.message,code:local?'opencode_local_unavailable':'opencode_login_required',automatic_retry:false}},{status:local?503:401});
       }
     }else{
       const worker=leasedWorker;upstreamKey=worker.key;
@@ -242,5 +268,5 @@ export class Gateway {
     }});
     }finally{await effLease?.end?.({sent:effSent,usageSeen:effUsageSeen});this.workers.release(leasedWorker);controller.abort();this.controllers.delete(controller);res.removeListener('close',abort);}
   }
-  async close(){this.closed=true;for(const controller of this.controllers)controller.abort();await this.generationAgent?.destroy();await this.workers.close();await this.starting?.catch(()=>{});if(this.server){this.server.closeAllConnections();await new Promise(resolve=>this.server.close(resolve));this.server=null;}}
+  async close(){this.closed=true;this.zcodeRoutes.clear();for(const controller of this.controllers)controller.abort();await this.generationAgent?.destroy();await this.workers.close();await this.starting?.catch(()=>{});if(this.server){this.server.closeAllConnections();await new Promise(resolve=>this.server.close(resolve));this.server=null;}}
 }

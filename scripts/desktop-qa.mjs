@@ -6,7 +6,7 @@ import {runRegression} from './desktop-regression.mjs';
 import {catalogModel,desktopDriver,preferredNativeModel,recordBranch} from './desktop-qa-support.mjs';
 import {unusableReason} from '../app/ui/setup.js';
 
-const runtimeIds=['antigravity','claude','codex','dsh','kimi','opencode','pi'];
+const runtimeIds=['antigravity','claude','codex','dsh','kimi','opencode','pi','zcode'];
 const ready=runtime=>runtime?.status==='ready';
 const modelSelector=(attribute,key)=>`[${attribute}=${JSON.stringify(key)}]`;
 
@@ -244,6 +244,9 @@ export async function run({window,methods,store,withCommandResponses,withService
       await js('document.querySelector(".runtime-card .rt-opencode").closest("article").scrollIntoView({block:"center"})');
       await new Promise(resolve=>setTimeout(resolve,350));
       await capture('03-opencode-pi');
+      await js('document.querySelector(".runtime-card .rt-zcode").closest("article").scrollIntoView({block:"center"})');
+      await driver.pause(350);
+      await capture('03-zcode');
       await click('#close-settings');
       await click('[data-rtab="files"]');
       assert.ok(await exists('#tree, #rp-body .pane-empty'));

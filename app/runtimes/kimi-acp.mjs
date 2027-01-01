@@ -94,7 +94,8 @@ export function kimiPermissionQuestionResult(params,choice,answer={}){
   return {outcome:chosen?{outcome:'selected',optionId:chosen.optionId}:{outcome:'cancelled'}};
 }export class KimiAcpAdapter extends RuntimeLifecycle {
   constructor(options){super(options);this.requests=new Map();this.nativeTurn=0;this.commandsReady=new Promise(resolve=>{this.resolveCommands=resolve;});}
-  async commands(){await this.ensureStarted();if(!this.availableCommands)await this.commandsReady;this.checkOpen();return commandView('kimi',this.session.selection?.modelKey,this.availableCommands);}
+  commandView(){return commandView(this.runtime?.id??'kimi',this.session.selection?.modelKey,this.availableCommands);}
+  async commands(){await this.ensureStarted();if(!this.availableCommands)await this.commandsReady;this.checkOpen();return this.commandView();}
   async start(){
     const env={};if(this.endpoint){const home=join(this.dir,'kimi-home');await mkdir(home,{recursive:true});const original=process.env.KIMI_CODE_HOME??join(homedir(),'.kimi-code');let base={};try{base=parse(await readFile(join(original,'config.toml'),'utf8'));}catch(e){if(e.code!=='ENOENT')throw new Error('原生 Kimi 配置不可读取，请先在原生程序中修复。');}await writeFile(join(home,'config.toml'),stringify(mergeKimiConfig(base,parse(kimiAcpConfig(this)),original)),{mode:0o600});env.KIMI_CODE_HOME=home;env.AWB_GATEWAY_KEY=this.endpoint.key;
       // Preserve the user's explicit MCP configuration in the private home when present.
@@ -105,7 +106,7 @@ export function kimiPermissionQuestionResult(params,choice,answer={}){
   }
   async connectAcp(command,args,options){
     this.rpc=new RpcProcess((this.launchProcess??launch)(command,args,options),{jsonrpc:true,timeoutMs:180000,maxEventBytes:72*1024*1024});this.rpc.on('message',m=>{void this.enqueue(()=>this.closed?undefined:this.message(m));});this.rpc.on('closed',e=>{void this.enqueue(async()=>{if(!this.closed&&this.running&&!this.pendingPrompt){this.running=false;await this.emit({type:'error',text:e.message});await this.emit({type:'turn-end',status:'failed'});}});});
-    const result=await this.rpc.request('initialize',{protocolVersion:1,clientInfo:{name:'agent-workbench',title:'Bridge++',version:'0.1.27'},clientCapabilities:{elicitation:{form:{}}}});
+    const result=await this.rpc.request('initialize',{protocolVersion:1,clientInfo:{name:'agent-workbench',title:'Bridge++',version:'0.1.28'},clientCapabilities:{elicitation:{form:{}}}});
     this.promptCapabilities=result.agentCapabilities?.promptCapabilities??{};
     this.checkOpen();await this.emit({type:'notice',text:`${result.agentInfo?.name??'Kimi Code'} ${result.agentInfo?.version??''} · ACP 已连接。`});
     if(this.openSession)return this.openSession(result);
@@ -117,7 +118,11 @@ export function kimiPermissionQuestionResult(params,choice,answer={}){
     }
     this.checkOpen();if(!this.endpoint&&this.session.selection.nativeModel)await this.rpc.request('session/set_config_option',{sessionId:this.nativeId,configId:'model',value:this.session.selection.nativeModel});this.checkOpen();this.ready=true;
   }
-  async message(m){if(m.method==='session/update'){const update=m.params.update;if(update.sessionUpdate==='available_commands_update'){this.availableCommands=update.availableCommands??[];this.resolveCommands();await this.emit({type:'commands',...commandView('kimi',this.session.selection?.modelKey,this.availableCommands)});return;}if(!this.loading)await this.emit(kimiAcpEvent(update));return;}
+  async message(m){if(m.method==='session/update'){const update=m.params.update;if(update.sessionUpdate==='available_commands_update'){
+      if(this.nativeId&&m.params.sessionId&&m.params.sessionId!==this.nativeId)return;
+      this.availableCommands=Array.isArray(update.availableCommands)?update.availableCommands:[];
+      this.resolveCommands();await this.emit({type:'commands',...this.commandView()});return;
+    }if(!this.loading)await this.emit(kimiAcpEvent(update));return;}
     // JSON-RPC IDs restart with the native process; persisted approval IDs cannot.
     if(m.id!==undefined&&m.method==='elicitation/create'){
       if(this.permissionMode==='readonly'){this.rpc.respond(m.id,{action:'decline'});await this.emit({type:'error',source:'native-permission',code:'permission_denied',text:'只读模式下已自动放弃 Kimi 提问；本轮不自动续作。'});return;}
@@ -142,7 +147,9 @@ export function kimiPermissionQuestionResult(params,choice,answer={}){
       if(!['image','audio'].includes(attachment.kind)||this.promptCapabilities?.[attachment.kind]!==true)throw new Error('ACP 握手未声明此附件能力');
       return {type:attachment.kind,mimeType:attachment.mime,data:(await readFile(attachment.path)).toString('base64')};
     }))];
-    this.checkOpen();this.running=true;
+    this.checkOpen();
+    const completion=await this.commandCompletion?.(text);
+    this.running=true;
     const nativeTurn=++this.nativeTurn;this.pendingPrompt=nativeTurn;
     const finish=(result,error)=>this.enqueue(async()=>{
       if(this.closed||this.pendingPrompt!==nativeTurn)return;
@@ -157,7 +164,9 @@ export function kimiPermissionQuestionResult(params,choice,answer={}){
       if(['max_tokens','max_turn_requests','refusal'].includes(result.stopReason))await this.emit({type:'notice',text:reason.message});
       await this.emit({type:'turn-end',status:result.error?'failed':kimiStopStatus(result.stopReason),retainAdapter:['max_tokens','max_turn_requests'].includes(result.stopReason),data:failureValue(result),...reason?{reason}:{},nativeTurn,promptAdmission:'accepted'});
     });
-    void this.rpc.request('session/prompt',{sessionId:this.nativeId,prompt},0).then(result=>finish(result),error=>finish(undefined,error));
+    const call=this.rpc.request('session/prompt',{sessionId:this.nativeId,prompt},0);
+    const completed=completion?completion(call):call;
+    void completed.then(result=>finish(result),error=>finish(undefined,error));
     return {promptAdmission:'submitted'};
   }
   async approve(id,choice,answer){const m=this.requests.get(id);if(!m)throw new Error('授权已过期');    if(m.method==='elicitation/create'){this.rpc.respond(m.id,kimiElicitationResult(kimiElicitationQuestions(m.params),choice,answer,m.params?.requestedSchema?.properties));this.requests.delete(id);return;}

@@ -26,7 +26,9 @@ export class DshAdapter extends RuntimeLifecycle {
     await this.ensureStarted();this.checkOpen();if(attachments.length)throw new Error('当前 DSH 斜杠命令暂不支持附件，请单独发送文字命令。');
     await this.connectApprovals();this.running=true;
     try{
-      const value=await this.host.rpc('commands/execute',{agentId:this.nativeId,line,submittedAttachments:[]}),result=value?.result;
+      // The host accepts only canonical names, including for translated aliases.
+      const nativeLine=line.replace(/^\/\S+/,()=>'/'+command.name);
+      const value=await this.host.rpc('commands/execute',{agentId:this.nativeId,line:nativeLine,submittedAttachments:[]}),result=value?.result;
       if(!result||!['success','error'].includes(result.kind))throw new Error('DSH 未返回有效的命令执行结果');
       await this.emit({type:'notice',source:'commands',text:result.text||'DSH 命令已执行。',data:{kind:result.kind}});
       const pending=result.kind==='success'&&(command.name==='plan'&&!!args&&args!=='off'||command.name==='goal'&&!!args&&!['clear','pause'].includes(args));

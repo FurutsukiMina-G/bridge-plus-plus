@@ -6,6 +6,29 @@ import {EventEmitter} from 'node:events';
 import {ContextPool} from '../bridges/workbuddy-bridge/src/context.mjs';
 import {normalizeQoder,validateSelection,variantFor} from '../app/core/catalog.mjs';
 import {CatalogVerifier} from '../app/services/catalog-verifier.mjs';
+import {bindVerifiedResponse,matchesResponse,sameModelId} from '../bridges/workbuddy-bridge/src/protocol.mjs';
+test('WorkBuddy free Hy4.1 responses require a fresh zero-price match, never a related paid model',async()=>{
+  const id='hy4.1-flash',name='Hy4.1 flash',live={id,name,creditMultiplier:0};
+  let rows=[live,{id:id+'-paid',name,creditMultiplier:0.03}],reads=0;
+  const verifier=new CatalogVerifier(async()=>{reads++;return rows;});
+  const request={model:id,responseAlias:id+'-free'};
+  assert.equal(matchesResponse(id+'-free',request),false);
+  const check=()=>verifier.verify(id,name,{requireFree:true});
+  bindVerifiedResponse(request,await check());
+  assert.equal(request.model,id);
+  assert.equal(matchesResponse(id+'-free',{...request}),true);
+  assert.equal(sameModelId(id+'-free',id),false);
+  assert.equal(matchesResponse(id+'-free',JSON.parse(JSON.stringify(request))),false);
+  for(const mismatch of [id+'-paid','hy4-flash-free','hy4.2-flash-free','other-free',undefined])
+    assert.equal(matchesResponse(mismatch,request),false);
+  for(const wrong of [{...live,name:'other'},{...live,creditMultiplier:0.03},{...live,creditMultiplier:null},{...live,id:id+'-paid'}]){
+    const rejected={model:id};bindVerifiedResponse(rejected,wrong);
+    assert.equal(matchesResponse(id+'-free',rejected),false);
+    rows=[wrong];await assert.rejects(check());
+  }
+  rows=[live,{...live,id:id+'-free'}];await assert.rejects(check());
+  assert.equal(reads,6);
+});
 import {relayCompletion} from '../app/services/gateway-usage.mjs';
 import {Sessions} from '../app/services/sessions.mjs';
 import {Store} from '../app/core/store.mjs';

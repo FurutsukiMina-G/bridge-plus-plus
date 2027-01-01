@@ -62,6 +62,20 @@ test('hy4 runtime aliases pass the init, stream, assistant and usage checks; ano
   const failed=await (await other.chat({...body,model:'deepseek-v4.1-flash'},new AbortController().signal)).text();
   assert.match(failed,/model_mismatch/);assert.ok(!failed.includes('[DONE]'));
 });
+test('Hy4.1 SDK initialization stays exact while verified free response and usage IDs can differ',async t=>{
+ const {bindVerifiedResponse}=await import('../src/protocol.mjs');
+ const req={...body,model:'hy4.1-flash'},answer='{"action":"final","content":"ok"}';
+ bindVerifiedResponse(req,{id:req.model,name:'Hy4.1 flash',creditMultiplier:0});
+ for(const [init,output,expect] of [[req.model,'hy4.1-flash-free',true],[req.model,'hy4.1-flash-paid',false],['hy4.1-flash-free','hy4.1-flash-free',false]]){
+   const transport=await fixture(t,async function*(){
+     yield {type:'system',subtype:'init',model:init,mcp_servers:[]};
+     yield {type:'assistant',message:{model:output,content:[{type:'text',text:answer}]}};
+     yield {type:'result',subtype:'success',is_error:false,result:answer,modelUsage:{[output]:{}}};
+   });
+   const wire=await (await transport.chat(req,new AbortController().signal)).text();
+   assert.equal(wire.includes('[DONE]'),expect);assert.equal(wire.includes('model_mismatch'),!expect);
+ }
+});
 const readTools=[{type:'function',function:{name:'read',parameters:{type:'object',properties:{file_path:{type:'string'}},required:['file_path'],additionalProperties:false}}}];
 const dsmlCall=path=>`<｜｜DSML｜｜ invoke name="read"><｜｜DSML｜｜ parameter name="file_path" string="true">${path}</｜｜DSML｜｜ parameter></｜｜DSML｜｜ invoke>`;
 test('real failure shape crosses the SDK transport as two calls after one inference, without local execution',async t=>{

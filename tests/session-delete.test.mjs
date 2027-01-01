@@ -199,7 +199,7 @@ test('Codex deletes only marked gateway threads with the official payload and wa
   const result=await manager.deleteSessions(['good','bad','legacy','official','antigravity','kimi']);
   assert.deepEqual(result,{deleted:['good','bad','legacy','official','antigravity','kimi'],failed:[],warnings:[{id:'bad',warning:'Codex 网关线程删除失败'}]});
   const launch={executable:'fixture-codex',home:join(root,'engines','codex','home')};
-  assert.deepEqual(calls,[launch,['initialize',{clientInfo:{name:'agent_workbench',title:'Bridge++',version:'0.1.15'},capabilities:{experimentalApi:false}}],
+  assert.deepEqual(calls,[launch,['initialize',{clientInfo:{name:'agent_workbench',title:'Bridge++',version:JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8')).version},capabilities:{experimentalApi:false}}],
     'initialized',['thread/delete',{threadId:'thread-good'}],['thread/delete',{threadId:'thread-bad'}],'close']);
   assert.deepEqual(await readCopies(),[]);
   await access(untouched);

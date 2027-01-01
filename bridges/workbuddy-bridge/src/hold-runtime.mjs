@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {BridgeError,workbuddyLoginFailure} from './errors.mjs';
 import {NATIVE_SYSTEM} from './hold-prompt.mjs';
 import {abortable} from './context.mjs';
-import {sameModelId} from './protocol.mjs';
+import {sameModelId,matchesResponse} from './protocol.mjs';
 /** V2 stream() ends at each result. A single reader owns each turn; send() is serialized
  * after the previous stream drains, because the SDK discards buffered events in send(). */
 export async function openHoldRuntime(cfg,binding,lane,createSession,makeOptions){
@@ -47,8 +47,8 @@ export async function openHoldRuntime(cfg,binding,lane,createSession,makeOptions
       }
       if(!initialized&&['assistant','stream_event'].includes(message.type))throw new BridgeError(502,'sdk_incomplete','SDK streamed output before verified runtime initialization');
       const model=message.type==='assistant'?message.message?.model:message.event?.message?.model;
-      if(model&&!sameModelId(model,body.model))throw new BridgeError(502,'model_mismatch',`Official WorkBuddy response used ${String(model).slice(0,60)} instead of ${body.model}`);
-      if(message.type==='result'&&message.modelUsage&&Object.keys(message.modelUsage).some(model=>!sameModelId(model,body.model)))throw new BridgeError(502,'model_mismatch',`SDK usage reported ${Object.keys(message.modelUsage).filter(model=>!sameModelId(model,body.model)).join(',').slice(0,80)} instead of ${body.model}`);
+      if(model&&!matchesResponse(model,body))throw new BridgeError(502,'model_mismatch',`Official WorkBuddy response used ${String(model).slice(0,60)} instead of ${body.model}`);
+      if(message.type==='result'&&message.modelUsage&&Object.keys(message.modelUsage).some(model=>!matchesResponse(model,body)))throw new BridgeError(502,'model_mismatch',`SDK usage reported ${Object.keys(message.modelUsage).filter(model=>!matchesResponse(model,body)).join(',').slice(0,80)} instead of ${body.model}`);
       if(message.type==='error')throw new BridgeError(502,'upstream_failure','Official WorkBuddy stream returned an error');
       return true;
     };

@@ -2,6 +2,7 @@ import {access,readdir,readFile,realpath,stat,writeFile} from 'node:fs/promises'
 import {existsSync} from 'node:fs';
 import {join,dirname,resolve,delimiter,relative,isAbsolute} from 'node:path';
 import {homedir} from 'node:os';
+import {findZCode,zcodePage} from './zcode-runtime.mjs';
 import {locateSourcePackage} from './source-packages.mjs';
 const home=homedir();
 async function boundedIo(promise,timeout=1500){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('filesystem timeout')),timeout);})]);}finally{clearTimeout(timer);}}
@@ -85,6 +86,7 @@ const descriptions=[
   {id:'codex',name:'Codex CLI',short:'Codex',protocol:'exec-json / app-server',mode:'integrated',tools:'完整原生工具 / Skills / MCP / 子代理',description:'原生 exec JSONL；第三方模型使用 app-server'},
   {id:'claude',name:'Claude Code',short:'CC',protocol:'stream-json',mode:'integrated',tools:'完整原生工具 / Skills / MCP / 子代理',description:'私有配置、非登录；仅连接 Bridge++ 网关'},
   {id:'opencode',name:'OpenCode',short:'OC',protocol:'acp',mode:'integrated',tools:'原生工具 / ACP 审批',description:'原生 ACP 会话，独立配置与会话目录'},
+  {id:'zcode',name:'ZCode',short:'ZC',protocol:'zcode-stdio',mode:'integrated',tools:'原生工具 / ZCode 审批',description:'使用已安装的 ZCode 桌面版 CLI，独立会话与模型配置',page:zcodePage},
   {id:'pi',name:'Pi',short:'Pi',protocol:'rpc',mode:'integrated',tools:'原生读写 / Bash / RPC 审批',description:'Pi Coding Agent · 原生 RPC 会话'},
   {id:'antigravity',name:'Antigravity',short:'AG',protocol:'stream-json',mode:'native',tools:'完整原生工具 / Skills / MCP / 子代理',description:'独立 Gemini 模型源 · 原生 CLI / 桌面'}
 ];
@@ -104,8 +106,9 @@ export async function discoverRuntimes(preferences={},options={}){
   const agyDesktop=await first([preferences.antigravity?.desktop,join(programs,'antigravity/Antigravity.exe')]);
   const opencode=await first([resolve(import.meta.dirname,'../../node_modules/@opencode/cli-windows-x64/bin/opencode.exe')]);
   const pi=await first([resolve(import.meta.dirname,'../../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')]);
-  const paths={dsh,kimi,codex,opencode,pi,claude:claude?.executable??null,antigravity:agy};
-  return hideQaRuntimes(descriptions.map(r=>{const executable=paths[r.id],desktop=r.id==='dsh'?dsh:r.id==='antigravity'?agyDesktop:null;return {...r,executable,desktop,installed:r.id==='antigravity'?!!(agy||agyDesktop):!!executable,mode:r.id==='antigravity'&&agy?'integrated':r.mode};}).map(r=>({...r,status:r.installed?'ready':'missing',reason:r.installed?null:'尚未安装，请到设置 → 开发环境安装或配置',kind:['opencode','pi'].includes(r.id)?'bundled':r.id==='claude'?'managed':r.id==='kimi'?(managed?.executable&&r.executable===managed.executable?'managed':r.executable?.includes('node_modules/@moonshot-ai')||r.executable?.includes('node_modules\\@moonshot-ai')?'bundled':'system'):'system',version:r.id==='claude'?claude?.version??null:r.id==='kimi'&&managed?.executable&&r.executable===managed.executable?managed.version:null,warning:r.id==='claude'?managedClaude?.warning??null:r.id==='kimi'?managed?.warning??null:null})),options.env??process.env,{isPackaged:options.isPackaged});
+  const zcode=await findZCode(preferences.zcode?.executable,options.env??process.env);
+  const paths={dsh,kimi,codex,opencode,pi,zcode,claude:claude?.executable??null,antigravity:agy};
+  return hideQaRuntimes(descriptions.map(r=>{const executable=paths[r.id],desktop=r.id==='dsh'?dsh:r.id==='antigravity'?agyDesktop:null;return {...r,executable,desktop,installed:r.id==='antigravity'?!!(agy||agyDesktop):!!executable,mode:r.id==='antigravity'&&agy?'integrated':r.mode};}).map(r=>({...r,status:r.installed?'ready':'missing',reason:r.installed?null:r.id==='zcode'?'未找到完整的 ZCode 桌面版，请安装后重新检测或指定 ZCode.exe。':'尚未安装，请到设置 → 开发环境安装或配置',kind:['opencode','pi'].includes(r.id)?'bundled':r.id==='claude'?'managed':r.id==='kimi'?(managed?.executable&&r.executable===managed.executable?'managed':r.executable?.includes('node_modules/@moonshot-ai')||r.executable?.includes('node_modules\\@moonshot-ai')?'bundled':'system'):'system',version:r.id==='claude'?claude?.version??null:r.id==='kimi'&&managed?.executable&&r.executable===managed.executable?managed.version:null,warning:r.id==='claude'?managedClaude?.warning??null:r.id==='kimi'?managed?.warning??null:null})),options.env??process.env,{isPackaged:options.isPackaged});
 }
 export function nativeNode(){
   if(process.versions.electron){const bundled=join(process.resourcesPath,'runtime/node.exe');if(existsSync(bundled))return {command:bundled,args:[],env:{}};const dev=resolve(import.meta.dirname,'../../assets/runtime/node.exe');if(existsSync(dev))return {command:dev,args:[],env:{}};return {command:process.execPath,args:[],env:{ELECTRON_RUN_AS_NODE:'1'}};}

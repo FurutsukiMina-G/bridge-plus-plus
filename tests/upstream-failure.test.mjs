@@ -43,6 +43,19 @@ for(const stream of [false,true])for(const automaticRetry of [false,true,undefin
 test('a successful model request resolves a prior retryable error in the same turn',async t=>{
  const f=await sessionFixture(t);await f.sessions.prompt(f.session.id,'hello');const turn=f.sessions.runs.get(f.session.id).id;await f.gateway.onUsage(f.session.id,{type:'upstream-error',provider:'qoder',code:'transient',message:'temporary',retrying:true},turn);await f.gateway.onSuccess(f.session.id,turn);await f.instances[0].emit({type:'text',text:'Hello.'});await f.instances[0].emit({type:'turn-end',status:'completed'});assert.equal(f.session.status,'completed');assert.equal(f.session.lastFailure,undefined);
 });
+test('local OpenCode failures retain their source in the closing event and session summary',async t=>{
+ const f=await sessionFixture(t);
+ await f.sessions.prompt(f.session.id,'hello');
+ const turn=f.sessions.runs.get(f.session.id).id;
+ const failure={code:'opencode_local_unavailable',message:'本机 OpenCode 暂不可用'};
+ await f.gateway.onUsage(f.session.id,{type:'upstream-error',source:'gateway',provider:'opencode',...failure,retrying:false},turn);
+ await f.gateway.onUsage(f.session.id,{type:'error',source:'gateway',fatal:true,code:failure.code,text:failure.message},turn);
+ const end=(await f.store.events(f.session.id)).find(e=>e.type==='turn-end');
+ for(const reason of [end.reason,f.session.lastFailure]){
+   assert.equal(reason.source,'OpenCode');
+   assert.equal(reason.code,failure.code);
+ }
+});
 test('login failure ends a conversation with the same structured account error in the journal and snapshot',async t=>{
  const f=await sessionFixture(t),u=await upstream(t),failure=new LoginFailure('workbuddy','expired','fixture');
  u.state.error=failure.details();u.state.status=503;f.gateway.ensureWorker=async()=>u.worker;

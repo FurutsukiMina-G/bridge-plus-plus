@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {activeWorkbuddyOffer} from '../../bridges/workbuddy-bridge/src/model-promotions.mjs';
 import {antigravityModelMedia} from './antigravity-media.mjs';
 const positive=value=>Number.isSafeInteger(value)&&value>0;
 const unique=values=>[...new Set(values)];
@@ -28,7 +29,9 @@ export function qoderPricing(raw,fetchedAt){
     peak:DEEPSEEK_TARIFF_MODELS.has(raw?.value)?peakPricing():null,badge:promotion?localizedText(promotion.description):null,unit:'credits',fetchedAt};
 }
 export function workbuddyPricing(raw,fetchedAt){
-  const base=amount(raw?.creditMultiplier);
+  const base=amount(raw?.creditMultiplier),offer=activeWorkbuddyOffer(raw,fetchedAt);
+  if(offer)return {base:0,original:base,free:true,limited:true,freeUntil:offer.validUntil,offerId:offer.id,windows:[],peak:null,
+    badge:offer.quotaLimited?'限时免费，受每日额度限制，具体以 WorkBuddy 为准':'限时免费',unit:'credits',fetchedAt};
   return {base,original:null,free:base===0,limited:false,windows:[],peak:null,badge:null,unit:'credits',fetchedAt};
 }
 const millisIso=value=>typeof value==='number'&&Number.isFinite(value)&&value>0?new Date(value).toISOString():null;
@@ -64,12 +67,12 @@ export function normalizeQoder(raw,fetchedAt=new Date().toISOString()){
 }
 export function normalizeWorkbuddy(raw,fetchedAt=new Date().toISOString()){
   if(typeof raw.id!=='string'||!raw.id)return null;
-  const native=positive(raw.contextWindow)?raw.contextWindow:null;
+  const native=positive(raw.contextWindow)?raw.contextWindow:null,pricing=workbuddyPricing(raw,fetchedAt);
   const reasoning=unique([...(raw.reasoning?.supportedEfforts??[]),...(raw.reasoning?.canDisableThinking?['none']:[])]);
   return {key:modelKey('workbuddy',raw.id),source:'workbuddy',id:raw.id,name:raw.name??raw.id,enabled:true,
     contexts:native?[{id:'native',label:'上游窗口',tokens:native,kind:'native'}]:[],contextMaximum:native,reasoning,defaultReasoning:raw.reasoning?.defaultEffort??null,
     maxOutputTokens:positive(raw.maxTokens)?raw.maxTokens:null,tools:raw.supportsToolCall??null,images:raw.supportsImages??null,
-    pricing:workbuddyPricing(raw,fetchedAt),identity:fingerprint({id:raw.id,name:raw.name}),raw};
+    pricing,identity:fingerprint({id:raw.id,name:raw.name,...pricing.offerId?{offer:pricing.offerId}:{}}),raw};
 }
 export function normalizeAntigravity(raw){
   if(typeof raw.id!=='string'||!/^gemini[-.]/i.test(raw.id))return null;

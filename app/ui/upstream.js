@@ -2,13 +2,13 @@
 import {icon} from './icons.js';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
-const sources={qoder:'Qoder',workbuddy:'WorkBuddy'};
+const sources={qoder:'Qoder',workbuddy:'WorkBuddy',opencode:'OpenCode',openai:'OpenAI 兼容 API'};
 const pad=n=>String(n).padStart(2,'0');
 
 export const rateLimited=e=>e?.status===429||/rate.?limit|quota/i.test(String(e?.code??''));
 /** The source's sign-in is missing, expired or rejected: nothing works until the user signs in again (user 11-23). */
 export const loginRequired=e=>String(e?.code??'')==='login_required';
-export const upstreamTitle=e=>loginRequired(e)?'需要重新登录':rateLimited(e)?'上游限速':'上游报错';
+export const upstreamTitle=e=>e?.code==='opencode_local_unavailable'?'本机 OpenCode 暂不可用':loginRequired(e)?'需要重新登录':rateLimited(e)?'上游限速':'上游报错';
 /** The upstream's words without the status code they lead with, which is shown beside them. */
 export const upstreamText=e=>String(e?.message??'').replace(/^(?:HTTP\s*)?\d{3}\s+/i,'');
 

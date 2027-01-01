@@ -7,6 +7,7 @@ import {join} from 'node:path';
 export async function compatibleDesktopQA({driver,methods,store,runtimes,capture}){
   const key=randomUUID(),id='local/fixture-v27';
   const requests=[];
+  const quoted=[];
   const server=createServer(async(req,res)=>{
     if(req.headers.authorization!=='Bearer '+key){res.writeHead(401);res.end();return;}
     if(req.url==='/v1/models'){
@@ -15,6 +16,7 @@ export async function compatibleDesktopQA({driver,methods,store,runtimes,capture
     }
     let data='';for await(const chunk of req)data+=chunk;
     const body=JSON.parse(data);
+    if(data.includes('CROSS_REFERENCE_OK'))quoted.push({hidden:data.includes('HIDDEN_REFERENCE'),older:data.includes('EXCLUDED_ROUND')});
     requests.push(body.model);
     if(req.url!=='/v1/chat/completions'||body.model!==id||data.includes(key)){res.writeHead(400);res.end();return;}
     const frame={id:'chatcmpl-test',model:id,created:1770000000};
@@ -40,15 +42,84 @@ export async function compatibleDesktopQA({driver,methods,store,runtimes,capture
     assert.equal((await readFile(join(store.root,'../providers/compatible.json'),'utf8')).includes(key),false);
     const model=snapshot.catalog.openai.models[0];
     assert.equal(model.id,id);
-    for(const runtimeId of ['pi','opencode']){
+    const from='qa-quote-source';
+    await store.mutate(state=>state.sessions.push({id:from,projectId:'qa-b',runtimeId:'codex',title:'检查部署脚本与回滚方案',
+      selection:{modelKey:'native'},status:'completed',archived:true,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}));
+    for(const [type,text]of [['user','先看历史步骤'],['text','EXCLUDED_ROUND'],['user','回滚时需要核对什么？'],['thinking','HIDDEN_REFERENCE'],['tool-output','HIDDEN_REFERENCE'],['text','核对构建版本与安装包摘要。校验标记 CROSS_REFERENCE_OK']]){
+      await store.event(from,{type,text});
+    }
+    const zcode=runtimes.find(r=>r.id==='zcode');
+    if(process.env.AWB_CHECK_ZCODE==='1')assert.equal(zcode?.status,'ready',zcode?.reason);
+    for(const runtimeId of ['pi','opencode',...zcode?.status==='ready'?['zcode']:[]]){
       assert.ok(runtimes.find(r=>r.id===runtimeId)?.installed);
       const session=await methods['session:create']({projectId:'qa-a',runtimeId,selection:{modelKey:model.key,identity:model.identity},recordRules:false});
       const calls=requests.length;
       await methods['session:prompt']({sessionId:session.id,text:'Return the local fixture result.'});
       await driver.until(()=>['completed','failed','interrupted'].includes(store.session(session.id).status),runtimeId+' completion',80000);
-      assert.equal(store.session(session.id).status,'completed');
+      assert.equal(store.session(session.id).status,'completed',store.session(session.id).lastFailure?.message);
+      if(runtimeId==='zcode'){
+        assert.equal(store.session(session.id).permissionMode,'ask');
+        assert.match(store.session(session.id).nativeId,/^sess_/);
+      }
       assert.ok(store.session(session.id).nativeId);
       assert.ok(requests.length>calls);
+      const list=await methods['session:commands']({sessionId:session.id});
+      assert.equal(list.stale,false);
+      const name={pi:'session',opencode:'review',zcode:'usage'}[runtimeId];
+      assert.ok(list.commands.some(c=>c.name===name));
+      assert.ok(!list.commands.some(c=>['model','login','bridgepp-permissions','site-deploy'].includes(c.name)));
+      const prior=requests.length;
+      await methods['session:prompt']({sessionId:session.id,text:'/'+name});
+      await driver.until(()=>['completed','failed','interrupted'].includes(store.session(session.id).status),runtimeId+' slash',80000);
+      assert.equal(store.session(session.id).status,'completed',store.session(session.id).lastFailure?.message);
+      if(runtimeId==='opencode')assert.ok(requests.length>prior);
+      else assert.equal(requests.length,prior);
+      if(await driver.exists('#settings:not(.hidden)'))await driver.click('#close-settings');
+      const selector='[data-session="'+session.id+'"]';
+      await driver.until(()=>driver.exists(selector),runtimeId+' session');
+      await driver.click(selector);
+      await driver.js('document.querySelector("#prompt").focus()');
+      await driver.input('#prompt','/');
+      await driver.until(()=>driver.js('Array.from(document.querySelectorAll("#slash-menu .slash-name")).some(el=>el.textContent==='+JSON.stringify('/'+name)+')'),runtimeId+' slash menu');
+      await capture('26-slash-'+runtimeId);
+      await driver.input('#prompt','/'+name.slice(0,3));
+      await driver.until(()=>driver.text('#slash-menu .active .slash-name').then(t=>t==='/'+name),runtimeId+' slash filter');
+      await driver.js('document.querySelector("#prompt").dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true,cancelable:true}))');
+      assert.equal(await driver.js('document.querySelector("#prompt").value'),'/'+name+' ');
+      await driver.input('#prompt','');
+      if(runtimeId==='pi'){
+        assert.match(await driver.js('document.querySelector("#prompt").placeholder'),/\/.*@/);
+        await capture('27-reference-empty');
+        await driver.input('#prompt','请核对回滚步骤。@Codex 部署');
+        await driver.until(()=>driver.exists('#reference-menu:not([hidden]) .reference-row'),'reference search');
+        assert.match(await driver.text('#reference-menu'),/QA B/);
+        await capture('28-reference-picker');
+        await driver.js('document.querySelector("#prompt").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');
+        await driver.until(()=>driver.exists('#modal[open] #reference-excerpt'),'preview transcript');
+        await driver.input('#reference-start','2');
+        await driver.until(()=>driver.enabled('#modal-confirm'),'confirm preview');
+        const preview=await driver.text('#reference-excerpt');
+        assert.match(preview,/CROSS_REFERENCE_OK/);assert.doesNotMatch(preview,/EXCLUDED_ROUND|HIDDEN_REFERENCE/);
+        await capture('29-reference-preview');
+        await driver.click('#modal-confirm');
+        await driver.until(()=>driver.exists('.reference-chip'),'reference chip');
+        assert.equal(await driver.js('document.querySelector("#prompt").value'),'请核对回滚步骤。');
+        await capture('30-reference-attached');
+        await driver.click('[data-remove-reference="0"]');
+        assert.equal(await driver.exists('.reference-chip'),false);
+        await driver.input('#prompt','请核对回滚步骤。@部署');
+        await driver.click('#reference-row-0');
+        await driver.until(()=>driver.exists('#modal[open] #reference-excerpt'),'second preview');
+        await driver.input('#reference-start','2');
+        await driver.click('#modal-confirm');
+        await driver.until(()=>driver.exists('.reference-chip'),'re-attach');
+        await driver.js('document.querySelector("#prompt").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');
+        await driver.until(()=>quoted.length>0&&store.session(session.id).status==='completed','reference received',30000);
+        assert.deepEqual(quoted,[{hidden:false,older:false}]);
+        await driver.until(()=>driver.exists('.user-message .reference-tag'),'reference journal');
+        await capture('31-reference-sent');
+      }
+      await driver.click('[data-new-in="qa-a"]');
       assert.equal((await readFile(join(store.root,'sessions',session.id+'.jsonl'),'utf8')).includes(key),false);
     }
     assert.ok(requests.every(value=>value===id));

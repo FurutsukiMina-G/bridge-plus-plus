@@ -1,3 +1,4 @@
+import {inspectZCode,zcodePage} from './zcode-runtime.mjs';
 import {claudeProbeEnv} from './claude-isolation.mjs';
 import {readFile,stat} from 'node:fs/promises';
 import {join,dirname,resolve,delimiter} from 'node:path';
@@ -31,13 +32,14 @@ export async function inspectEnvironments(preferences,{userData,node=nativeNode(
   const rows=Array.isArray(registryRows)?registryRows:[];
   const verifyManagedKimi=async(path,version)=>{let result;try{result=await execute(node.command,[...node.args,path,'--version'],{timeoutMs:20000,env:node.env});}catch(error){if(error.code==='ETIMEDOUT')return {ok:true,warning:'托管 Kimi 校验超时，本次未能核实'};return {ok:false,warning:'托管 Kimi 校验未通过，已改用内置版本：'+(error.message??'进程启动失败')};}if(result.code!==0)return {ok:false,warning:`托管 Kimi 校验未通过，已改用内置版本：进程退出码 ${result.code}`};const actual=versionText(result.stdout);return actual===version?{ok:true,warning:null}:{ok:false,warning:`托管 Kimi 校验未通过，已改用内置版本：版本不一致（期望 ${version}，实际 ${actual??'未知'}）`};};
   const verifyManagedClaude=async(path,version)=>{let result;try{result=await execute(path,['--version'],{timeoutMs:20000,env:claudeProbeEnv(userData),exactEnv:true});}catch(error){if(error.code==='ETIMEDOUT')return {ok:true,warning:'托管 Claude Code 校验超时，本次未能核实'};return {ok:false,warning:'托管 Claude Code 校验未通过：'+(error.message??'进程启动失败')};}if(result.code!==0)return {ok:false,warning:`托管 Claude Code 校验未通过：进程退出码 ${result.code}`};const actual=versionText(result.stdout);return actual===version?{ok:true,warning:null}:{ok:false,warning:`托管 Claude Code 校验未通过：版本不一致（期望 ${version}，实际 ${actual??'未知'}）`};};
-  let runtimes;try{runtimes=await discover(preferences,{userData,dshRegistry:rows,verifyManagedKimi,verifyManagedClaude,env,isPackaged});}catch{runtimes=['dsh','kimi','codex','claude','antigravity','opencode','pi'].map(id=>({id,name:{pi:'Pi',opencode:'OpenCode',dsh:'DeepSeek Harness',kimi:'Kimi Code',codex:'Codex',claude:'Claude Code',antigravity:'Antigravity'}[id],installed:false,status:'error',reason:'环境路径检测失败，请在设置 → 开发环境重新检测',executable:null,warning:null}));}
-  return Promise.all(runtimes.map(r=>inspectEnvironment(r,{registryRows:rows,fileVersion,execute,archive})));
+  let runtimes;try{runtimes=await discover(preferences,{userData,dshRegistry:rows,verifyManagedKimi,verifyManagedClaude,env,isPackaged});}catch{runtimes=['dsh','kimi','codex','claude','antigravity','opencode','pi','zcode'].map(id=>({id,name:{zcode:'ZCode',pi:'Pi',opencode:'OpenCode',dsh:'DeepSeek Harness',kimi:'Kimi Code',codex:'Codex',claude:'Claude Code',antigravity:'Antigravity'}[id],installed:false,status:'error',reason:'环境路径检测失败，请在设置 → 开发环境重新检测',executable:null,warning:null}));}
+  return Promise.all(runtimes.map(r=>inspectEnvironment(r,{node,registryRows:rows,fileVersion,execute,archive})));
 }
 
-export async function inspectEnvironment(r,{registryRows=[],fileVersion=executableVersion,execute=environmentProcess,archive=externalArchive}={}){
-    if(r.status==='missing'||r.status==='error'||!r.installed)return {...r,status:r.status??'missing',version:null,page:null,feed:r.id==='dsh'?{url:DSH_FEED,channel:'nightly'}:null};
+export async function inspectEnvironment(r,{node=nativeNode(),registryRows=[],fileVersion=executableVersion,execute=environmentProcess,archive=externalArchive}={}){
+    if(r.status==='missing'||r.status==='error'||!r.installed)return {...r,status:r.status??'missing',version:null,page:r.id==='zcode'?zcodePage:null,feed:r.id==='dsh'?{url:DSH_FEED,channel:'nightly'}:null};
     try{
+      if(r.id==='zcode')return await inspectZCode(r,node,execute);
       const pkg=await packageMetadata(r,{archive});let version=r.version??pkg?.version??null,page=publicPage(pkg?.homepage),feed=null;
       if(r.id==='dsh'){
         const registered=registryRows.find(row=>typeof row.location==='string'&&resolve(row.location.replace(/^"|"$/g,''))===resolve(dirname(r.executable)));

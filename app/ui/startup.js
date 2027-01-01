@@ -34,6 +34,7 @@ const SECTIONS=[
       {path:'keepWarmRuntimes.claude',title:'Claude Code 会话进程常驻',desc:'关闭时空闲约 5 分钟后退出 Claude Code 进程，下次发消息自动恢复原会话。'},
       {path:'keepWarmRuntimes.codex',title:'Codex（第三方模型）服务常驻',desc:'关闭时空闲约 5 分钟后退出 Codex app-server 进程；原生 Codex 本来就是每轮单独启动。'},
       {path:'keepWarmRuntimes.opencode',title:'OpenCode ACP 进程常驻',desc:'保留空闲的 OpenCode 会话进程，减少下一轮的启动时间。'},
+      {path:'keepWarmRuntimes.zcode',title:'ZCode 进程常驻',desc:'保留空闲的 ZCode 会话进程，减少下一轮的启动时间。'},
       {path:'keepWarmRuntimes.pi',title:'Pi RPC 进程常驻',desc:'保留空闲的 Pi 会话进程，减少下一轮的启动时间。'},
       {path:'keepWarmRuntimes.kimi',title:'Kimi Code ACP 进程常驻',desc:'关闭时空闲约 5 分钟后退出 Kimi ACP 进程，下次发消息自动恢复原会话。'}
     ],

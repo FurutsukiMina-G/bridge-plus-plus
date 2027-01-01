@@ -1,11 +1,16 @@
 import {BridgeError} from './errors.mjs';
 import {semanticMessages} from './context.mjs';
 import {compileTools} from './decision.mjs';
+import {isVerifiedFreeResponse} from './model-promotions.mjs';
+export {bindVerifiedResponse} from './model-promotions.mjs';
 export const PUBLIC_MODEL='workbuddy-deepseek-flash';
 // Some models are advertised without separators (hy4flash-free) while the runtime reports
 // the hyphenated form (hy4-flash-free). Dots and digits still distinguish versions.
 const normalizeModelId=value=>typeof value==='string'?(value.toLowerCase().replace(/[-_\s]/g,'')||null):null;
 export function sameModelId(a,b){const left=normalizeModelId(a),right=normalizeModelId(b);return left!==null&&right!==null&&left===right;}
+export function matchesResponse(model,request){
+  return sameModelId(model,request.model)||isVerifiedFreeResponse(model,request);
+}
 export function modelsFor(info){if(info.publicModels)return info.publicModels;return [1000000,400000,200000].filter(n=>n<=info.contextWindow).map((n,i)=>({id:i===0&&n===1000000?PUBLIC_MODEL:`${PUBLIC_MODEL}-${n/1000}k`,name:`WorkBuddy DeepSeek Flash (${n===1000000?'1M':n/1000+'K'})`,contextWindow:n,maxTokens:Math.min(info.maxTokens,32000),reasoningEfforts:Object.fromEntries((info.reasoning?.supportedEfforts??[]).filter(x=>['low','high','max'].includes(x)).map(x=>[x,x]))}));}
 export function prepareRequest(body,info){
   const bad=message=>{throw new BridgeError(400,'invalid_request',message);};

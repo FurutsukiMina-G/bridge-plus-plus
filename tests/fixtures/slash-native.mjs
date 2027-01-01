@@ -4,6 +4,11 @@ const kind=process.argv[2],send=value=>process.stdout.write(JSON.stringify(value
 const commands=[{name:'context',description:'Context',argumentHint:'[details]',aliases:['ctx']},{name:'code-review',description:'Review',aliases:['review']},{name:'compact',description:'Compact'},{name:'heapdump'},{name:'doctor',aliases:['checkup']},{name:'model'},{name:'clear',aliases:['reset','new']},{name:'config',aliases:['settings']}];
 for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity})){
   const m=JSON.parse(line),p=m.params??{},reply=value=>send({id:m.id,result:value});
+  if(kind==='antigravity'&&m.method==='initialize'){reply({agentCapabilities:{}});continue;}
+  if(kind==='antigravity'&&m.method==='session/new'){
+    reply({sessionId:'catalog-only'});
+    send({method:'session/update',params:{update:{sessionUpdate:'available_commands_update',availableCommands:[{name:'compact'},{name:'skill'},{name:'usage'},{name:'login'}]}}});continue;
+  }
   if(kind==='antigravity'){send({event:'result',result:{status:'SUCCESS',conversation_id:'agy-native',response:m.message.content}});continue;}
   if(kind==='claude'){
     if(m.type==='control_request')send({type:'control_response',response:{subtype:'success',request_id:m.request_id,response:{account:{tokenSource:'ANTHROPIC_AUTH_TOKEN'},commands}}});
@@ -20,6 +25,9 @@ for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity}
   }else if(m.method==='session/prompt'){
     send({method:'session/update',params:{update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:JSON.stringify(p.prompt)}}}});reply({stopReason:'end_turn'});
   }else if(['thread/start','thread/resume'].includes(m.method))reply({thread:{id:'codex-native'}});
+  else if(m.method==='skills/list')reply({data:[{skills:[{name:'local-tool',description:'Local skill',path:'/fixture/SKILL.md',enabled:true},{name:'disabled',enabled:false,path:'/other'}]}]});
+  else if(m.method==='mcpServerStatus/list')reply({data:[{name:'fixture-mcp',tools:{read:{}},token:'never-emit'}]});
+  else if(m.method==='thread/read')reply({thread:{id:p.threadId,status:{type:'idle'},modelProvider:'agentworkbench'}});
   else if(m.method==='thread/compact/start'){
     reply({});const turnId='turn-'+ ++seq;send({method:'turn/started',params:{turn:{id:turnId}}});send({method:'item/completed',params:{item:{type:'contextCompaction',id:'compact-'+seq}}});send({method:'thread/compacted',params:{turnId}});send({method:'turn/completed',params:{turn:{id:turnId,status:'completed'}}});
   }else if(m.method==='review/start'||m.method==='turn/start'){

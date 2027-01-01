@@ -6,13 +6,14 @@ Windows 桌面 Agent 开发工作台。先选运行环境，再选模型，在�
 
 ## 功能
 
-- **七种运行环境**　DeepSeek Harness（DSH）、Kimi Code、Codex CLI、Claude Code、OpenCode、Pi 和 Antigravity。工具、权限、技能、MCP 和子任务由所选运行环境提供，支持范围因环境而异。
+- **八种运行环境**　DeepSeek Harness（DSH）、Kimi Code、Codex CLI、Claude Code、OpenCode、ZCode、Pi 和 Antigravity。工具、权限、技能、MCP 和子任务由所选运行环境提供，支持范围因环境而异。
 - **模型与运行环境分别选择**　Qoder CN、WorkBuddy、OpenCode Go 和 OpenAI 兼容 API 可搭配支持工作台网关的运行环境。OpenCode 免费模型仅限 OpenCode，Gemini 目录绑定 Antigravity。思考档位和上下文窗口以来源实际声明为准。
 - **价格、余额和用量**　顶栏显示 Qoder CN 和 WorkBuddy 的可用余额，模型菜单按来源信息显示积分倍率和优惠。WorkBuddy 按模型估算积分，在只有一个会话使用 WorkBuddy 时结合余额变动核对实扣。支持积分预算的会话可设置上限。缓存命中率按上游报告的输入量计算。
 - **Claude Code 隔离运行**　Bridge++ 单独安装和管理 Claude Code，使用独立的配置目录、用户目录和本地模型网关，不需要个人 Claude 登录。自动审查由当前模型处理，拿不准的操作再交给你确认。请按任务选择工具权限，允许执行的命令仍有当前 Windows 用户的文件访问能力。
 - **Codex 用模型源时与你自己的 Codex 分开**：这类会话用 Bridge++ 自己的 Codex 配置目录，不带你的 Codex 登录、已批准的命令、历史和电脑/浏览器控制插件，只保留文档类插件和 node_repl；沙箱用不需要管理员权限的 unelevated 模式。
 - **长期要求**：你在对话里提出的长期要求（比如“以后都先说结论”）会被自动识别并记在 Bridge++ 自己的 AGENTS.md 里，对话中提示，可以一键撤销；之后所有环境和模型都会看到。可以在“设置 › 长期要求”里查看、编辑、关闭自动记录，或换识别用的模型（默认用 DeepSeek Flash）。
-- **斜杠命令**：在输入框打 `/` 列出当前执行环境自己的命令和技能，边打边筛选，↑↓ 选择、Enter 或 Tab 填入。Claude Code、Kimi Code、DSH 用它们自己的命令列表，用模型源的 Codex 提供 `/compact`、`/review`、`/goal`。和 Bridge++ 自己的控制冲突的命令（切换模型、清空会话、退出、设置、权限等）不出现在菜单里，手动输入时会提示改用 Bridge++ 对应的功能。
+- **跨项目引用**　输入 `@` 选择其他会话，预览确认后发送指定轮次的对话文字。例如在 Claude Code 中引用 Codex 的历史。
+- **原生斜杠命令**　在输入框键入 `/`，查找当前运行环境支持的命令和技能。可按中文说明、名称或别名筛选。详见[命令示例](#原生斜杠命令)。
 - **会话管理**：每个文件夹只列出最近 7 天用过的会话，更早的收在“7 天前的 N 个会话”里，点一下展开。会话可以单个或批量删除（右键菜单，或按住 Ctrl / Shift 多选），删除会一并清掉 Bridge++ 和各运行环境为它保存的数据；原生 Codex、Antigravity 和原生 Kimi 的对话保存在各自程序里，不会删除。已归档的会话可以在“设置 › 通用”里一次删除。
 - **运行中插话**：任务运行时可以直接发消息。DSH、Claude Code 和使用网关模型的 Codex 会把消息插进正在运行的这一轮，其他环境排队到本轮结束后自动发出。
 - **对外接口**：把 Qoder CN 和 WorkBuddy 变成本机 OpenAI 兼容接口，一键接入 DSH、Kimi Code、Codex CLI，也可以给其他 Agent 用，支持开机在后台运行。密钥只能复制，界面上不显示明文。
@@ -38,7 +39,7 @@ Windows 桌面 Agent 开发工作台。先选运行环境，再选模型，在�
 
 首次启动会打开引导，分三步：
 
-1. **开发环境**　安装包内置 Kimi Code 2.11.1、OpenCode 2.6.7 和 Pi 1.12.0。Claude Code 可单独下载安装。DSH、Codex CLI 和 Antigravity 可使用已有安装。
+1. **开发环境**　安装包内置 Kimi Code 2.11.1、OpenCode 2.6.7 和 Pi 1.12.0。Claude Code 可单独下载安装。DSH、Codex CLI、ZCode 和 Antigravity 可使用已有安装。
 2. **模型源**　按需要选择一个来源。Qoder CN 和 WorkBuddy 的 SDK 组件可在引导里从 npm 下载。其他来源可在「设置 › 模型源」中配置。
 
    | 模型源 | 需要 |
@@ -51,9 +52,42 @@ Windows 桌面 Agent 开发工作台。先选运行环境，再选模型，在�
    | Antigravity · Gemini | 已登录的 Antigravity，由它原生运行 |
 
 3. **工作文件夹**：选一个项目文件夹。
+## ZCode 运行环境
+
+在 Windows 上安装 [ZCode 桌面版](https://zcode.z.ai/cn/docs/install)，打开「设置 › 运行环境」重新检测。如果未找到，请指定该安装目录下的 `ZCode.exe` 或 `resources/glm/zcode.cjs`。已验证桌面版 4.2.4.14551 和 CLI 0.18.4。新建会话选择 ZCode，再选择 Bridge++ 的网关模型。当前支持文本输入、流式回复、原生工具、交互提问、停止和恢复。
+
+默认使用「按需询问」，由 ZCode 的 build 模式决定哪些操作要确认。「只读」只提供 Read 文件读取工具。「一键授权」允许直接写入文件和执行命令。切换模式时，工作台会核对恢复后的实际权限。以上模式不额外提供操作系统沙箱。
+
+工作台使用独立目录与临时的会话访问凭据。ZCode 的个人账号和 Coding Plan 不会被导入为模型源。使用普通 GLM API Key 时，请按照对应区域的接口说明配置 OpenAI 兼容模型源。
+
+## 跨环境引用会话
+
+在输入框键入 `@`，按会话标题、项目或环境搜索 Bridge++ 内的历史记录，包含已归档会话。例如在 Claude Code 中输入 `@Codex 关键词`，选中目标会话、预览并调整起止轮次，再点「添加引用」。引用可在发送前移除或修改。默认最近 5 轮，单条消息最多 8 个会话，每个选段超过 24,000 字符时只保留末尾并明确提示。发送后在消息上方保留来源标签。
+
+当前模型将收到你确认的对话正文，请先核对内容。不会扫描独立客户端的个人历史，也不会随引用发送思考过程、工具输出或附件。工作台只在消息记录中保存引用范围和来源，目标运行环境会像处理普通输入一样处理传入文字。引用范围在预览时固定，排队后新增内容不自动加入。原生斜杠命令与引用请分开发送。详见[命令与原生差异表](COMMANDS.md)。
+
+**WorkBuddy 限时免费**　目录按模型 ID 读取上游限免活动，显示截止时间，并在发送前复核。活动变更或到期后需要刷新并重新确认模型。带 `-paid` 后缀的同名项是单独的收费选项，不会自动切换。限免受上游每日额度与账号资格限制，具体以 WorkBuddy 为准。
+
+## 原生斜杠命令
+
+在输入框行首输入 `/`，可按命令名、别名或说明搜索。用 ↑ ↓ 选择，按 Tab 或 Enter 补全，填好参数后按 Enter 发送。全新会话先显示内建命令或这个项目上次发现的列表。打开会话后会向当前运行环境读取支持的命令和技能。具体项目与版本可能不同。
+
+| 运行环境 | 可用命令举例 |
+| --- | --- |
+| DeepSeek Harness | `/plan`、`/goal`、`/compact`、`/feedback`，也可以输入 `/计划`、`/目标`、`/压缩`、`/反馈` |
+| Claude Code | `/context`、`/compact`、`/code-review` 及原生握手返回的可用技能 |
+| Kimi Code | `/help`、`/status`、`/usage`、`/tasks`、`/mcp`、`/compact` 及 ACP 公布的技能 |
+| Codex CLI | 网关会话支持 `/compact`、`/review`、`/goal`、`/status`、`/skills` 和 `/mcp`。可用 `/skills 技能名 任务` 调用当前项目已启用的技能。原生 exec 模式仅提供 `/skills` 和 `/mcp` 本地查询 |
+| OpenCode | `/init`、`/review`、`/goal <目标>`、`/compact` 及 ACP 公布的技能 |
+| Pi | `/session`、`/compact [保留重点]`、原生 RPC 返回的提示模板与 `/skill:名称` |
+| ZCode | `/init`、`/goal`、`/compact`、`/usage` 及项目自定义命令 |
+| Antigravity | 通过 agy 的 ACP 发现命令与项目技能，执行时沿用原会话的 print 模式。具体扩展能力取决于安装的 CLI |
+
+模型、权限、会话切换、登录、套餐等受限操作不会出现在菜单中，直接输入对应命令或已知别名也会提示原因。普通路径和未知文本仍可作为消息发送。相同命令可能有不同含义，例如 Kimi 和 ZCode 的 `/usage` 查询当前会话统计，Claude Code 的 `/usage` 需要原生账号。审查、压缩、目标和技能可能调用模型并消耗额度。
+
 ## OpenCode 和 OpenAI 兼容 API
 
-**OpenCode Go**　如果已登录本机 OpenCode 桌面版，点「刷新目录」即可。使用其他账号时，在「配置」里填 Go API Key。已保存的密钥优先，其次是环境变量 `OPENCODE_GO_API_KEY`，最后使用本机登录。登录过期或工作区不匹配时，请先在 OpenCode 里确认账号。选择内置 OpenCode 搭配 Go 时，工作台保留自己的会话标题，并省去重复的标题请求。
+**OpenCode Go**　如果已登录本机 OpenCode 桌面版，点「刷新目录」即可。使用其他账号时，在「配置」里填 Go API Key。已保存的密钥优先，其次是环境变量 `OPENCODE_GO_API_KEY`，最后使用本机登录。本机服务重新加载时，Bridge++ 会在发送前短暂等待并重新核对工作区，最多重读三次。不会为此重发模型请求。登录过期或持续不匹配时，请在 OpenCode 中确认。选择内置 OpenCode 搭配 Go 时，工作台保留自己的会话标题，并省去重复的标题请求。
 
 **免费模型**　其他环境中，免费模型栏默认折叠。点击并确认后会切换到 OpenCode 并展开列表。手动切换到其他环境时需要重新选择模型，不会自动改用收费型号。
 

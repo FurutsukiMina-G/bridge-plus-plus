@@ -2000,11 +2000,16 @@ function parseUpstreamModel(value) {
 * is exposed rather than nothing: the roster is an upstream detail that may
 * change, and an empty answer would silently disarm the provider.
 */
-function selectCliModels(rawModels, agents) {
+import {workbuddyOffers} from '../src/model-promotions.mjs';
+function selectCliModels(rawModels, agents, promotions) {
 	const byId = /* @__PURE__ */ new Map();
 	for (const model of Array.isArray(rawModels) ? rawModels : []) {
 		const parsed = parseUpstreamModel(model);
-		if (parsed !== void 0) byId.set(parsed.id, parsed);
+		if (parsed !== void 0) {
+      const offers = workbuddyOffers(parsed.id, promotions);
+      if (offers.length) parsed.modelPromotions = offers;
+      byId.set(parsed.id, parsed);
+    }
 	}
 	let cliIds;
 	for (const agent of Array.isArray(agents) ? agents : []) if (typeof agent === "object" && agent !== null) {
@@ -2195,7 +2200,7 @@ var WorkBuddyUpstreamClient = class {
 			const envelope = await readEnvelope(response);
 			if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope);
 			const data = typeof envelope.data === "object" && envelope.data !== null ? envelope.data : {};
-			return selectCliModels(data["models"], allModels ? undefined : data["agents"]);
+			return selectCliModels(data["models"], allModels ? undefined : data["agents"], data["modelPromotions"]);
 		}
 		const readCatalog = async (path) => {
 			const response = await fetch(`${chatBase(credential)}${path}`, {
@@ -2211,7 +2216,7 @@ var WorkBuddyUpstreamClient = class {
 			const envelope = await readEnvelope(response);
 			if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope);
 			const data = typeof envelope.data === "object" && envelope.data !== null ? envelope.data : {};
-			return selectCliModels(data["models"], allModels ? undefined : data["agents"]);
+			return selectCliModels(data["models"], allModels ? undefined : data["agents"], data["modelPromotions"]);
 		};
 		try {
 			return await readCatalog(GLOBAL_CONFIG_PATH);

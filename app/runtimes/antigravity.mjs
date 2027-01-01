@@ -1,6 +1,8 @@
-import {launch,JsonLines,stopProcess} from '../core/process.mjs';
+import {launch,JsonLines,stopProcess,RpcProcess} from '../core/process.mjs';
+import {commandView} from '../services/slash-commands.mjs';
+import {tmpdir} from 'node:os';
 import {antigravityPermissionArgs} from '../services/runtime-permissions.mjs';
-import {realpath,stat} from 'node:fs/promises';
+import {realpath,stat,mkdtemp,rm} from 'node:fs/promises';
 import {resolve,relative,isAbsolute,win32} from 'node:path';
 import {ANTIGRAVITY_INPUT_MIMES} from '../core/antigravity-media.mjs';
 import {mediaSizeLimit,mediaTurnLimits} from '../services/media-capabilities.mjs';
@@ -46,6 +48,43 @@ export function antigravityInput(text,attachments=[]){
 }
 export class AntigravityAdapter {
   constructor(options){Object.assign(this,options);this.closed=false;this.active=null;this.launch=options.launchProcess??launch;}
+  async commands(){
+    if(this.closed)throw new Error('Antigravity 已关闭');
+    if(!this.availableCommands||Date.now()-this.commandsAt>60000){
+      this.discovery??=this.discoverCommands().finally(()=>{this.discovery=null;});
+      await this.discovery;
+    }
+    return commandView('antigravity',this.session.selection.modelKey,this.availableCommands);
+  }
+  async discoverCommands(){
+    // Print mode expands slash input itself. A short-lived ACP session in a
+    // separate profile reports the installed tools without sending a prompt
+    // or replacing the conversation ID used by the print process.
+    const home=await mkdtemp(resolve(tmpdir(),'bridgepp-agy-menu-'));
+    let rpc;
+    try{
+      if(this.closed)throw new Error('Antigravity 已关闭');
+      const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(path|systemroot|windir|comspec|pathext|programfiles|programdata|systemdrive|temp|tmp)$/i.test(k)));
+      Object.assign(env,{HOME:home,USERPROFILE:home,APPDATA:home,LOCALAPPDATA:home});
+      const cwd=this.project.path;
+      rpc=this.catalogRpc=new RpcProcess(this.launch(this.runtime.executable,['acp'],{cwd,env,exactEnv:true}),{jsonrpc:true,timeoutMs:6000});
+      const ready=Promise.withResolvers();
+      rpc.on('message',m=>{
+        if(m.id!=null)return rpc.reject(m.id);
+        const u=m.params?.update;
+        if(m.method==='session/update'&&u?.sessionUpdate==='available_commands_update'&&Array.isArray(u.availableCommands))ready.resolve(u.availableCommands);
+      });
+      await rpc.request('initialize',{protocolVersion:1,clientCapabilities:{}});
+      await rpc.request('session/new',{cwd,mcpServers:[]});
+      let timer;
+      try{this.availableCommands=await Promise.race([ready.promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Antigravity 未返回命令列表')),2500);})]);}
+      finally{clearTimeout(timer);}
+      this.commandsAt=Date.now();
+    }finally{
+      await rpc?.close().catch(()=>{});this.catalogRpc=null;
+      await rm(home,{recursive:true,force:true,maxRetries:4,retryDelay:100}).catch(()=>{});
+    }
+  }
   async prompt(text,attachments=[]){
     if(this.closed)throw new Error('Antigravity connection closed');
     const files=await checkedAttachments(attachments,this.mediaDir),input=antigravityInput(text,files);
@@ -133,5 +172,5 @@ export class AntigravityAdapter {
     await this.emit(event);
   }
   async cancel(){const turn=this.active;if(!turn||turn.reported)return;turn.cancelled=true;await stopProcess(turn.child);await turn.queue;if(!turn.reported&&!this.closed)await this.finish(turn,'interrupted');}
-  async close(){this.closed=true;this.running=false;if(this.active)await stopProcess(this.active.child);}
+  async close(){this.closed=true;this.running=false;await this.catalogRpc?.close().catch(()=>{});if(this.active)await stopProcess(this.active.child);}
 }

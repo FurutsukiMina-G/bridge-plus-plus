@@ -9,6 +9,7 @@ import {KimiAcpAdapter} from '../runtimes/kimi-acp.mjs';
 import {CodexAdapter,connectCodexDeletion} from '../runtimes/codex.mjs';
 import {AntigravityAdapter} from '../runtimes/antigravity.mjs';
 import {OpenCodeAdapter} from '../runtimes/opencode.mjs';
+import {ZCodeAdapter} from '../runtimes/zcode.mjs';
 import {PiAdapter} from '../runtimes/pi.mjs';
 import {ClaudeAdapter} from '../runtimes/claude.mjs';
 import {taskIntent,planEntries,unfinishedTask,taskContinuationPrompt,budgetContinuationPrompt,TASK_CONTINUATION_LIMIT} from './turn-completion.mjs';
@@ -19,6 +20,7 @@ import {validatePermissionMode,migratePermissionMode,sessionPermissionView} from
 import {redactMedia,MediaClaimError} from './media.mjs';
 import {assertRuntimeReady} from './runtime-availability.mjs';
 import {failureText,failureValue,runtimeReason} from './failure-details.mjs';
+import {resolveSessionReferences} from './session-references.mjs';
 import {interjectCapability,queuedBatch} from './session-input.mjs';
 import {AgentRules,rulesPrefix} from './agent-rules.mjs';
 import {commandKey,commandView,slashInput,findCommand,commandConflict} from './slash-commands.mjs';
@@ -27,7 +29,8 @@ import {validId} from '../core/store.mjs';
 import {codexSessionHome} from './codex-config.mjs';
 import {isDshSessionId,removeSessionFiles,sessionFilePath} from './session-files.mjs';
 
-const defaults={opencode:OpenCodeAdapter,pi:PiAdapter,dsh:DshAdapter,kimi:KimiAcpAdapter,codex:CodexAdapter,claude:ClaudeAdapter,antigravity:AntigravityAdapter};
+const defaults={opencode:OpenCodeAdapter,pi:PiAdapter,zcode:ZCodeAdapter,dsh:DshAdapter,kimi:KimiAcpAdapter,codex:CodexAdapter,claude:ClaudeAdapter,antigravity:AntigravityAdapter};
+const failureSources={qoder:'Qoder',workbuddy:'WorkBuddy',opencode:'OpenCode',openai:'OpenAI 兼容 API'};
 async function hasClaudeNativeRecord(configDir,id){
   const root=join(configDir,'projects');let entries;
   try{entries=await readdir(root,{withFileTypes:true});}catch{return false;}
@@ -365,11 +368,12 @@ export class Sessions {
   ensureReady(runtimeId){return assertRuntimeReady(this.runtimes.find(r=>r.id===runtimeId),this.runtimeReady?.(runtimeId));}
   validate(runtimeId,selection){
     if(!selection||typeof selection.modelKey!=='string')throw new Error('请选择模型');
-    if(['pi','opencode'].includes(runtimeId)&&selection.modelKey==='native')throw new Error('请选择已接入的模型源和模型');
+    if(['pi','opencode','zcode'].includes(runtimeId)&&selection.modelKey==='native')throw new Error('请选择已接入的模型源和模型');
     if(runtimeId==='claude'&&selection.modelKey==='native')throw new Error('Claude Code 在 Bridge++ 里只使用 Qoder CN / WorkBuddy / OpenCode / OpenAI 兼容模型，不使用 Claude 模型');
     if(selection.modelKey==='native')return {...selection};
     const model=this.providers.get(selection.modelKey);
     if(runtimeId==='claude'&&!['qoder','workbuddy','opencode','openai'].includes(model.source))throw new Error('Claude Code 在 Bridge++ 里只使用 Qoder CN / WorkBuddy / OpenCode / OpenAI 兼容模型，不使用 Claude 模型');
+    if(runtimeId==='zcode'&&!['qoder','workbuddy','opencode','openai'].includes(model.source))throw new Error('ZCode 需要选择工作台支持的网关模型');
     if(model.source==='opencode'&&model.tier==='free'&&runtimeId!=='opencode')throw new Error('OpenCode 免费模型仅支持 OpenCode 运行环境');
     if(model.boundRuntime&&runtimeId!==model.boundRuntime)throw new Error('Antigravity 来源的 Gemini 仅由 Antigravity 执行，请选择 Antigravity 后端');
     if(runtimeId==='antigravity'&&model.source!=='antigravity')throw new Error('Antigravity 使用其独立 Gemini 模型源，请选择该来源或原生模型');
@@ -443,20 +447,28 @@ export class Sessions {
     }
     adapter=new this.constructors[session.runtimeId](options);this.adapters.set(session.id,adapter);this.touchAdapter(session.id);return adapter;
   }
-  runtimeCommands(runtimeId,modelKey){
+  runtimeCommands(runtimeId,modelKey,projectId){
     if(!this.runtimes.some(r=>r.id===runtimeId))throw new Error('未知执行环境');
-    const base=commandView(runtimeId,modelKey),cached=this.store.state.commandCatalogs?.[commandKey(runtimeId,modelKey)];
-    return cached?structuredClone(cached):{...base,commands:[],stale:true};
+    const projects=this.store.state.projects??[];
+    const project=projectId??(projects.length===1?projects[0].id:null);
+    const cached=project&&this.store.state.commandCatalogs?.[commandKey(runtimeId,modelKey)+':'+project];
+    if(cached)return commandView(runtimeId,modelKey,cached.commands);
+    const base=commandView(runtimeId,modelKey,[],{cold:true});
+    return {...base,stale:base.source==='native'};
   }
   async cacheCommands(session,view){
-    const value={runtimeId:session.runtimeId,source:view.source,commands:view.commands,note:view.note??null,stale:false},key=commandKey(session.runtimeId,session.selection.modelKey);
+    const value={runtimeId:session.runtimeId,source:view.source,commands:view.commands,note:view.note??null,stale:false},key=commandKey(session.runtimeId,session.selection.modelKey)+':'+session.projectId;
     const changed=JSON.stringify(session.commandCatalog?.view)!==JSON.stringify(value);
     await this.store.mutate(state=>{state.commandCatalogs??={};state.commandCatalogs[key]=value;session.commandCatalog={modelKey:session.selection.modelKey,view:value};});
     if(changed)this.store.emit('event',{type:'commands',sessionId:session.id,runtimeId:session.runtimeId});return structuredClone(value);
   }
   async commands(id){
     if(this.closed)throw new Error('工作区正在关闭');const session=this.store.sessionForRequest(id);
-    const fallback=()=>({...((session.commandCatalog?.modelKey===session.selection.modelKey?session.commandCatalog.view:null)??this.runtimeCommands(session.runtimeId,session.selection.modelKey)),stale:true});
+    const fallback=()=>{
+      const {runtimeId,selection:{modelKey},projectId}=session;
+      const cached=session.commandCatalog?.modelKey===modelKey?session.commandCatalog.view:null;
+      return {...(cached?commandView(runtimeId,modelKey,cached.commands):this.runtimeCommands(runtimeId,modelKey,projectId)),stale:true};
+    };
     const base=commandView(session.runtimeId,session.selection.modelKey);
     if(base.source!=='native')return this.cacheCommands(session,base);
     if(this.nativeBusy(id)||this.rebinding.has(id)||this.permissionChanging.has(id))return fallback();
@@ -505,7 +517,7 @@ export class Sessions {
       if(event.type==='upstream-error')run.stats.failedRequests++;
       if(event.name==='llm/retry-started')run.stats.corrections++;
       if(event.type==='error'||event.type==='turn-end'&&event.status!=='completed')event=failureValue(event,[adapter?.endpoint?.key]);
-      if(event.type==='upstream-error'&&!event.auxiliary)run.upstreamFailure={kind:'upstream',code:event.code,message:failureText(event.message),...(event.origin==='account'?{origin:event.origin,login_state:event.login_state,automatic_retry:false}:{}),...(event.resetAt?{resetAt:event.resetAt}:{}),source:event.provider==='workbuddy'?'WorkBuddy':'Qoder'};
+      if(event.type==='upstream-error'&&!event.auxiliary)run.upstreamFailure={kind:'upstream',code:event.code,message:failureText(event.message),...(event.origin==='account'?{origin:event.origin,login_state:event.login_state,automatic_retry:false}:{}),...(event.resetAt?{resetAt:event.resetAt}:{}),source:failureSources[event.provider]};
       if(event.source==='gateway'&&event.name==='gateway/request-completed')run.upstreamFailure=null;
       if(event.type==='error'){event={...event,text:failureText(event.text)};if(event.data?.willRetry!==true)run.runtimeFailure=runtimeReason(event.text);}
       if(event.type==='turn-end'){
@@ -734,9 +746,9 @@ export class Sessions {
     })();return run.finishing;
   }
   inputLock(id,task){const next=(this.inputLocks.get(id)??Promise.resolve()).catch(()=>{}).then(task);this.inputLocks.set(id,next);void next.finally(()=>{if(this.inputLocks.get(id)===next)this.inputLocks.delete(id);}).catch(()=>{});return next;}
-  async queueInput(session,text,attachmentIds,{note,attachments}={}){
+  async queueInput(session,text,attachmentIds,{note,attachments,references}={}){
     if(!attachments&&attachmentIds.length){if(!this.media||!this.capabilities)throw new Error('媒体服务不可用');attachments=this.media.validateClaim(session,attachmentIds,await this.capabilities(session.runtimeId,session.selection)).map(a=>this.media.public(a));}
-    const row={id:randomUUID(),text,attachments:attachments??[],at:new Date().toISOString()};
+    const row={id:randomUUID(),text,attachments:attachments??[],...references?.length?{references}:{},at:new Date().toISOString()};
     await this.store.mutate(()=>{session.queue??=[];session.queue.push(row);});
     if(!this.runs.has(session.id)&&['completed','paused'].includes(session.status))this.scheduleQueue(session.id);
     return {delivery:'queue',id:row.id,...note?{note}:{}};
@@ -745,7 +757,7 @@ export class Sessions {
     const session=this.store.sessionForRequest(id),row=session.queue?.find(row=>row.id===queueId);
     if(!row)throw new Error('排队消息不存在或已经发送');if(this.sendingQueue.has(queueId))throw new Error('此消息正在发送，无法取回');
     if(session.queueDispatch?.ids?.includes(queueId))throw new Error('上次发送的原生接收状态尚未确认，消息已保留；请先核对原生会话，不能重复发送。');
-    await this.store.mutate(()=>{session.queue=session.queue.filter(row=>row.id!==queueId);});return {text:row.text,attachments:row.attachments};
+    await this.store.mutate(()=>{session.queue=session.queue.filter(row=>row.id!==queueId);});return {text:row.text,attachments:row.attachments,...row.references?.length?{references:row.references}:{}};
   });}
   scheduleQueue(id){
     if(this.draining.has(id))return;this.draining.add(id);
@@ -757,7 +769,7 @@ export class Sessions {
       if(this.eff.budgetView(session).state==='exhausted')return;
       // Reserve before the first asynchronous dispatch so dequeue cannot race a claim.
       for(const row of rows)this.sendingQueue.add(row.id);
-      try{await this.prompt(id,rows.map(row=>row.text).join('\n\n'),rows.flatMap(row=>row.attachments.map(a=>a.id)),{fromQueue:rows.map(row=>row.id)});}
+      try{await this.prompt(id,rows.map(row=>row.text).join('\n\n'),rows.flatMap(row=>row.attachments.map(a=>a.id)),{fromQueue:rows.map(row=>row.id),references:rows.flatMap(row=>row.references??[])});}
       catch(error){if(!this.runs.has(id)&&error.code!=='EFF_BUDGET_EXHAUSTED')await this.store.mutate(()=>{session.status='failed';});await this.store.event(id,{type:'notice',source:'queue',text:'排队消息发送失败，已保留尚未送出的消息：'+failureText(error)});}
       finally{for(const row of rows)this.sendingQueue.delete(row.id);}
     }).catch(error=>{this.store.emit('event',{type:'notice',source:'queue',sessionId:id,text:'排队消息未发送：'+failureText(error)});}).finally(()=>{this.draining.delete(id);const s=this.store.session(id);if(!this.runs.has(id)&&!s.queueDispatch&&s.queue?.some(row=>!row.manual)&&['completed','paused'].includes(s.status)&&!this.closed&&this.eff.budgetView(s).state!=='exhausted')this.scheduleQueue(id);}));
@@ -765,7 +777,7 @@ export class Sessions {
   async returnSteer(session,row,manual=false){
     const attachments=(row.attachments??[]).map(a=>this.media?.entries.get(a.id)).filter(Boolean);
     if(attachments.length)await this.media.restage(attachments);
-    await this.store.mutate(()=>{session.pendingSteers=(session.pendingSteers??[]).filter(r=>r.id!==row.id);session.mediaAttachments=(session.mediaAttachments??[]).filter(a=>!attachments.some(e=>e.id===a.id));session.queue??=[];if(!session.queue.some(r=>r.id===row.id))session.queue.push({id:row.id,text:row.text,attachments:row.attachments,at:row.at,...manual?{manual:true}:{}});});
+    await this.store.mutate(()=>{session.pendingSteers=(session.pendingSteers??[]).filter(r=>r.id!==row.id);session.mediaAttachments=(session.mediaAttachments??[]).filter(a=>!attachments.some(e=>e.id===a.id));session.queue??=[];if(!session.queue.some(r=>r.id===row.id))session.queue.push({id:row.id,text:row.text,attachments:row.attachments,...row.references?.length?{references:row.references}:{},at:row.at,...manual?{manual:true}:{}});});
   }
   async settleQueueAdmission(session,run,state){
     if(run.queueDispatched||session.queueDispatch?.turnId!==run.id)return;
@@ -787,20 +799,20 @@ export class Sessions {
       await this.store.mutate(()=>{session.queueDispatch.state='unknown';});
     }
   }
-  async interject(session,text,ids,delivery){return this.inputLock(session.id,async()=>{
+  async interject(session,text,ids,delivery,context){return this.inputLock(session.id,async()=>{
     if(this.closed)throw new Error('工作区正在关闭');
     if(session.archived||this.nativeBusy(session.id)||this.rebinding.has(session.id)||this.permissionChanging.has(session.id))throw new Error('会话已归档、正在更新设置或被原生窗口占用，请稍后发送');
     const run=this.runs.get(session.id),capability=interjectCapability(session);
     if(delivery==='steer'&&!capability.steer)throw new Error(capability.reason);
-    if(delivery==='queue'||!run||run.terminal||!run.adapter?.running||!run.adapter?.steer||session.status==='starting')return this.queueInput(session,text,ids,{note:delivery==='steer'?'原生轮次尚未开始或已经结束，消息已改为排队。':undefined});
+    if(delivery==='queue'||!run||run.terminal||!run.adapter?.running||!run.adapter?.steer||session.status==='starting')return this.queueInput(session,text,ids,{references:context?.metadata,note:delivery==='steer'?'原生轮次尚未开始或已经结束，消息已改为排队。':undefined});
     let attachments=[];if(ids.length){if(!this.media||!this.capabilities)throw new Error('媒体服务不可用');attachments=await this.media.claim(session,ids,await this.capabilities(session.runtimeId,session.selection));}
-    const row={id:randomUUID(),text,attachments:attachments.map(a=>this.media.public(a)),at:new Date().toISOString(),turnId:run.id,state:'pending'};
+    const row={id:randomUUID(),text,attachments:attachments.map(a=>this.media.public(a)),...context?{references:context.metadata}:{},at:new Date().toISOString(),turnId:run.id,state:'pending'};
     try{
       await this.store.mutate(()=>{session.pendingSteers??=[];session.pendingSteers.push(row);session.mediaAttachments??=[];session.mediaAttachments.push(...row.attachments);});
-      await this.store.event(session.id,{type:'user',text,attachments:row.attachments,delivery:'steer',steerId:row.id,turnId:run.id});
+      await this.store.event(session.id,{type:'user',text,attachments:row.attachments,...context?{references:context.metadata}:{},delivery:'steer',steerId:row.id,turnId:run.id});
       this.agentRules.observe(session,text);
       if(run.terminal||run.cancelled||!run.adapter.running)throw new Error('原生轮次已经结束，插话未发送');
-      const result=await run.adapter.steer(text,attachments,row.id);
+      const result=await run.adapter.steer(text+(context?.block??''),attachments,row.id);
       if(session.queue?.some(entry=>entry.id===row.id))return {delivery:'queue',id:row.id,note:'原生接收未确认，消息已保留，可取回。'};
       if(result?.delivered){await this.store.event(session.id,{type:'steer-state',steerId:row.id,state:'delivered',turnId:run.id});await this.store.mutate(()=>{session.pendingSteers=session.pendingSteers.filter(r=>r.id!==row.id);});}
       return {delivery:'steer',id:row.id};
@@ -810,12 +822,20 @@ export class Sessions {
       await this.returnSteer(session,row);await this.store.event(session.id,{type:'steer-state',steerId:row.id,state:'failed',reason:failureText(error),turnId:run.id});return {delivery:'queue',id:row.id,note:'插话未送达，消息已转回队列。'};
     }
   });}
-  async prompt(id,text,attachmentIds=[],{delivery,fromQueue,confirmLowBalance=false}={}){
+  async prompt(id,text,attachmentIds=[],{delivery,fromQueue,references=[],confirmLowBalance=false}={}){
     if(!Array.isArray(attachmentIds)||attachmentIds.some(id=>typeof id!=='string'))throw new Error('无效附件 id 列表');
     if(this.closed)throw new Error('工作区正在关闭');const session=this.store.sessionForRequest(id);this.ensureReady(session.runtimeId);
     if(typeof text!=='string'||!text.trim()&&!attachmentIds?.length||text.length>500000)throw new Error('请输入有效开发任务或添加附件');
-    const slash=slashInput(text),conflict=slash&&commandConflict(session.runtimeId,session.selection.modelKey,slash.name,this.adapters.get(id)?.availableCommands);if(conflict)throw new Error(conflict);
+    const slash=slashInput(text),owner=this.adapters.get(id);
+    const conflict=slash&&commandConflict(session.runtimeId,session.selection.modelKey,slash.name,owner?.availableCommands,owner?.terminalCommands);if(conflict)throw new Error(conflict);
     if(this.external.get(id)?.restoredPid){await this.refreshNative(id);this.store.sessionForRequest(id);}
+    if(!Array.isArray(references))throw new Error('会话引用格式无效');
+    if(references.length&&slash)throw new Error('斜杠命令不能同时附带会话引用，请分开发送。');
+    const context=references.length?await resolveSessionReferences(this.store,id,references):null;
+    if(context){
+      if(this.closed||this.store.sessionForRequest(id)!==session)throw new Error('当前会话已改变，未发送引用。');
+      if(text.length+context.block.length>500000)throw new Error('消息和引用过长，请缩小引用范围。');
+    }
     if(session.runtimeId==='dsh')this.assertDshAvailable();
     if(delivery!==undefined&&!['steer','queue'].includes(delivery))throw new Error('无效的消息送达方式');
     if(this.nativeBusy(id))throw new Error('此会话正在原生窗口中使用，请先退出原生客户端再继续');
@@ -838,16 +858,16 @@ export class Sessions {
         if(this.eff.budgetView(session).state==='exhausted')throw Object.assign(new Error('本段积分预算已用完，请先点“继续”或调整会话状态'),{code:'EFF_BUDGET_EXHAUSTED'});
       }
       if(this.runs.has(id)){
-        if(delivery==='steer'&&slash&&(session.runtimeId==='dsh'||session.runtimeId==='codex'&&session.selection.modelKey!=='native')&&findCommand(session.commandCatalog?.view??this.runtimeCommands(session.runtimeId,session.selection.modelKey),slash.name))return this.queueInput(session,text,attachmentIds,{note:'原生命令已排队，将在当前轮次结束后执行。'});
-        return this.interject(session,text,attachmentIds,delivery);
+        if(delivery==='steer'&&slash)return this.queueInput(session,text,attachmentIds,{note:'原生命令已排队，将在当前轮次结束后执行。'});
+        return this.interject(session,text,attachmentIds,delivery,context);
       }
     }
     if(!this.runs.has(id)){
       if(this.eff.hydrated.has(id)&&this.eff.budgetView(session).state==='exhausted')throw Object.assign(new Error('本段积分预算已用完，请先点“继续”或调整会话状态'),{code:'EFF_BUDGET_EXHAUSTED'});
     }
-    return this.dispatchPrompt(session,text,attachmentIds,{fromQueue,slash});
+    return this.dispatchPrompt(session,text,attachmentIds,{fromQueue,slash,context});
   }
-  async dispatchPrompt(session,text,attachmentIds=[],{fromQueue,slash,isBudgetContinuation=false,onBeforePrompt=null}={}){
+  async dispatchPrompt(session,text,attachmentIds=[],{fromQueue,slash,context,isBudgetContinuation=false,onBeforePrompt=null}={}){
     const id=session.id;
     const startModel=this.eff.safeModel(session.selection?.modelKey);
     let prepared;const run={id:randomUUID(),cancelled:false,terminal:false,adapter:null,events:Promise.resolve(),approvals:new Set(),prepared:new Promise(resolve=>{prepared=resolve;}),intent:null,plan:[],tailText:'',hasError:false,continuations:0,stats:{requests:0,failedRequests:0,corrections:0},endedNativeTurns:new Set(),startSelection:{modelKey:session.selection?.modelKey??null,runtimeId:session.runtimeId,multiplier:startModel?.pricing?.base??null}};
@@ -896,7 +916,7 @@ export class Sessions {
         await this.store.event(id,{type:'notice',source:'budget',text:'用户已续额，继续当前任务。',turnId:run.id});
       }else{
         await this.store.mutate(()=>{session.status='starting';session.updatedAt=new Date().toISOString();if(session.title==='新会话')session.title=text.trim().slice(0,45)||attachments[0]?.name||'新会话';session.mediaAttachments??=[];session.mediaAttachments.push(...attachments.map(a=>this.media.public(a)));});
-        await this.store.event(id,{type:'user',text,attachments:attachments.map(a=>this.media.public(a)),...(fromQueue?{fromQueue}:{}),turnId:run.id});
+        await this.store.event(id,{type:'user',text,attachments:attachments.map(a=>this.media.public(a)),...context?{references:context.metadata}:{},...(fromQueue?{fromQueue}:{}),turnId:run.id});
         if(fromQueue){for(const queueId of fromQueue){const row=session.queue?.find(row=>row.id===queueId);if(row)this.agentRules.observe(session,row.text,run.id);}}
         else this.agentRules.observe(session,text,run.id);
       }
@@ -904,8 +924,18 @@ export class Sessions {
       if(run.cancelled)throw new CancelledError();
       run.adapter=await this.adapter(session,run);
       if(run.cancelled)throw new CancelledError();
-      const view=!isBudgetContinuation&&slash?await this.commands(id):null,command=!isBudgetContinuation&&slash&&findCommand(view,slash.name);
-      const commandError=!isBudgetContinuation&&slash&&commandConflict(session.runtimeId,session.selection.modelKey,slash.name,run.adapter.availableCommands);if(commandError)throw new Error(commandError);
+      let command;
+      if(slash&&!isBudgetContinuation){
+        const {runtimeId,selection:{modelKey},projectId}=session;
+        const previous=session.commandCatalog?.modelKey===modelKey?session.commandCatalog.view:this.runtimeCommands(runtimeId,modelKey,projectId);
+        const view=await this.commands(id);
+        const conflict=commandConflict(runtimeId,modelKey,slash.name,run.adapter.availableCommands,run.adapter.terminalCommands);
+        if(conflict)throw new Error(conflict);
+        command=findCommand(view,slash.name);
+        if(command&&view.stale)throw new Error('暂时无法核实原生命令，请重新打开命令列表后重试。');
+        if(!command&&findCommand(previous,slash.name))throw new Error('当前运行环境已不再提供这个命令，未发送给模型。');
+        if(command&&command.name!==slash.name&&!command.aliases.includes(slash.name))runtimeText='/'+command.name+text.slice(1+slash.name.length);
+      }
       run.command=!!command||!isBudgetContinuation&&session.runtimeId==='antigravity'&&text.startsWith('/');
       run.adapter.commandInput=run.command;
       const globalRules=session.runtimeId==='claude'||session.runtimeId==='codex'&&session.selection.modelKey!=='native'&&(!session.nativeId||session.nativeHome==='bridge');
@@ -917,8 +947,14 @@ export class Sessions {
       await this.store.mutate(()=>{session.status='running';});
       if(run.cancelled)throw new CancelledError();
       if(fromQueue){run.queueAttachments=attachments;await this.store.mutate(()=>{session.queueDispatch={ids:fromQueue,turnId:run.id,state:'submitted',at:new Date().toISOString()};});run.submitted=true;}
-      if(command&&run.adapter.executeCommand){const result=await run.adapter.executeCommand(command,slash.args,text,attachments);if(!result?.pending){await run.events;if(!run.terminal)await this.finish(session,run,result?.status??'completed');}}
-      else await run.adapter.prompt(runtimeText,attachments);
+      if(command&&run.adapter.executeCommand){
+        const result=await run.adapter.executeCommand(command,slash.args,runtimeText,attachments);
+        if(!result?.pending){
+          await run.events;
+          if(fromQueue&&!run.terminal)await this.settleQueueAdmission(session,run,'accepted');
+          if(!run.terminal)await this.finish(session,run,result?.status??'completed');
+        }
+      }else await run.adapter.prompt(runtimeText+(context?.block??''),attachments);
       if(fromQueue&&!run.adapter.reportsPromptAdmission)await this.settleQueueAdmission(session,run,'accepted');
       return isBudgetContinuation?{status:'started',turnId:run.id,budget:this.eff.budgetView(session)}:{delivery:'turn'};
     }catch(error){

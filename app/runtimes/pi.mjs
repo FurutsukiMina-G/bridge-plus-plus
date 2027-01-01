@@ -5,6 +5,7 @@ import {RuntimeLifecycle} from '../core/lifecycle.mjs';
 import {launch,childEnvironment,JsonLines,stopProcess} from '../core/process.mjs';
 import {nativeNode} from '../services/runtime-paths.mjs';
 import {failureText} from '../services/failure-details.mjs';
+import {commandView} from '../services/slash-commands.mjs';
 
 export function piSettings({variant,model,session,endpoint}){
   const contextWindow=session.selection.contextBudget??variant.contextWindow??32768;
@@ -21,10 +22,10 @@ export class PiAdapter extends RuntimeLifecycle{
     if(this.closed||!this.child?.stdin.writable)throw new Error('Pi 连接已关闭');
     this.child.stdin.write(JSON.stringify(body)+'\n');
   }
-  request(type,fields={}){
+  request(type,fields={},timeout=45000){
     const id=randomUUID();
     return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error('Pi RPC 超时 · '+type));},45000);
+      const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error('Pi RPC 超时 · '+type));},timeout);
       this.pending.set(id,{resolve,reject,timer});
       try{this.send({...fields,type,id});}catch(error){clearTimeout(timer);this.pending.delete(id);reject(error);}
     });
@@ -61,13 +62,52 @@ export class PiAdapter extends RuntimeLifecycle{
     try{
       const state=await this.request('get_state');
       if(state.model?.provider!=='bridgepp'||state.model.id!==this.variant.id||state.sessionId!==this.session.id||this.session.nativeId&&state.sessionId!==this.session.nativeId)throw new Error('Pi 未确认所选模型或会话，已停止发送');
-      if(!['readonly','auto'].includes(this.permissionMode)){
-        const commands=await this.request('get_commands');
-        if(!commands.commands?.some(c=>c.name==='bridgepp-permissions'))throw new Error('Pi 权限扩展未加载，已停止发送');
-      }
+      await this.readCommands();
+      if(!['readonly','auto'].includes(this.permissionMode)&&!this.availableCommands.some(c=>c.name==='bridgepp-permissions'))
+        throw new Error('Pi 权限扩展未加载，已停止发送');
       await this.saveNative(state.sessionId);
+      await this.emit({type:'commands',...this.commandView()});
       await this.emit({type:'notice',text:'Pi · RPC 已连接'});
     }catch(error){await this.close();throw error;}
+  }
+  commandView(){return commandView('pi',this.session.selection.modelKey,this.availableCommands);}
+  async readCommands(){
+    const result=await this.request('get_commands');
+    if(!Array.isArray(result?.commands))throw new Error('Pi 命令列表格式无效');
+    this.availableCommands=result.commands;
+  }
+  async commands(){
+    const warm=this.ready;
+    await this.ensureStarted();this.checkOpen();
+    if(warm&&!this.running)await this.readCommands();
+    return this.commandView();
+  }
+  async executeCommand(command,args,line,attachments=[]){
+    if(!['compact','session'].includes(command.name)){
+      await this.prompt(line,attachments);return {pending:true};
+    }
+    if(attachments.length)throw new Error('Pi 本地命令不支持附件，请单独发送。');
+    await this.ensureStarted();this.checkOpen();
+    let text;
+    if(command.name==='compact'){
+      const compact=await this.request('compact',args?{customInstructions:args}:{},1800000).catch(error=>{
+        if(/nothing to compact \(session too small\)/i.test(error.message))return null;
+        throw error;
+      });
+      if(compact===null){
+        await this.emit({type:'notice',source:'commands',text:'Pi 会话内容较少，当前无需压缩。'});
+        return {pending:false};
+      }
+      const before=compact?.tokensBefore,after=compact?.estimatedTokensAfter;
+      text='Pi 已压缩上下文'+(Number.isFinite(before)&&Number.isFinite(after)?'（'+before+' → 约 '+after+' tokens）':'。');
+    }else{
+      if(args)throw new Error('用法：/session');
+      const stats=await this.request('get_session_stats');
+      const count=n=>Number.isFinite(n)?n:'未知';
+      text='Pi 会话 · 消息 '+count(stats.totalMessages)+' · 工具调用 '+count(stats.toolCalls)+' · 输入 '+count(stats.tokens?.input)+' · 输出 '+count(stats.tokens?.output)+' · 上下文 '+count(stats.contextUsage?.tokens)+' / '+count(stats.contextUsage?.contextWindow);
+    }
+    await this.emit({type:'notice',source:'commands',text});
+    return {pending:false};
   }
   async prompt(text,attachments=[]){
     await this.ensureStarted();this.checkOpen();

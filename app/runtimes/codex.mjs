@@ -8,8 +8,7 @@ import {runtimeReason,failureText,failureValue} from '../services/failure-detail
 import {codexSessionHome,prepareCodexHome} from '../services/codex-config.mjs';
 import {CodexRolloutMedia} from '../services/codex-rollout-media.mjs';
 import {commandView} from '../services/slash-commands.mjs';
-
-const codexClientInfo={name:'agent_workbench',title:'Bridge++',version:'0.1.15'};
+import {codexClientInfo,codexQuery} from './codex-commands.mjs';
 function openDeletionClient({executable,home}){
   const child=launch(executable,['app-server','--listen','stdio://'],{cwd:home,env:{CODEX_HOME:home}});
   return new RpcProcess(child,{timeoutMs:30000});
@@ -96,13 +95,24 @@ export class CodexAppServerAdapter extends RuntimeLifecycle {
     if(attachments.length)throw new Error('Codex 斜杠命令暂不支持附件，请单独发送文字命令。');
     if(!this.ready)this.commandDiscovery=true;await this.ensureStarted();this.checkOpen();this.running=true;this.turnId=null;this.compacted=false;this.command=command.name;
     try{
-      if(command.name==='compact'){await this.rpc.request('thread/compact/start',{threadId:this.threadId});return {pending:true};}
+      if(['skills','mcp','status'].includes(command.name)){
+        const result=await codexQuery(this.rpc,this.project.path,command.name,args,{threadId:this.threadId});
+        if(result.input){
+          const turn=await this.rpc.request('turn/start',{threadId:this.threadId,input:result.input,...this.session.selection.reasoning?{effort:this.session.selection.reasoning}:{}});
+          if(this.running)this.turnId=turn.turn?.id;
+          return {pending:true};
+        }
+        this.running=false;this.command=null;
+        await this.emit({type:'notice',source:'commands',text:result.text});
+        return {pending:false};
+      }
+      if(command.name==='compact'){if(args)throw new Error('Codex 的 /compact 不接受附加参数。');await this.rpc.request('thread/compact/start',{threadId:this.threadId});return {pending:true};}
       if(command.name==='review'){
         const base=/^base\s+(\S+)\s*$/.exec(args),commit=/^commit\s+(\S+)(?:\s+([\s\S]+))?$/.exec(args);
         const target=!args?{type:'uncommittedChanges'}:base?{type:'baseBranch',branch:base[1]}:commit?{type:'commit',sha:commit[1],title:commit[2]??null}:{type:'custom',instructions:args};
         const result=await this.rpc.request('review/start',{threadId:this.threadId,target,delivery:'inline'});if(this.running)this.turnId=result.turn?.id;return {pending:true};
       }
-      const method=!args?'get':args==='clear'?'clear':'set',result=await this.rpc.request('thread/goal/'+method,{threadId:this.threadId,...method==='get'?{}:{origin:'user'},...method==='set'?{objective:args}:{}});
+      const method=!args?'get':args==='clear'?'clear':'set',result=await this.rpc.request('thread/goal/'+method,{threadId:this.threadId,...method==='get'?{}:{origin:'user'},...method==='set'?(args==='pause'||args==='resume'?{status:args==='pause'?'paused':'active'}:{objective:args}):{}});
       await this.emit({type:'notice',source:'commands',text:method==='clear'?'已清除长期目标。':result.goal?.objective?`长期目标：${result.goal.objective}${result.goal.status?'（'+result.goal.status+'）':''}`:method==='set'?'已设定长期目标。':'当前没有长期目标。'});this.running=false;this.command=null;return {pending:false};
     }catch(error){this.running=false;this.command=null;throw error;}
   }

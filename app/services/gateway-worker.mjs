@@ -29,12 +29,22 @@ try{
     const env=workbuddyEnvironment(dir);if(process.env.AWB_METADATA_ONLY==='1')delete env.WORKBUDDY_SESSION_IDLE_MS;
     const cfg={...config(env),...prompts.workbuddy,root:base,decisionRetries:1};const client=new Client(),auth=new AuthManager({...cfg,refresh:c=>client.refreshToken(c)}),transport=new SdkTransport(cfg,auth);
     const verifier=new CatalogVerifier(async()=>{const credential=await auth.get();try{return await client.fetchModels(credential,AbortSignal.timeout(20000),{allModels:true});}catch(error){throw await auth.noteFailure?.(error,credential)??error;}});
-    const infos=models.map(({model,variant})=>({...model.raw,publicModels:[{...variant,reasoningEfforts:Object.fromEntries(variant.efforts.map(e=>[e,e]))}]}));
+    const infos=models.map(({model,variant})=>({...model.raw,offerId:model.pricing?.offerId,publicModels:[{...variant,reasoningEfforts:Object.fromEntries(variant.efforts.map(e=>[e,e]))}]}));
     const provider={model:infos[0],lastError:null,ready:async()=>infos[0],chat:(body,signal,context)=>transport.chat(body,signal,context),close:()=>transport.close(),status:()=>({catalog:'AgentWorkbench discovered identities',sdk:transport.metrics,hold:transport.hold.stats()})};
     // Each inbound request resolves against the complete verified catalog; no provider/model fallback.
     const catalog={...infos[0],publicModels:infos.flatMap(i=>i.publicModels)};provider.ready=async({model}={})=>model?(infos.find(i=>i.publicModels.some(m=>m.id===model))??Promise.reject(new Error('Unknown model'))):catalog;
-    registerModels=rows=>{verifier.invalidate();for(const {model,variant}of rows){const info={...model.raw,publicModels:[{...variant,reasoningEfforts:Object.fromEntries(variant.efforts.map(e=>[e,e]))}]};const index=infos.findIndex(i=>i.publicModels[0].id===variant.id);if(index<0)infos.push(info);else infos[index]=info;}catalog.publicModels=infos.flatMap(i=>i.publicModels);};
-    provider.chat=async(body,signal,context)=>{const exact=infos.find(i=>i.publicModels.some(m=>m.id===body.bridge_public_model));if(!exact)throw new Error('Unknown WorkBuddy identity');await verifier.verify(exact.id,exact.name);signal.throwIfAborted();return transport.chat({...body,model:exact.id,bridge_native_context_window:exact.contextWindow},signal,context);};
+    registerModels=rows=>{verifier.invalidate();for(const {model,variant}of rows){const info={...model.raw,offerId:model.pricing?.offerId,publicModels:[{...variant,reasoningEfforts:Object.fromEntries(variant.efforts.map(e=>[e,e]))}]};const index=infos.findIndex(i=>i.publicModels[0].id===variant.id);if(index<0)infos.push(info);else infos[index]=info;}catalog.publicModels=infos.flatMap(i=>i.publicModels);};
+    const {bindVerifiedResponse}=await import(pathToFileURL(join(base,'src/model-promotions.mjs')));
+    provider.chat=async(body,signal,context)=>{
+      const exact=infos.find(i=>i.publicModels.some(m=>m.id===body.bridge_public_model));
+      if(!exact)throw new Error('Unknown WorkBuddy identity');
+      const requireFree=exact.creditMultiplier===0||!!exact.offerId;
+      const live=await verifier.verify(exact.id,exact.name,{requireFree,offerId:exact.offerId});
+      signal.throwIfAborted();
+      const request={...body,model:exact.id,bridge_native_context_window:exact.contextWindow};
+      if(requireFree)bindVerifiedResponse(request,live);
+      return transport.chat(request,signal,context);
+    };
     // The existing server reads info.id while parsing the stream. Override the alias with the request model.
     catalog.id=infos[0].id;
     handle=createBridge({cfg,provider,key,instanceId:randomUUID(),...process.env.AWB_METADATA_ONLY==='1'?{log:async()=>{}}:{}});await new Promise((resolve,reject)=>{handle.server.once('error',reject);handle.server.listen(0,'127.0.0.1',resolve);});

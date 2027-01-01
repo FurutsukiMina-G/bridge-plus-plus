@@ -9,7 +9,7 @@ import {existsSync} from 'node:fs';
 import {mkdir,writeFile,rm} from 'node:fs/promises';
 import {workbuddyFileStamp} from './windows-install.mjs';
 import {DECISION_INSTRUCTIONS,decisionInput,compileTools,safeToolName,decisionIssueSummary} from './decision.mjs';
-import {sameModelId} from './protocol.mjs';
+import {sameModelId,matchesResponse} from './protocol.mjs';
 import {DecisionOutput} from './decision-output.mjs';
 import {BridgeError,publicError,workbuddyLoginFailure} from './errors.mjs';
 import {runtimePath} from './contain.mjs';
@@ -327,7 +327,7 @@ export class SdkTransport {
                     initialized=true;if(typeof m.session_id==='string')record.sessionId=m.session_id;
                   }
                   if(m.type==='assistant'){
-                    if(!sameModelId(m.message?.model,body.model))throw new BridgeError(502,'model_mismatch',`Official WorkBuddy response used ${String(m.message?.model).slice(0,60)} instead of ${body.model}`);
+                    if(!matchesResponse(m.message?.model,body))throw new BridgeError(502,'model_mismatch',`Official WorkBuddy response used ${String(m.message?.model).slice(0,60)} instead of ${body.model}`);
                     for(const b of m.message.content??[]){
                       if(b.type==='thinking'&&typeof b.thinking==='string')assistantThinking+=b.thinking.length;
                       if(b.type==='text'&&typeof b.text==='string'){assistantText+=b.text.length;hasVisibleText||=!!b.text.trim();}
@@ -349,7 +349,7 @@ export class SdkTransport {
                       const partial=event.delta.partial_json??'';open.json+=partial;toolArgumentCharacters+=partial.length;metrics.toolArgumentCharacters=toolArgumentCharacters;}
                     else if(open&&['content_block_stop','message_delta','message_stop'].includes(event?.type))closeCall();
                     if(!initialized)throw new BridgeError(502,'sdk_incomplete','SDK streamed output before verifying runtime initialization');
-                    if(event?.message?.model&&!sameModelId(event.message.model,body.model))throw new BridgeError(502,'model_mismatch',`SDK streamed ${String(event.message.model).slice(0,60)} instead of ${body.model}`);
+                    if(event?.message?.model&&!matchesResponse(event.message.model,body))throw new BridgeError(502,'model_mismatch',`SDK streamed ${String(event.message.model).slice(0,60)} instead of ${body.model}`);
                     const delta=event?.delta;
                     const visible=delta?.type==='text_delta'?delta.text:event?.type==='content_block_start'&&event.content_block?.type==='text'?event.content_block.text:null;
                     if(delta?.type==='thinking_delta'){
@@ -390,7 +390,7 @@ export class SdkTransport {
                 const login=workbuddyLoginFailure(result,message,runtimeStderr);if(login)throw login;
                 throw new BridgeError(502,'sdk_incomplete',message||'Official WorkBuddy runtime did not return a successful terminal result');
               }
-              if(result?.modelUsage&&Object.keys(result.modelUsage).some(model=>!sameModelId(model,body.model)))throw new BridgeError(502,'model_mismatch',`SDK usage reported ${Object.keys(result.modelUsage).filter(model=>!sameModelId(model,body.model)).join(',').slice(0,80)} instead of ${body.model}`);
+              if(result?.modelUsage&&Object.keys(result.modelUsage).some(model=>!matchesResponse(model,body)))throw new BridgeError(502,'model_mismatch',`SDK usage reported ${Object.keys(result.modelUsage).filter(model=>!matchesResponse(model,body)).join(',').slice(0,80)} instead of ${body.model}`);
               const text=native?gate.text||texts.join('')||String(result?.result??''):'';
               try{
                 if(native){

@@ -1,3 +1,4 @@
+import {previewSessionReference} from './services/session-references.mjs';
 import {OpenCodeLogin} from './services/opencode-login.mjs';
 import {CompatibleSources} from './services/compatible-sources.mjs';
 import {app,safeStorage,BrowserWindow,ipcMain,dialog,shell,Menu,clipboard,nativeTheme,screen,protocol,net} from 'electron';
@@ -147,7 +148,7 @@ const methods={
   async 'runtime:refresh'(){return refreshEnvironmentRuntimes({registry:true});},
   async 'runtime:permission'({runtimeId,mode,selection}){return saveRuntimePermission(store,runtimes,id(runtimeId),mode,selection);},
   async 'native:models'({runtimeId,projectId}){if(runtimeId==='codex'&&shouldRefreshCodex(store.state.preferences.runtimes,runtimes.find(r=>r.id==='codex'),await findCodex()))await refreshEnvironmentRuntimes({registry:false});const runtime=runtimes.find(r=>r.id===runtimeId);assertRuntimeReady(runtime,environments.busyReason(runtimeId));const cwd=projectId?store.project(id(projectId)).path:store.root;return runtimeId==='codex'?nativeMediaCatalog.get(runtime,cwd,{refresh:true}):nativeModels(runtime,cwd);},
-  async 'runtime:configure'({runtimeId}){if(['claude','opencode','pi'].includes(runtimeId))throw new Error('此环境由 Bridge++ 单独管理');if(!runtimes.some(r=>r.id===runtimeId))throw new Error('Unknown runtime');const result=await dialog.showOpenDialog(window,{title:'选择原生运行程序',filters:[{name:'可执行程序 / Node 入口',extensions:['exe','mjs','js']}],properties:['openFile']});if(result.canceled)return null;await store.mutate(s=>{s.preferences.runtimes[runtimeId]={...s.preferences.runtimes[runtimeId],executable:result.filePaths[0]};});return methods['runtime:refresh']();},
+  async 'runtime:configure'({runtimeId}){if(['claude','opencode','pi'].includes(runtimeId))throw new Error('此环境由 Bridge++ 单独管理');if(!runtimes.some(r=>r.id===runtimeId))throw new Error('Unknown runtime');const result=await dialog.showOpenDialog(window,{title:runtimeId==='zcode'?'选择已安装的 ZCode.exe 或 resources/glm/zcode.cjs':'选择原生运行程序',filters:[{name:'可执行程序 / Node 入口',extensions:runtimeId==='zcode'?['exe','cjs']:['exe','mjs','js']}],properties:['openFile']});if(result.canceled)return null;if(runtimeId==='zcode'&&!/^(ZCode\.exe|zcode\.cjs)$/i.test(basename(result.filePaths[0])))throw new Error('请选择 ZCode.exe 或 zcode.cjs');await store.mutate(s=>{s.preferences.runtimes[runtimeId]={...s.preferences.runtimes[runtimeId],executable:result.filePaths[0]};});return methods['runtime:refresh']();},
   async 'preference:theme'({theme}){if(!['system','light','dark'].includes(theme))throw new Error('Invalid theme');await store.mutate(s=>{s.preferences.theme=theme;});applyChrome();},
   async 'preference:startup'(patch){
     const next=await store.mutate(s=>s.preferences.startup=mergeStartupPreferences(s.preferences.startup,patch,{explicit:true}));
@@ -158,13 +159,14 @@ const methods={
   async 'preference:save'({modelKey,value}){if(typeof modelKey!=='string'||!value||typeof value!=='object')throw new Error('Invalid preference');if(modelKey.startsWith('opencode:free:')&&value.runtimeId!=='opencode')throw new Error('免费模型只能与 OpenCode 运行环境搭配');await store.mutate(s=>{s.preferences.modelDefaults[modelKey]={runtimeId:value.runtimeId,nativeModel:value.nativeModel,reasoning:value.reasoning,contextTokens:value.contextTokens,contextBudget:value.contextBudget};});},
   async 'session:create'(args){return sessions.create(args);},
   async 'session:commands'({sessionId}){return sessions.commands(id(sessionId));},
-  async 'runtime:commands'({runtimeId,modelKey}){if(typeof modelKey!=='string')throw new Error('请选择模型');return sessions.runtimeCommands(id(runtimeId),modelKey);},
+  async 'runtime:commands'({runtimeId,modelKey,projectId}){if(modelKey!=null&&typeof modelKey!=='string')throw new Error('请选择模型');return sessions.runtimeCommands(id(runtimeId),modelKey??'native',projectId?id(projectId):undefined);},
   async 'session:events'({sessionId}){
     const key=id(sessionId),source=store.sessionForRequest(key).selection?.modelKey?.split(':')[0];
     const {events,liveSeq}=await store.events(key,{display:true});
     return {events:events.map(e=>usageForDisplay(e,source)),liveSeq};
   },
-  async 'session:prompt'({sessionId,text='',attachments=[],delivery,confirmLowBalance}){return sessions.prompt(id(sessionId),text,attachments,{delivery,confirmLowBalance});},
+  async 'session:reference'({sessionId,through,start,end}){return previewSessionReference(store,{sessionId:id(sessionId),through,start,end});},
+  async 'session:prompt'({sessionId,text='',attachments=[],references=[],delivery,confirmLowBalance}){return sessions.prompt(id(sessionId),text,attachments,{references,delivery,confirmLowBalance});},
   async 'session:eff-preflight'(args){return sessions.effPreflight(args);},
   async 'session:eff-read'({sessionId}){return sessions.effRead(id(sessionId));},
   async 'session:eff-set-budget'({sessionId,limitCredits=null}){return sessions.effSetBudget(id(sessionId),limitCredits);},
@@ -186,7 +188,7 @@ const methods={
   async 'session:archive'({sessionId}){const session=store.sessionForRequest(id(sessionId));if(['running','starting','waiting'].includes(session.status))throw new Error('请先停止运行中的会话');await store.mutate(()=>{session.archived=true;});},
   async 'session:delete'({sessionIds}){return sessions.deleteSessions(sessionIds);},
   async 'native:open'({runtimeId,projectId,sessionId}){
-    if(['pi','opencode'].includes(runtimeId))throw new Error('请在 Bridge++ 会话中使用此运行环境');
+    if(['pi','opencode','zcode'].includes(runtimeId))throw new Error('请在 Bridge++ 会话中使用此运行环境');
     if(runtimeId==='claude')throw new Error('Claude Code 在 Bridge++ 里只作为工具执行器运行，不提供原生界面。');
     const runtime=runtimes.find(r=>r.id===runtimeId);if(!runtime?.installed)throw new Error('运行程序未安装');const {path:cwd}=store.project(id(projectId));const session=sessionId?store.sessionForRequest(id(sessionId)):null;if(session&&(session.projectId!==projectId||session.runtimeId!==runtimeId))throw new Error('Session runtime/project mismatch');
     if(session)await sessions.refreshNative(session.id);

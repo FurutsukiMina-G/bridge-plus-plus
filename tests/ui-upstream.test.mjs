@@ -21,6 +21,14 @@ test('a limit reads as a limit, anything else as an upstream error',()=>{
   assert.equal(upstreamTitle({status:502,code:'upstream_failure'}),'上游报错');
 });
 
+test('an unavailable local OpenCode service is labelled separately from sign-in failures',()=>{
+  const event={kind:'upstream',provider:'opencode',code:'opencode_local_unavailable',status:503};
+  assert.equal(stopLabel(event),'本机 OpenCode 暂不可用');
+  const html=upstreamHtml(event);
+  assert.match(html,/OpenCode · HTTP 503/);
+  assert.doesNotMatch(html,/重新登录|上游报错/);
+});
+
 test('the reset time is in the user clock, with how long is left',()=>{
   assert.equal(resetText(at(5,0,6),now),'11 月 5 日 00:06 重置（约 4 小时后）');
   assert.equal(resetText(at(4,20,30),now),'20:30 重置（约 30 分钟后）');

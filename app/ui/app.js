@@ -8,6 +8,7 @@ import {PendingAttachments,KINDS,allowedKinds,capabilityKey,fileSize,formatsText
 import {cjkEmphasis} from './markdown-cjk.js';
 import {foldRuns,foldSummary,toolStatus} from './tool-groups.js';
 import {rulesPageHtml,ruleNoticeHtml} from './rules.js';
+import {sessionReferences} from './session-references.js';
 import {slashQuery,matchCommands,completeSlash,slashMenuHtml} from './slash.js';
 import {limitNotice,sameUpstream,stopLabel,stopNote,turnExtras,upstreamHtml} from './upstream.js';
 import {mathExtension,replaceMath} from './math.js';
@@ -23,11 +24,11 @@ const $=selector=>document.querySelector(selector);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const labels={idle:'准备就绪',starting:'正在连接',running:'运行中',waiting:'等待授权',completed:'已完成',failed:'运行失败',interrupted:'已中断',paused:'已暂停'};
 const sourceNames={qoder:'Qoder CN',workbuddy:'WorkBuddy',opencode:'OpenCode',openai:'OpenAI 兼容 API',antigravity:'Antigravity · Gemini'};
-const tiles={dsh:'DS',kimi:'Ki',codex:'Cx',antigravity:'AG',claude:'CC',opencode:'OC',pi:'Pi'};
-/** Runtimes that only run Qoder CN / WorkBuddy models through the gateway: no native model choice. */
-const gatewayOnly=runtimeId=>runtimeId==='dsh'||runtimeId==='claude'||runtimeId==='opencode'||runtimeId==='pi';
+const tiles={dsh:'DS',kimi:'Ki',codex:'Cx',antigravity:'AG',claude:'CC',opencode:'OC',pi:'Pi',zcode:'ZC'};
+/** These runtimes require an explicit model from the workbench catalog. */
+const gatewayOnly=runtimeId=>runtimeId==='dsh'||runtimeId==='claude'||runtimeId==='opencode'||runtimeId==='pi'||runtimeId==='zcode';
 /** Claude Code runs only as a tool executor inside Bridge++: there is no native window to hand off to. */
-const hasNativeUi=runtimeId=>runtimeId!=='claude'&&!['opencode','pi'].includes(runtimeId);
+const hasNativeUi=runtimeId=>runtimeId!=='claude'&&!['opencode','pi','zcode'].includes(runtimeId);
 const choiceLabels={approve:'允许这次','approve-session':'本会话始终允许',reject:'拒绝','reject-session':'本会话始终拒绝'};
 const resolvedLabels={approve:'已允许','approve-session':'已允许（本会话）',reject:'已拒绝','reject-session':'已拒绝（本会话）',expired:'已过期'};
 const busyStates=['running','starting','waiting'];
@@ -440,23 +441,28 @@ function renderView(){
   if(s)renderChat(true);
 }
 function autosize(el){el.style.height='auto';el.style.height=`${Math.min(el.scrollHeight,Math.round(innerHeight*0.4))}px`;}
+const refs=sessionReferences({state,draftKey:()=>views.draftKey(state),tile,age:ago,call,modal,action,changed:prompt=>{
+  state.draft=prompt.value;stashDraft();autosize(prompt);syncDraftMark();
+}});
 function mountComposer(){
   const slot=$('.composer-slot');
   if(!slot)return;
-  slot.innerHTML=`<div class="composer${session()?'':' centered'}"><div id="composer-banner"></div><div class="queue-strip" id="queue-strip" hidden></div><div class="composer-box"><div class="slash-menu" id="slash-menu" hidden></div><div class="attach-tray" id="attach-tray" hidden></div><textarea id="prompt" rows="1" aria-label="任务" spellcheck="false"></textarea><div class="composer-row" id="composer-controls"></div><div class="composer-preflight" id="composer-preflight" hidden></div><div class="drop-hint" id="drop-hint" hidden></div></div><div class="composer-footer" id="composer-footer"></div></div>`;
+  slot.innerHTML=`<div class="composer${session()?'':' centered'}"><div id="composer-banner"></div><div class="queue-strip" id="queue-strip" hidden></div><div class="composer-box"><div class="slash-menu" id="slash-menu" hidden></div><div class="slash-menu reference-menu" id="reference-menu" hidden></div><div id="reference-tray" class="reference-tray" hidden></div><div class="attach-tray" id="attach-tray" hidden></div><textarea id="prompt" rows="1" aria-label="任务" spellcheck="false"></textarea><div class="composer-row" id="composer-controls"></div><div class="composer-preflight" id="composer-preflight" hidden></div><div class="drop-hint" id="drop-hint" hidden></div></div><div class="composer-footer" id="composer-footer"></div></div>`;
   const prompt=$('#prompt');
   prompt.value=state.draft;
+  refs.mount();
   prompt.addEventListener('input',e=>{state.draft=e.target.value;stashDraft();autosize(e.target);syncDraftMark();updateSlash();});
   prompt.addEventListener('compositionstart',e=>{e.target.dataset.composing='true';});
-  prompt.addEventListener('compositionend',e=>{e.target.dataset.composing='false';state.draft=e.target.value;stashDraft();});
+  prompt.addEventListener('compositionend',e=>{e.target.dataset.composing='false';state.draft=e.target.value;stashDraft();updateSlash();});
   prompt.addEventListener('keydown',e=>{
+    if(refs.keydown(e))return;
     if(slash.open&&!e.isComposing&&slashKey(e))return;
-    if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();closeSlash();void submit();}
+    if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();closeSlash();refs.close();void submit();}
   });
   // The caret can leave or re-enter the command word without typing.
   prompt.addEventListener('keyup',e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key))updateSlash();});
   prompt.addEventListener('click',()=>updateSlash());
-  prompt.addEventListener('blur',()=>setTimeout(()=>{if(document.activeElement!==$('#prompt'))closeSlash();},150));
+  prompt.addEventListener('blur',()=>setTimeout(()=>{if(document.activeElement!==$('#prompt')){closeSlash();refs.close();}},150));
   // Clicking a command must not take the focus away from the prompt.
   $('#slash-menu').addEventListener('mousedown',e=>e.preventDefault());
   prompt.addEventListener('paste',e=>{
@@ -479,23 +485,24 @@ function syncDraftMark(){
 /* ---------- the `/` menu: the environment's own slash commands ---------- */
 const slash={open:false,items:[],active:0,query:'',target:null,error:null,loading:null},slashViews=new Map();
 /** Whose commands the menu shows: the open session's, or (no session yet) the chosen environment's last known list. */
-const slashTarget=()=>{const s=session();return s?`s:${s.id}`:`rt:${state.runtimeId??''}:${state.modelKey??''}`;};
+const slashTarget=()=>{const s=session();return s?`s:${s.id}`:`rt:${state.runtimeId??''}:${state.projectId??''}:${state.modelKey??''}`;};
 async function loadSlash(target){
   if(slashViews.has(target)||slash.loading===target)return;
   slash.loading=target;slash.error=null;
   try{
-    const s=session(),view=s&&target===`s:${s.id}`?await call('session:commands',{sessionId:s.id}):await call('runtime:commands',{runtimeId:state.runtimeId,modelKey:state.modelKey??null});
+    const s=session(),view=s&&target===`s:${s.id}`?await call('session:commands',{sessionId:s.id}):await call('runtime:commands',{runtimeId:state.runtimeId,modelKey:state.modelKey??null,projectId:state.projectId});
     slashViews.set(target,{...view,runtimeName:state.snapshot?.runtimes?.find(r=>r.id===view?.runtimeId)?.name??view?.runtimeId??''});
   }catch(e){if(slash.target===target)slash.error=e.message;}
   finally{if(slash.loading===target)slash.loading=null;if(slash.open&&slash.target===target)paintSlash();}
 }
 function updateSlash(){
   const prompt=$('#prompt');
+  if(prompt&&refs.update(prompt)){closeSlash();return;}
   const q=prompt&&prompt.selectionStart===prompt.selectionEnd?slashQuery(prompt.value,prompt.selectionStart):null;
   if(!q){closeSlash();return;}
   const target=slashTarget();
   if(slash.target!==target){slash.target=target;slash.error=null;slash.active=0;}
-  if(!slash.open){slash.open=true;slash.active=0;}
+  if(!slash.open){slash.open=true;slash.active=0;if(session()||slashViews.get(target)?.stale)slashViews.delete(target);}
   if(slash.query!==q.query){slash.query=q.query;slash.active=0;}
   if(!slashViews.has(target))void loadSlash(target);
   paintSlash();
@@ -504,7 +511,7 @@ function paintSlash(){
   const el=$('#slash-menu');if(!el)return;
   if(!slash.open){el.hidden=true;el.innerHTML='';return;}
   const view=slashViews.get(slash.target);
-  slash.items=view?matchCommands(view.commands,slash.query):[];
+  slash.items=view?matchCommands(view.commands,slash.query,60,view.runtimeId):[];
   if(slash.active>=slash.items.length)slash.active=0;
   el.innerHTML=slashMenuHtml(view,{items:slash.items,active:slash.active,loading:slash.loading===slash.target,error:slash.error,query:slash.query});
   el.hidden=false;
@@ -523,7 +530,7 @@ function slashKey(e){
   if(e.key==='ArrowDown'||e.key==='ArrowUp'){if(!n)return false;e.preventDefault();slash.active=(slash.active+(e.key==='ArrowDown'?1:-1)+n)%n;paintSlash();return true;}
   if(e.key==='Escape'){e.preventDefault();closeSlash();return true;}
   if(e.key==='Tab'&&n){e.preventDefault();pickSlash(slash.active);return true;}
-  if(e.key==='Enter'&&!e.shiftKey&&n&&slash.items[slash.active].name!==slash.query){e.preventDefault();pickSlash(slash.active);return true;}
+  if(e.key==='Enter'&&!e.shiftKey&&n&&![slash.items[slash.active].name,...slash.items[slash.active].aliases??[]].some(c=>c.toLowerCase()===slash.query.toLowerCase())){e.preventDefault();pickSlash(slash.active);return true;}
   return false;
 }
 /** How a message typed during a run goes out: into the running turn when the runtime can take it, otherwise after it. */
@@ -544,7 +551,7 @@ function renderQueue(){
   const held=new Set(s.queueDispatch?.ids??[]),onHold=items.some(q=>held.has(q.id));
   const head=running?`排队 ${items.length} 条 · 本轮结束后自动发送`:onHold?'上次发送后没收到原生确认，消息先保留，不会自动重发':`有 ${items.length} 条排队消息没有发出（上一轮没有正常结束）`;
   const actions=q=>held.has(q.id)?`<span class="queue-held" title="请在原生界面确认这条消息是否已经发出，再决定是否重发">待核对</span>`:`<button class="icon-btn xs" data-queue-edit="${esc(q.id)}" title="取回到输入框修改">${icon('edit')}</button><button class="icon-btn xs" data-queue-remove="${esc(q.id)}" title="删除这条">${icon('close')}</button>`;
-  patchHtml(el,`<div class="queue-head">${icon(onHold&&!running?'alert':'clock')}<span>${esc(head)}</span>${running||onHold?'':`<button class="btn sm primary" data-queue-send="all">${icon('arrowUp')}现在发送</button>`}</div>${items.map(q=>`<div class="queue-item"><span class="queue-text" title="${esc(q.text)}">${esc(q.text||`${q.attachments?.length??0} 个附件`)}</span>${q.attachments?.length?`<span class="queue-att" title="${esc(q.attachments.map(a=>a.name).join('、'))}">${icon('paperclip')}${q.attachments.length}</span>`:''}${actions(q)}</div>`).join('')}`);
+  patchHtml(el,`<div class="queue-head">${icon(onHold&&!running?'alert':'clock')}<span>${esc(head)}</span>${running||onHold?'':`<button class="btn sm primary" data-queue-send="all">${icon('arrowUp')}现在发送</button>`}</div>${items.map(q=>`<div class="queue-item"><span class="queue-text" title="${esc(q.text)}">${esc(q.text||`${q.attachments?.length??0} 个附件`)}</span>${q.references?.length?`<span class="queue-att" title="${esc(q.references.map(r=>r.title).join('、'))}">@ ${q.references.length}</span>`:''}${q.attachments?.length?`<span class="queue-att" title="${esc(q.attachments.map(a=>a.name).join('、'))}">${icon('paperclip')}${q.attachments.length}</span>`:''}${actions(q)}</div>`).join('')}`);
 }
 /** Takes a queued message back; its attachments are still staged, so they return to the tray as they were. */
 async function dequeue(s,queueId){
@@ -555,6 +562,7 @@ async function dequeue(s,queueId){
 async function editQueued(queueId){
   const s=session();if(!s)return;
   const item=await dequeue(s,queueId),key=attachKey();
+  refs.restore(key,item.references);
   if(item.text)state.draft=state.draft.trim()?`${state.draft.replace(/\s+$/,'')}\n${item.text}`:item.text;
   for(const a of item.attachments??[])pending.add(key,{status:'ready',name:a.name,kind:a.kind,size:a.size,attachment:a});
   stashDraft();
@@ -572,18 +580,23 @@ async function removeQueued(queueId){
 async function sendQueuedNow(){
   const s=session();if(!s?.queue?.length)return;
   const items=[];
-  for(const q of [...s.queue])items.push(await dequeue(s,q.id));
+  for(const q of [...s.queue]){
+    if(items.length&&(q.references?.length||items[0].references?.length||q.text.startsWith('/')||items[0].text.startsWith('/')))break;
+    items.push(await dequeue(s,q.id));
+  }
+  const references=items.flatMap(item=>item.references??[]);
   const text=items.map(x=>x.text).filter(Boolean).join('\n\n'),attachments=items.flatMap(x=>x.attachments??[]);
   const now=session(),delivery=busy(now)?'queue':undefined;
   const restore=()=>{
     const key=attachKey();
+    refs.restore(key,references);
     state.draft=[state.draft.trim(),text].filter(Boolean).join('\n');
     for(const a of attachments)pending.add(key,{status:'ready',name:a.name,kind:a.kind,size:a.size,attachment:a});
     const prompt=$('#prompt');if(prompt){prompt.value=state.draft;autosize(prompt);}
     renderTray();syncDraftMark();
   };
   try{
-    const res=await callWithLowBalanceConfirm('session:prompt',{sessionId:s.id,text,...(attachments.length?{attachments:attachments.map(a=>a.id)}:{}),...(delivery?{delivery}:{})},modelOf(s.selection)?.name??s.selection?.modelKey);
+    const res=await callWithLowBalanceConfirm('session:prompt',{sessionId:s.id,text,references,...(attachments.length?{attachments:attachments.map(a=>a.id)}:{}),...(delivery?{delivery}:{})},modelOf(s.selection)?.name??s.selection?.modelKey);
     if(res.cancelled){restore();return;}
   }catch(error){
     // Nothing is lost: what could not go out comes back to the draft.
@@ -620,6 +633,7 @@ function renderTray(){
   const items=pending.list(attachKey());
   el.hidden=!items.length;
   patchHtml(el,trayHtml(items));
+  refs.render();
   syncDraftMark();
 }
 /** Stage dropped or pasted files: the backend checks the bytes and keeps them under a random id. */
@@ -704,7 +718,8 @@ function renderComposerControls(){
   if(!el)return;
   const s=session(),p=project(),running=busy(s),env=runtime(s?s.runtimeId:state.runtimeId);
   const steer=running&&deliveryFor(s)==='steer';
-  prompt.placeholder=!p?'先打开一个工作文件夹，再开始…':s?(running?(steer?'补充或纠正要求，Enter 插话，模型下一步就能看到…':'Enter 排队，本轮结束后自动发送…'):'继续这个任务…'):'描述要完成的任务，Agent 会在所选文件夹中工作…';
+  const invite=!p?'先打开工作文件夹':running?(steer?'补充要求，Enter 插话':'本轮结束后发送'):s?'继续这个任务':'描述要完成的任务';
+  prompt.placeholder=invite+'…    / 命令    @ 引用会话';
   const selection=s?s.selection:composerSelection(),model=s?modelOf(s.selection):currentModel();
   const folder=s?'':`<button class="chip-btn" id="folder-chip" data-value="${esc(p?.id??'')}" title="${esc(p?.path??'选择工作文件夹')}">${icon('folder')}<span class="chip-text">${esc(p?.name??'选择文件夹')}</span>${icon('chevronDown','caret')}</button>`;
   const envOk=!!s||usable(env);
@@ -1138,7 +1153,7 @@ function userBlock(e,discarded,steers){
     const s=steers.get(e.steerId),key=steerNotes[s?.state]?s.state:'pending',[ico,text]=steerNotes[key];
     note=`<div class="user-note ${key}"${s?.reason?` title="${esc(s.reason)}"`:''}>${icon(ico)}<span>${esc(text)}${key==='failed'&&s?.reason?`：${esc(s.reason)}`:''}</span></div>`;
   }else if(e.fromQueue?.length)note=`<div class="user-note queued">${icon('clock')}<span>${e.fromQueue.length>1?`排队的 ${e.fromQueue.length} 条消息，合并发出`:'排队消息，上一轮结束后发出'}</span></div>`;
-  return`<article class="message user-message${e.delivery==='steer'?' steer':''}">${userMediaHtml(e.attachments,discarded)}${e.text?`<div class="user-bubble">${esc(e.text)}</div>`:''}${note}<div class="user-meta">${clock(e.at)}</div></article>`;
+  return`<article class="message user-message${e.delivery==='steer'?' steer':''}">${userMediaHtml(e.attachments,discarded)}${refs.tags(e.references)}${e.text?`<div class="user-bubble">${esc(e.text)}</div>`:''}${note}<div class="user-meta">${clock(e.at)}</div></article>`;
 }
 function miscBlock(e,ico,label){
   return`<details class="tool" data-expand="${esc(e.id)}"><summary>${icon(ico,'tool-status')}<span class="tool-name">${label}</span><span class="tool-summary">${esc(toolSummary(e))}</span>${icon('chevronRight','tool-caret')}</summary><div class="tool-body"><pre>${esc(clip(e.text??pretty(e.data??{})))}</pre></div></details>`;
@@ -1509,6 +1524,7 @@ function priceNow(pricing,now=new Date()){
   if(!pricing)return null;
   const until=pricing.freeUntil?Date.parse(pricing.freeUntil):NaN;
   const free=pricing.free===true&&(!Number.isFinite(until)||until>now.getTime());
+  if(pricing.offerId&&!free)return {free:false,expired:true,value:null,base:null};
   const base=Number.isFinite(pricing.base)?pricing.base:null;
   let active=null,next=null;
   for(const w of Array.isArray(pricing.windows)?pricing.windows:[]){
@@ -1523,6 +1539,7 @@ function priceNow(pricing,now=new Date()){
 const windowText=w=>`${windowWord(w)} ${w.start}–${w.end}${w.timezone&&w.timezone!=='Asia/Shanghai'?`（${w.timezone}）`:''}，${Number(((w.factor??1)*10).toFixed(1))} 折`;
 function priceTag(m){
   const p=priceNow(m.pricing);if(!p)return'';
+  if(p.expired)return '<span class="mi-tag price" title="请刷新目录并重新选择">限免到期</span>';
   const tip=['积分倍率'+(Number.isFinite(p.base)?` ${factorText(p.base)}`:''),m.pricing.original&&m.pricing.original!==p.base?`原价 ${factorText(m.pricing.original)}`:'',m.pricing.badge,...(m.pricing.windows??[]).map(windowText),m.pricing.peak?.note,p.until?`限免至 ${new Date(p.until).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}`:''].filter(Boolean).join('\n');
   if(p.free)return`<span class="mi-tag price free" title="${esc(tip)}">${m.pricing.limited||p.until?'限免':'免费'}</span>`;
   if(p.value===null)return'';
@@ -2186,7 +2203,9 @@ async function submit(){
     if(s?.selectionIssue&&!delivery)throw new Error(s.selectionIssue+'；请先刷新来源并重新确认模型');
     if(submitting)return;
     if(runtime(s?s.runtimeId:state.runtimeId)?.checking){toast('正在检测运行环境，稍等几秒再发送');return;}
-    const text=state.draft.trim(),queued=pending.list(views.draftKey(state));
+    const text=state.draft.trim(),queued=pending.list(views.draftKey(state)),references=refs.list().slice();
+    if(references.length&&/^\/[\p{L}\p{N}_@.:+-]+(?:\s|$)/u.test(text))throw new Error('请分开发送原生命令和会话引用。');
+    if(references.length&&!text&&!queued.length)throw new Error('请写下你希望参考这些会话完成的任务。');
     if(queued.some(x=>x.status==='staging')){toast('附件还在处理，稍等一下再发送');return;}
     if(queued.some(x=>x.status==='error')){toast('有附件没能添加，请先移除它们',true);return;}
     const attachments=queued.map(x=>x.attachment.id);
@@ -2220,20 +2239,22 @@ async function submit(){
       views.drafts.delete(projectId+':'+s.id);
       // The backend moves sent attachments into the session; a failed or cancelled send puts them back.
       const taken=pending.take(draftKey);
+      refs.clear(draftKey);refs.close();
       if(state.sessionId===s.id){
         state.draft='';
         const prompt=$('#prompt');
         if(prompt){prompt.value='';autosize(prompt);}
         renderTray();
       }
-      const promptArgs={sessionId:s.id,text,...(attachments.length?{attachments}:{}),...(delivery?{delivery}:{}),...(lowBalanceConfirmed?{confirmLowBalance:true}:{})};
+      const promptArgs={sessionId:s.id,text,references,...(attachments.length?{attachments}:{}),...(delivery?{delivery}:{}),...(lowBalanceConfirmed?{confirmLowBalance:true}:{})};
       const modelName=modelOf(s.selection)?.name??s.selection?.modelKey;
       const sent=callWithLowBalanceConfirm('session:prompt',promptArgs,modelName);
       submitting=false;
       let outcome;
-      try{outcome=await sent;}catch(error){for(const item of taken)pending.add(projectId+':'+s.id,item);markDiscarded([]);if(state.sessionId===s.id)renderTray();throw error;}
+      try{outcome=await sent;}catch(error){refs.restore(projectId+':'+s.id,references);for(const item of taken)pending.add(projectId+':'+s.id,item);markDiscarded([]);if(state.sessionId===s.id)renderTray();throw error;}
       if(outcome.cancelled){
         const key=projectId+':'+s.id;
+        refs.restore(key,references);
         for(const item of taken)pending.add(key,item);
         if(text)views.drafts.set(key,text);
         if(state.sessionId===s.id){

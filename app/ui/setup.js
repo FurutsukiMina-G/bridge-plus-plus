@@ -8,13 +8,13 @@ import {resetText,upstreamText} from './upstream.js';
  * snapshot reports and never guess a status the backend did not give. */
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
-const tiles={dsh:'DS',kimi:'Ki',codex:'Cx',antigravity:'AG',claude:'CC',opencode:'OC',pi:'Pi'};
+const tiles={dsh:'DS',kimi:'Ki',codex:'Cx',antigravity:'AG',claude:'CC',opencode:'OC',pi:'Pi',zcode:'ZC'};
 const tile=r=>`<span class="rt-tile rt-${esc(r?.id??'none')}">${esc(tiles[r?.id]??'?')}</span>`;
 
 /** A runtime the workbench may use: the backend's status when it reports one, otherwise whether it was found. */
 export const usable=r=>!!r&&(r.status?r.status==='ready':!!r.installed);
 // DSH's two modes without a sandbox. DSH confirms them in its own window, so Bridge++ does too.
-const permissionWarnings={pi:{auto:{title:'允许 Pi 自动执行工具？',text:'Pi 将直接读写文件和执行命令，没有额外沙箱。',confirm:'允许自动执行'}},opencode:{auto:{title:'允许 OpenCode 自动执行工具？',text:'OpenCode 将直接执行工具，包括编辑文件和运行命令。',confirm:'允许自动执行'}},dsh:{
+const permissionWarnings={zcode:{auto:{title:'允许 ZCode 自动执行工具？',text:'ZCode 将使用原生 yolo 模式，可直接编辑文件和运行命令。此模式不提供系统沙箱。',confirm:'允许自动执行'}},pi:{auto:{title:'允许 Pi 自动执行工具？',text:'Pi 将直接读写文件和执行命令，没有额外沙箱。',confirm:'允许自动执行'}},opencode:{auto:{title:'允许 OpenCode 自动执行工具？',text:'OpenCode 将直接执行工具，包括编辑文件和运行命令。',confirm:'允许自动执行'}},dsh:{
   auto:{title:'确认启用完全权限？',text:'这一档没有沙箱，也不再询问：Agent 可以直接改文件、运行外部命令，包括敏感操作。只在你信任当前任务时使用。',confirm:'启用完全权限'},
   'auto-review':{title:'确认启用自动审查？',text:'这一档没有沙箱。每次工具调用前由当前模型审查，审查拒绝的调用再由你决定。这是 DSH 的实验功能，可能误放行或误拒绝，也会多消耗 token。',confirm:'启用自动审查'},
 },claude:{
@@ -34,9 +34,9 @@ export function unusableReason(r){
 // Codex and Antigravity sign in to services that some networks cannot reach; say so where it matters.
 const networkNotes={codex:'需要能访问 OpenAI 的网络与账号',antigravity:'需要能访问 Google 的网络与账号',claude:'由 Bridge++ 从 npm 仓库下载安装（约 345 MB），不需要 Anthropic 账号'};
 /** Runtimes Bridge++ runs only as a tool executor, without a native window to open. */
-const executorOnly=new Set(['claude','opencode','pi']);
+const executorOnly=new Set(['claude','opencode','pi','zcode']);
 // Claude Code: what keeps it apart from the Claude desktop app and from Anthropic, shown on its card.
-const isolationNotes={claude:'独立的配置目录，不登录、不带任何 Anthropic 凭据；只连 Bridge++ 本地网关，使用所选模型源。不读写本机 Claude 桌面版的数据。'};
+const isolationNotes={zcode:'工具由 ZCode 执行，模型从 Bridge++ 选择。不会读取桌面版个人登录或套餐。',claude:'独立的配置目录，不登录、不带任何 Anthropic 凭据；只连 Bridge++ 本地网关，使用所选模型源。不读写本机 Claude 桌面版的数据。'};
 const kindNames={managed:'由 Bridge++ 管理',bundled:'随 Bridge++ 附带',system:'系统安装'};
 const jobVerbs={install:'安装',update:'更新'};
 const ago=date=>{

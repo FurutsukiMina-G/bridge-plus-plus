@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture,toolRequest,resultRequest,waitFor,model} from './hold-fake.mjs';
-import {Completion,sseEvents} from '../src/protocol.mjs';
+import {Completion,sseEvents,bindVerifiedResponse} from '../src/protocol.mjs';
+test('only a freshly verified Hy4.1 free catalog row accepts the response-only suffix in hold mode',async t=>{
+ const f=await fixture(t),r={...toolRequest(),model:'hy4.1-flash'};
+ bindVerifiedResponse(r,{id:r.model,name:'Hy4.1 flash',creditMultiplier:0});
+ const response=await f.transport.chat(r,new AbortController().signal),pending=response.text();
+ await waitFor(()=>f.sessions[0]?.prompts.length);const s=f.sessions[0];
+ s.emit({type:'stream_event',event:{type:'message_start',message:{id:'alias',model:'hy4.1-flash-free',usage:{input_tokens:10,output_tokens:1}}}});
+ s.emit({type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:'free'}}});
+ s.emit({type:'stream_event',event:{type:'message_delta',delta:{stop_reason:'end_turn'},usage:{input_tokens:10,output_tokens:1}}});
+ s.emit({type:'assistant',message:{id:'alias',model:'hy4.1-flash-free',content:[{type:'text',text:'free'}]}});
+ s.emit({type:'result',subtype:'success',is_error:false,result:'free',modelUsage:{'hy4.1-flash-free':{}}});
+ const wire=await pending;assert.match(wire,/\[DONE\]/);assert.doesNotMatch(wire,/model_mismatch/);
+});
 import {createBridge} from '../src/server.mjs';
 async function collect(response,tools){const c=new Completion(model),events=[];for await(const event of sseEvents(response.body)){events.push(event);c.accept(event,model);}c.validate(tools);return {result:c.result(),events};}
 test('transport SSE spans host tool windows and local replay never emits usage',async t=>{

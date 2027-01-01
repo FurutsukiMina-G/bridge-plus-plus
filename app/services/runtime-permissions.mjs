@@ -59,6 +59,11 @@ export function antigravityPermissionArgs(mode){
 }
 export function permissionCatalog(runtime,evidence={}){
   const modes=[];
+  if(runtime.id==='zcode'&&!evidence.unavailable){
+    modes.push({...mode('ask','由 ZCode 的 build 模式判断哪些操作需要在 Bridge++ 确认。',{mode:'build'}),label:'按需询问'});
+    modes.push(mode('readonly','仅开放 ZCode 原生 Read 文件读取工具，不提供系统级沙箱。',{mode:'build',tools:['Read']}));
+    modes.push(mode('auto','使用 ZCode yolo 模式，允许修改文件和运行命令。',{mode:'yolo'}));
+  }
   if(['opencode','pi'].includes(runtime.id)&&!evidence.unavailable){
     modes.push(mode('ask','在 Bridge++ 中逐次确认原生工具操作。',{policy:'ask'}));
     modes.push(mode('readonly','仅启用原生文件读取与搜索工具。',{policy:'read-only'}));
@@ -91,6 +96,7 @@ export function permissionCatalog(runtime,evidence={}){
   // null means the documented runtime default. Codex/Kimi preserve inheritance;
   // Antigravity uses the explicitly requested 0.1.12 safe-edit default instead.
   const catalog={modes,current:runtime.id==='dsh'?'ask':null,default:runtime.id==='dsh'?'ask':null,inherited:!['dsh','antigravity'].includes(runtime.id),description:runtime.id==='dsh'?'沿用原生审批':runtime.id==='antigravity'?'Bridge++ 默认：--mode accept-edits --sandbox；允许工作区文件编辑，命令仍由原生权限检查决定，print 模式需询问的操作可能被拒绝。':'沿用原生默认设置；未显式选择时不传授权覆盖参数。',...(runtime.id==='antigravity'&&evidence.edits&&evidence.sandbox?{defaultNative:{args:antigravityPermissionArgs(null)}}:{}),observed:evidence};
+  if(runtime.id==='zcode')Object.assign(catalog,{default:'ask',current:'ask',inherited:false,description:'默认由 ZCode 判断是否需要确认'});
   if(['opencode','pi'].includes(runtime.id))Object.assign(catalog,{default:'ask',current:'ask',inherited:false,description:'默认每次询问'});
   if(runtime.id==='codex'){
     const native=[];
@@ -103,6 +109,7 @@ export function permissionCatalog(runtime,evidence={}){
 }
 export function validatePermissionMode(runtime,value,selection){
   if(!runtime)throw new Error('未知运行环境');
+  if(value===null&&runtime.id==='zcode')return 'ask';
   if(value===null){if(runtime.id==='antigravity'&&runtime.permissions&&!runtime.permissions.defaultNative)throw new Error('尚未核实 Antigravity 默认安全编辑参数，请重新检测原生运行环境');return null;}
   if(typeof value!=='string'||!selectionPermissionCatalog(runtime,selection).modes?.some(m=>m.id===value))throw new Error('该原生运行环境未核实支持此授权模式，请重新检测或选择已支持的模式');
   return value;
@@ -127,6 +134,7 @@ export async function saveRuntimePermission(store,runtimes,runtimeId,value,selec
 async function inspect(runtime){
   if(runtime.id==='dsh')return {policy:'session-permission-preset',approval:'remote-events',choices:['approve','reject'],presets:DSH_PERMISSION_PRESETS,verification:'启动会话时执行并核实原生权限预设'};
   if(!runtime.executable)return {unavailable:true};
+  if(runtime.id==='zcode')return {version:runtime.version??null,source:'app-server',verification:'会话创建或恢复时核对模型和授权模式'};
   if(runtime.id==='kimi'&&/\.[cm]?js$/i.test(runtime.executable)){
     // The bundled ACP server publishes a literal mode catalog. Inspect only the
     // known package/implementation, without evaluating code or launching a model.

@@ -1,6 +1,8 @@
 import {access,mkdir,rename,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
+import {slashInput} from '../services/slash-commands.mjs';
 import {KimiAcpAdapter,kimiElicitationQuestions,kimiElicitationResult} from './kimi-acp.mjs';
 import {childEnvironment} from '../core/process.mjs';
 
@@ -89,6 +91,53 @@ export function openCodeAnswer(params,choice,answer){
 // ACP starts its own in-process server. Keep it separate from the user's desktop
 // server, including when creating or resuming a session in the same project.
 export class OpenCodeAdapter extends KimiAcpAdapter {
+  // In 2.6.7 some ACP commands acknowledge submission with end_turn before
+  // starting the generation. Observe only the current private session's idle
+  // marker. Do this outside the event queue so text and approvals keep flowing.
+  async commandCompletion(text){
+    if(!this.commandInput)return;
+    const command=slashInput(text);
+    if(!command||!['init','review','goal','compact'].includes(command.name))return;
+    if(command.name==='goal'&&!command.args)throw new Error('用法：/goal <目标> 或 /goal pause、resume、clear');
+    if(command.name==='compact'||command.name==='goal'&&['pause','clear'].includes(command.args)){
+      return async call=>{
+        const result=await call;
+        if(!this.closed&&!result?.error&&result?.stopReason==='end_turn'){
+          const message=command.name==='compact'?'OpenCode 已处理上下文压缩命令。':
+            command.args==='pause'?'OpenCode 已暂停当前目标。':'OpenCode 已清除当前目标。';
+          await this.emit({type:'notice',source:'commands',text:message});
+        }
+        return result;
+      };
+    }
+    const {DatabaseSync}=await import('node:sqlite');
+    const db=new DatabaseSync(this.database,{readOnly:true});
+    try{
+      const status=db.prepare('SELECT time_busy, time_idle, idle_outcome FROM session_v2 WHERE id=?');
+      const before=status.get(this.nativeId);
+      if(!before)throw new Error('未找到 OpenCode 原生会话，未执行命令。');
+      return async call=>{
+        try{
+          const reply=await call;
+          if(reply?.stopReason!=='end_turn'||reply.usage||reply.error)return reply;
+          const start=Date.now();
+          while(!this.closed){
+            if(this.rpc.closedError)throw this.rpc.closedError;
+            const row=status.get(this.nativeId);
+            if(!row)throw new Error('OpenCode 原生会话已关闭。');
+            if(row.time_idle!=null&&row.time_idle!==before.time_idle&&row.time_idle>=row.time_busy){
+              if(row.idle_outcome!=='succeeded')throw new Error('OpenCode 原生命令没有成功完成。');
+              return reply;
+            }
+            if(row.time_busy===before.time_busy&&Date.now()-start>15000)
+              throw new Error('OpenCode 未确认命令已开始，请核对原生会话后再操作。');
+            await delay(100);
+          }
+          return reply;
+        }finally{db.close();}
+      };
+    }catch(error){db.close();throw error;}
+  }
   async start(){
     const home=join(this.dir,'opencode'),legacy=join(home,'data');
     // OpenCode appends "opencode" to the data root. The old duplicate prefix
@@ -99,6 +148,7 @@ export class OpenCodeAdapter extends KimiAcpAdapter {
       throw error;
     });
     const env=openCodeEnvironment(home,this.endpoint,previous?legacy:this.dir);
+    this.database=join(env.XDG_DATA_HOME,'opencode/opencode.db');
     const dir=join(env.XDG_CONFIG_HOME,'opencode'),config=join(dir,'opencode.json');
     await mkdir(dir,{recursive:true});
     // Only an environment variable name goes into the native configuration.
@@ -140,8 +190,7 @@ export class OpenCodeAdapter extends KimiAcpAdapter {
     }finally{this.loading=false;}
   }
   async message(m){
-    if(this.loading&&m.method==='session/update')return;
-    if(m.method==='session/update'&&m.params?.update?.sessionUpdate==='available_commands_update')return;
+    if(this.loading&&m.method==='session/update'&&m.params?.update?.sessionUpdate!=='available_commands_update')return;
     if(m.method==='elicitation/create'&&m.id!==undefined){
       if(this.permissionMode==='readonly'||m.params?.mode!=='form'){
         this.rpc.respond(m.id,{action:'decline'});return;
@@ -160,5 +209,4 @@ export class OpenCodeAdapter extends KimiAcpAdapter {
     if(request?.method!=='elicitation/create')return super.approve(id,choice,answer);
     this.rpc.respond(request.id,openCodeAnswer(request.params,choice,answer));this.requests.delete(id);
   }
-  async commands(){return {commands:[],source:'opencode'};}
 }

@@ -1,21 +1,26 @@
 import {execFile} from 'node:child_process';
 import {lstat, mkdir, realpath} from 'node:fs/promises';
 import {join, relative} from 'node:path';
+import timers from 'node:timers/promises';
 import {promisify} from 'node:util';
 
 const execute=promisify(execFile);
 export const GO_BASE='https://opencode.ai/inference/go/openai/v1';
 const issuer='https://opencode.ai';
+const readTimeout=20_000;
+const providerDelays=[500,1000,2000];
 // OpenCode routes by the stable, opaque gateway session hash for either login method.
 export const goSessionHeaders=scope=>typeof scope==='string'&&/^[a-f0-9]{64}$/.test(scope)?{'x-opencode-session':scope}:{};
 const statusText={
   missing:'未找到本机 OpenCode 桌面版，请打开 OpenCode 登录，或配置 Go API Key。',
   untrusted:'无法核验 OpenCode 官方程序签名，未读取登录信息。',
+  notReady:'本机 OpenCode Go 工作区尚未就绪，请确认已启用 Go 工作区后重试。',
+  providerMismatch:'本机 OpenCode Go 返回的工作区配置与官方接口不符，未读取账号或发送请求。请在 OpenCode 检查工作区后重试。',
   disconnected:'未检测到已启用的 OpenCode Go，请在 OpenCode 中登录并选择 Go 工作区。',
   ambiguous:'无法唯一确定当前 OpenCode 账号，请在 OpenCode 中重新选择账号。',
   mismatch:'OpenCode 账号与 Go 工作区不一致，请在 OpenCode 中确认后刷新模型源。',
   expired:'OpenCode 登录已过期，请在本机 OpenCode 中刷新登录后重试。',
-  unavailable:'暂时无法读取本机 OpenCode 登录，请打开 OpenCode 后刷新模型源。',
+  unavailable:'暂时无法读取本机 OpenCode 的连接信息，请确认 OpenCode 已启动后重试。',
   rejected:'Go 拒绝了当前登录，请在 OpenCode 中确认账号和套餐。'
 };
 export class OpenCodeLoginError extends Error {
@@ -38,7 +43,7 @@ export function desktopReader(directory,{env=process.env,run=execute}={}){
     await mkdir(directory,{recursive:true});
     const childEnv={...env};
     for(const k of Object.keys(childEnv))if(/^(OPENCODE|AWB_|BUN_|NODE_OPTIONS|ELECTRON_RUN_AS_NODE|PSModulePath)/i.test(k))delete childEnv[k];
-    const options={cwd:directory,windowsHide:true,shell:false,encoding:'utf8',maxBuffer:1024*1024,timeout:20000,signal};
+    const options={cwd:directory,windowsHide:true,shell:false,encoding:'utf8',maxBuffer:1024*1024,timeout:readTimeout,signal};
     const fingerprint=[info.dev,info.ino,info.size,info.mtimeMs,info.ctimeMs].join('/');
     if(verified!==fingerprint){
       const script=[
@@ -64,9 +69,11 @@ export function desktopReader(directory,{env=process.env,run=execute}={}){
 }
 
 function workspace(result){
-  const p=result?.data,org=p?.headers?.['x-opencode-org-id'];
-  if(p?.id!=='opencode-go'||p.integrationID!=='opencode'||p.activation!=='enabled'||typeof org!=='string'||!/^[a-zA-Z0-9_-]{1,200}$/.test(org))throw failure('disconnected');
-  if(typeof p.settings?.baseURL!=='string'||p.settings.baseURL.replace(/\/$/,'')!==GO_BASE)throw failure('mismatch');
+  const p=result?.data,org=p?.headers?.['x-opencode-org-id'],base=p?.settings?.baseURL;
+  if((p?.id!=null&&p.id!=='opencode-go')||(p?.integrationID!=null&&p.integrationID!=='opencode'))throw failure('providerMismatch');
+  if(base&&(typeof base!=='string'||base.replace(/\/$/,'')!==GO_BASE))throw failure('providerMismatch');
+  if(org&&(typeof org!=='string'||!/^[a-zA-Z0-9_-]{1,200}$/.test(org)))throw failure('providerMismatch');
+  if(!p?.id||!p.integrationID||p.activation!=='enabled'||!org||!base)throw failure('notReady');
   return org;
 }
 function currentAccess(rows,org){
@@ -98,10 +105,28 @@ export class OpenCodeLogin {
     if(this.#revision!==revision||this.#state===state)return;
     this.#state=state;this.onChange();
   }
+  async #workspace(signal){
+    // After OpenCode evicts a location, provider.get can return 404 or an
+    // inconsistent workspace until provider.updated. Validate each fresh snapshot
+    // before reading OAuth. Account mismatches below are never retried.
+    const timeout=AbortSignal.timeout(readTimeout);
+    const pending=signal?AbortSignal.any([signal,timeout]):timeout;
+    for(let attempt=0;;attempt++){
+      pending.throwIfAborted();
+      try{
+        return workspace(await this.#read('provider',pending));
+      }catch(error){
+        pending.throwIfAborted();
+        const delay=providerDelays[attempt];
+        if(!delay||!['unavailable','notReady','providerMismatch'].includes(safeState(error)))throw error;
+        await timers.setTimeout(delay,undefined,{signal:pending});
+      }
+    }
+  }
   async probe(){
     const revision=++this.#revision;
     try{
-      workspace(await this.#read('provider'));
+      await this.#workspace();
       this.#set('detected',revision);
     }catch(error){this.#set(safeState(error),revision);}
     return this.view();
@@ -110,9 +135,10 @@ export class OpenCodeLogin {
     const revision=++this.#revision;
     let org,access;
     try{
+      org=await this.#workspace(signal);
       signal?.throwIfAborted();
-      org=workspace(await this.#read('provider',signal));
       access=currentAccess(await this.#read('active',signal),org);
+      signal?.throwIfAborted();
     }catch(error){
       signal?.throwIfAborted();
       const state=safeState(error);this.#set(state,revision);throw failure(state);

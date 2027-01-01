@@ -1,3 +1,4 @@
+import {codexExecQuery} from './codex-commands.mjs';
 import {launch,JsonLines,stopProcess} from '../core/process.mjs';
 import {codexExecPermissionArgs} from '../services/runtime-permissions.mjs';
 import {CodexRolloutMedia} from '../services/codex-rollout-media.mjs';
@@ -34,6 +35,12 @@ export class CodexExecAdapter {
   constructor(options){Object.assign(this,options);this.closed=false;this.active=null;this.warnings=new Set();this.stop=options.stopNativeProcess??stopProcess;this.rollout=options.rolloutMedia??new CodexRolloutMedia();}
   async start(){if(this.closed)throw new Error('Codex exec connection closed');this.ready=true;}
   async ensureStarted(){await this.start();}
+  async executeCommand(command,args,line,attachments=[]){
+    if(attachments.length)throw new Error('Codex 本地查询不支持附件。');
+    const result=await codexExecQuery(this,command.name,args);
+    await this.emit({type:'notice',source:'commands',text:result.text});
+    return {pending:false};
+  }
   async prompt(text,attachments=[]){
     await this.ensureStarted();if(this.active&&!this.active.reported)throw new Error('Codex 当前仍在执行');
     if(this.active)await this.stop(this.active.child);
@@ -100,5 +107,5 @@ export class CodexExecAdapter {
   async finish(turn,status){if(turn.reported)return;turn.reported=true;if(this.active===turn)this.running=false;await this.emit({type:'turn-end',status,...status==='completed'?{}:{reason:turn.reason??runtimeReason(null)}});}
   async approve(){throw new Error('原生 Codex exec 不支持交互审批，请为下一轮选择已核实的授权模式');}
   async cancel(){const t=this.active;if(!t||t.reported)return;t.cancelled=true;await this.stop(t.child);await t.queue;if(!this.closed&&!t.reported)await this.finish(t,'interrupted');}
-  async close(){this.closed=true;this.running=false;this.ready=false;if(this.active)await this.stop(this.active.child);}
+  async close(){this.closed=true;this.running=false;this.ready=false;await this.catalogRpc?.close().catch(()=>{});if(this.active)await this.stop(this.active.child);}
 }

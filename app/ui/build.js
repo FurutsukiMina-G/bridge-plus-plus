@@ -4120,11 +4120,11 @@ function replaceMarkers(html2, lookup) {
     } catch {
       return "";
     }
-    const label = alt || href;
-    if (isRemote(href)) return `<span class="md-media-link" title="${esc(href)}">${icon("image")}<span>${esc(label)}</span><span class="muted">\uFF08\u8FDC\u7A0B\u56FE\u7247\u672A\u52A0\u8F7D\uFF09</span></span>`;
+    const label2 = alt || href;
+    if (isRemote(href)) return `<span class="md-media-link" title="${esc(href)}">${icon("image")}<span>${esc(label2)}</span><span class="muted">\uFF08\u8FDC\u7A0B\u56FE\u7247\u672A\u52A0\u8F7D\uFF09</span></span>`;
     const found = lookup(href);
-    if (found === void 0) return `<span class="md-media-link loading" title="${esc(href)}"><span class="spinner"></span><span>${esc(label)}</span></span>`;
-    if (!found || !mediaUrl(found.url)) return `<span class="md-media-link" title="${esc(href)}">${icon("image")}<span>${esc(label)}</span><span class="muted">\uFF08\u627E\u4E0D\u5230\u6216\u4E0D\u662F\u9879\u76EE\u5185\u7684\u5A92\u4F53\u6587\u4EF6\uFF09</span></span>`;
+    if (found === void 0) return `<span class="md-media-link loading" title="${esc(href)}"><span class="spinner"></span><span>${esc(label2)}</span></span>`;
+    if (!found || !mediaUrl(found.url)) return `<span class="md-media-link" title="${esc(href)}">${icon("image")}<span>${esc(label2)}</span><span class="muted">\uFF08\u627E\u4E0D\u5230\u6216\u4E0D\u662F\u9879\u76EE\u5185\u7684\u5A92\u4F53\u6587\u4EF6\uFF09</span></span>`;
     return `<span class="md-media">${mediaElement({ ...found, name: found.name ?? alt })}</span>`;
   });
 }
@@ -4298,27 +4298,270 @@ function ruleNoticeHtml(e, undone = false) {
   return `<div class="event-note notice rule-note${undone ? " undone" : ""}">${icon("bulb")}<span>${undone ? "\u5DF2\u64A4\u9500\u957F\u671F\u8981\u6C42\uFF1A" : "\u5DF2\u8BB0\u4E3A\u957F\u671F\u8981\u6C42\uFF1A"}${esc2(text3)}</span>${undone || !e.ruleId ? "" : `<button class="link-btn" data-rule-undo="${esc2(e.ruleId)}">\u64A4\u9500</button>`}<button class="link-btn" data-open-rules>\u67E5\u770B\u5168\u90E8</button></div>`;
 }
 
-// app/ui/slash.js
+// app/ui/session-references.js
 var esc3 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+var $2 = (s) => document.querySelector(s);
+var range = (r) => r.start === r.end ? "\u7B2C " + r.start + " \u8F6E" : "\u7B2C " + r.start + "\u2013" + r.end + " \u8F6E";
+var label = (r, name) => [name, r.project, r.title, range(r), r.chars + " \u5B57", r.truncated ? "\u5DF2\u622A\u53D6" : ""].filter(Boolean).join(" \xB7 ");
+function referenceQuery(value, caret = value?.length) {
+  if (typeof value !== "string" || !caret || caret > value.length) return null;
+  const start2 = value.lastIndexOf("@", caret - 1);
+  if (start2 < 0 || start2 > 0 && /[\w@.+%\\/-]/.test(value[start2 - 1])) return null;
+  const query = value.slice(start2 + 1, caret);
+  if (query.length > 96 || /[\r\n@]/.test(query) || /^\s/.test(query)) return null;
+  return { start: start2, end: caret, query };
+}
+function referenceMatches(snapshot2, query, { projectId, sessionId } = {}) {
+  const projects = new Map(snapshot2.projects.map((p) => [p.id, p.name]));
+  const environments2 = new Map(snapshot2.runtimes.map((r) => [r.id, r.name]));
+  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  return snapshot2.sessions.filter((s) => s.id !== sessionId && projects.has(s.projectId)).map((s) => ({
+    sessionId: s.id,
+    title: s.title || "\u672A\u547D\u540D\u4F1A\u8BDD",
+    project: projects.get(s.projectId),
+    runtimeId: s.runtimeId,
+    environment: environments2.get(s.runtimeId) ?? s.runtimeId,
+    local: s.projectId === projectId,
+    archived: s.archived === true,
+    updatedAt: s.updatedAt ?? s.createdAt
+  })).filter((r) => terms.every((t) => [r.title, r.project, r.environment, r.runtimeId].some((v2) => String(v2).toLowerCase().includes(t)))).sort((a3, b) => Number(b.local) - Number(a3.local) || String(b.updatedAt).localeCompare(String(a3.updatedAt)));
+}
+function referenceTags(refs2 = [], name = (id) => id) {
+  return refs2.map((r) => `<span class="reference-tag" title="${esc3(label(r, name(r.runtimeId)))}">@ ${esc3(name(r.runtimeId))} \xB7 ${esc3(r.project)} / ${esc3(r.title)} \xB7 ${range(r)}</span>`).join("");
+}
+function sessionReferences({ state: state2, draftKey, tile: tile3, age, call: call2, modal: modal2, action: action2, changed }) {
+  const drafts = /* @__PURE__ */ new Map();
+  const list = (key = draftKey()) => drafts.get(key) ?? [];
+  const clear = (key) => drafts.delete(key);
+  const restore = (key, items = []) => {
+    if (!items.length) return;
+    const all = new Map(list(key).map((r) => [r.sessionId, r]));
+    for (const item of items) all.set(item.sessionId, item);
+    drafts.set(key, [...all.values()]);
+  };
+  const runtimeName = (id) => state2.snapshot?.runtimes.find((r) => r.id === id)?.name ?? id;
+  let menu2 = null;
+  function close2() {
+    menu2 = null;
+    const el = $2("#reference-menu");
+    if (el) {
+      el.hidden = true;
+      el.replaceChildren();
+    }
+    $2("#prompt")?.removeAttribute("aria-activedescendant");
+  }
+  function update(prompt) {
+    const query = state2.projectId && prompt.selectionStart === prompt.selectionEnd && referenceQuery(prompt.value, prompt.selectionStart);
+    if (!query) {
+      close2();
+      return false;
+    }
+    const key = draftKey(), el = $2("#reference-menu");
+    if (!el) return false;
+    const rows = referenceMatches(state2.snapshot, query.query, state2);
+    const active = menu2?.key === key && menu2.query === query.query ? Math.min(menu2.active, Math.max(0, rows.length - 1)) : 0;
+    menu2 = { ...query, key, rows, active, prompt, original: prompt.value };
+    const picked = new Set(list().map((r) => r.sessionId));
+    el.innerHTML = `<div class="reference-head"><b>\u5F15\u7528\u4F1A\u8BDD</b><span>\u6309\u6807\u9898\u3001\u9879\u76EE\u6216\u73AF\u5883\u67E5\u627E \xB7 ${rows.length}</span></div>` + (rows.length ? `<div class="reference-list" role="listbox" aria-label="\u53EF\u5F15\u7528\u7684\u4F1A\u8BDD">${rows.map((r, i2) => `<button id="reference-row-${i2}" role="option" type="button" aria-selected="${i2 === active}" data-reference-index="${i2}" class="reference-row${i2 === active ? " active" : ""}">
+          ${tile3({ id: r.runtimeId })}<span class="reference-info"><strong>${esc3(r.title)}</strong><small>${esc3(r.environment)} \xB7 ${esc3(r.project)}${r.archived ? " \xB7 \u5DF2\u5F52\u6863" : ""}</small></span>
+          <span class="reference-time">${picked.has(r.sessionId) ? "\u5DF2\u9009" : esc3(age(r.updatedAt))}</span></button>`).join("")}</div>
+          <div class="slash-foot">\u2191\u2193 \u9009\u62E9 \xB7 Enter / Tab \u9884\u89C8 \xB7 Esc \u5173\u95ED</div>` : '<div class="slash-note">\u6CA1\u6709\u5339\u914D\u7684\u5176\u4ED6\u4F1A\u8BDD\uFF0C\u53EF\u66F4\u6362\u9879\u76EE\u540D\u3001\u8FD0\u884C\u73AF\u5883\u6216\u6807\u9898\u5173\u952E\u8BCD\u3002</div>');
+    el.hidden = false;
+    focusRow();
+    return true;
+  }
+  function focusRow() {
+    if (!menu2?.rows.length) return;
+    const el = $2("#reference-menu");
+    const prev = el.querySelector(".active");
+    prev?.classList.remove("active");
+    prev?.setAttribute("aria-selected", "false");
+    const next = el.querySelector('[data-reference-index="' + menu2.active + '"]');
+    next.classList.add("active");
+    next.setAttribute("aria-selected", "true");
+    menu2.prompt.setAttribute("aria-activedescendant", next.id);
+    next.scrollIntoView({ block: "nearest" });
+  }
+  function pick2(i2) {
+    const trigger = menu2, selected2 = trigger?.rows[i2];
+    if (!selected2) return;
+    close2();
+    void action2(() => preview(selected2.sessionId, trigger));
+  }
+  function keydown(e) {
+    if (!menu2 || e.isComposing) return false;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close2();
+      return true;
+    }
+    const n = menu2.rows.length;
+    if (!n) return false;
+    if (["ArrowUp", "ArrowDown"].includes(e.key)) {
+      e.preventDefault();
+      menu2.active = (menu2.active + (e.key === "ArrowUp" ? -1 : 1) + n) % n;
+      focusRow();
+      return true;
+    }
+    if (e.key === "Tab" || e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      pick2(menu2.active);
+      return true;
+    }
+    return false;
+  }
+  function render3() {
+    const tray = $2("#reference-tray");
+    if (!tray) return;
+    const rows = list();
+    tray.hidden = !rows.length;
+    tray.innerHTML = rows.map((r, i2) => `<div class="reference-chip">
+      <button type="button" data-preview-reference="${i2}" title="${esc3(label(r, runtimeName(r.runtimeId)))}">
+        ${tile3({ id: r.runtimeId })}<span>@ ${esc3(r.title)}</span><small>${range(r)}${r.truncated ? " \xB7 \u5DF2\u622A\u53D6" : ""}</small></button>
+      <button type="button" class="icon-btn xs" data-remove-reference="${i2}" aria-label="\u79FB\u9664\u5F15\u7528 ${esc3(r.title)}" title="\u79FB\u9664\u5F15\u7528">${icon("close")}</button></div>`).join("");
+  }
+  function mount() {
+    close2();
+    render3();
+    const el = $2("#reference-menu"), tray = $2("#reference-tray");
+    el.addEventListener("mousedown", (e) => e.preventDefault());
+    el.addEventListener("click", (e) => {
+      const item = e.target.closest("[data-reference-index]");
+      if (item) pick2(Number(item.dataset.referenceIndex));
+    });
+    tray.addEventListener("click", (e) => {
+      const p = e.target.closest("[data-preview-reference]"), d = e.target.closest("[data-remove-reference]");
+      if (p) {
+        const row = list()[Number(p.dataset.previewReference)];
+        if (row) void action2(() => preview(row.sessionId, null, row));
+      }
+      if (d) {
+        const rows = list().slice();
+        rows.splice(Number(d.dataset.removeReference), 1);
+        drafts.set(draftKey(), rows);
+        render3();
+        $2("#prompt")?.focus();
+      }
+    });
+  }
+  async function preview(sessionId, trigger, existing) {
+    const key = trigger?.key ?? draftKey();
+    if (key !== draftKey()) return;
+    if (list().length >= 8 && !list().some((r) => r.sessionId === sessionId)) throw new Error("\u4E00\u6761\u6D88\u606F\u6700\u591A\u5F15\u7528 8 \u4E2A\u4F1A\u8BDD\u3002");
+    let selected2, revision = 0;
+    let value = await call2("session:reference", existing ?? { sessionId });
+    if (key !== draftKey() || $2("#modal").open || trigger && trigger.original !== trigger.prompt.value) return;
+    const ref = value.reference;
+    const original = state2.snapshot.sessions.find((r) => r.id === sessionId);
+    const other = original?.projectId !== state2.projectId;
+    const body = `<div class="reference-source">${tile3({ id: ref.runtimeId })}<div class="reference-info"><strong>${esc3(ref.title)}</strong><small>${esc3(runtimeName(ref.runtimeId))} \xB7 ${esc3(ref.project)}${other ? " \xB7 \u8DE8\u9879\u76EE" : ""}</small></div></div>
+      <div class="reference-controls"><label>\u5F15\u7528\u7B2C <input type="number" id="reference-start" min="1" max="${ref.total}" value="${ref.start}" aria-label="\u8D77\u59CB\u8F6E\u6B21"></label>
+      <label>\u5230 <input type="number" id="reference-end" min="1" max="${ref.total}" value="${ref.end}" aria-label="\u7ED3\u675F\u8F6E\u6B21"> \u8F6E</label>
+      <span>\u5171 ${ref.total} \u8F6E</span><button type="button" class="btn sm" id="reference-last">\u6700\u8FD1 5 \u8F6E</button><button type="button" class="btn sm" id="reference-all">\u5168\u90E8</button></div>
+      <div id="reference-summary" role="status"></div><pre id="reference-excerpt"></pre>
+      <p class="reference-disclosure">\u53D1\u9001\u65F6\uFF0C\u5F53\u524D\u4F1A\u8BDD\u7684\u6A21\u578B\u5C06\u6536\u5230\u4E0A\u65B9\u5BF9\u8BDD\u6587\u5B57\u3002\u8BF7\u786E\u8BA4\u5185\u5BB9\u53EF\u5206\u4EAB\u3002\u5DE5\u5177\u8F93\u51FA\u3001\u601D\u8003\u8FC7\u7A0B\u548C\u9644\u4EF6\u4E0D\u968F\u5F15\u7528\u53D1\u9001\u3002</p>`;
+    modal2("\u9884\u89C8\u4F1A\u8BDD\u5F15\u7528", body, async () => {
+      if (!selected2 || draftKey() !== key) throw new Error("\u8349\u7A3F\u5DF2\u6539\u53D8\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u5F15\u7528\u3002");
+      if (trigger) {
+        const { prompt, start: start3, end: end2, original: original2 } = trigger;
+        if (prompt !== $2("#prompt") || prompt.value !== original2) throw new Error("\u8349\u7A3F\u5DF2\u6539\u53D8\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u5F15\u7528\u3002");
+        prompt.setRangeText("", start3, end2, "end");
+        changed(prompt);
+      }
+      restore(key, [selected2]);
+      render3();
+    }, { confirm: existing ? "\u66F4\u65B0\u5F15\u7528" : "\u6DFB\u52A0\u5F15\u7528" });
+    const dialog = $2("#modal"), start2 = $2("#reference-start"), end = $2("#reference-end");
+    const button = $2("#modal-confirm"), summary = $2("#reference-summary"), excerpt = $2("#reference-excerpt");
+    dialog.classList.add("reference-dialog");
+    dialog.addEventListener("close", () => {
+      revision++;
+      excerpt.textContent = "";
+      dialog.classList.remove("reference-dialog");
+      if (key === draftKey()) $2("#prompt")?.focus();
+    }, { once: true });
+    function show() {
+      selected2 = value.reference;
+      excerpt.textContent = value.excerpt;
+      excerpt.scrollTop = 0;
+      summary.textContent = selected2.chars + " \u5B57" + (selected2.truncated ? " \xB7 \u9009\u6BB5\u8FC7\u957F\uFF0C\u5DF2\u622A\u53D6\u672B\u5C3E\uFF0C\u53EF\u7F29\u5C0F\u8303\u56F4" : " \xB7 \u5DF2\u9009 " + (selected2.end - selected2.start + 1) + " \u8F6E");
+      summary.classList.toggle("truncated", selected2.truncated);
+      button.disabled = false;
+    }
+    async function refresh() {
+      const attempt = ++revision;
+      selected2 = null;
+      button.disabled = true;
+      excerpt.textContent = "";
+      const lo = start2.valueAsNumber, hi = end.valueAsNumber;
+      if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < 1 || hi > ref.total || lo > hi) {
+        summary.textContent = "\u8BF7\u8F93\u5165\u6709\u6548\u7684\u8D77\u6B62\u8F6E\u6B21\u3002";
+        return;
+      }
+      summary.textContent = "\u6B63\u5728\u8BFB\u53D6\u9009\u6BB5\u2026";
+      try {
+        const next = await call2("session:reference", { sessionId, through: ref.through, start: lo, end: hi });
+        if (attempt !== revision || !dialog.open) return;
+        value = next;
+        show();
+      } catch (error) {
+        if (attempt === revision) summary.textContent = error.message;
+      }
+    }
+    for (const input of [start2, end]) input.addEventListener("input", refresh);
+    $2("#reference-all").onclick = () => {
+      start2.value = 1;
+      end.value = ref.total;
+      void refresh();
+    };
+    $2("#reference-last").onclick = () => {
+      start2.value = Math.max(1, ref.total - 4);
+      end.value = ref.total;
+      void refresh();
+    };
+    show();
+  }
+  return { list, clear, restore, close: close2, update, keydown, mount, render: render3, tags: (rows) => referenceTags(rows, runtimeName) };
+}
+
+// app/ui/slash.js
+var esc4 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+var descriptions = {
+  opencode: { init: "\u751F\u6210\u6216\u5B8C\u5584\u9879\u76EE AGENTS.md", review: "\u5BA1\u67E5\u672A\u63D0\u4EA4\u7684\u6539\u52A8\u3001\u63D0\u4EA4\u3001\u5206\u652F\u6216 PR", opencode: "\u67E5\u8BE2 OpenCode \u6587\u6863\u4E0E\u7528\u6CD5", goal: "\u8BBE\u7F6E\u3001\u6682\u505C\u3001\u6062\u590D\u6216\u6E05\u9664\u76EE\u6807", compact: "\u538B\u7F29\u5F53\u524D\u4F1A\u8BDD\u4E0A\u4E0B\u6587" },
+  zcode: { init: "\u751F\u6210\u6216\u5B8C\u5584\u9879\u76EE AGENTS.md", goal: "\u67E5\u770B\u6216\u7BA1\u7406\u957F\u671F\u76EE\u6807", compact: "\u6309\u6307\u5B9A\u91CD\u70B9\u538B\u7F29\u4E0A\u4E0B\u6587" },
+  dsh: { compact: "\u538B\u7F29\u8F83\u65E9\u7684\u4F1A\u8BDD\u5386\u53F2", goal: "\u67E5\u770B\u6216\u7BA1\u7406\u957F\u671F\u76EE\u6807", plan: "\u8FDB\u5165\u6216\u9000\u51FA\u8BA1\u5212\u6A21\u5F0F", feedback: "\u8BB0\u5F55\u5F53\u524D\u4F1A\u8BDD\u7684\u53CD\u9988" },
+  kimi: { compact: "\u6309\u6307\u5B9A\u91CD\u70B9\u538B\u7F29\u4E0A\u4E0B\u6587", status: "\u67E5\u770B\u5F53\u524D\u4F1A\u8BDD\u72B6\u6001", usage: "\u67E5\u770B\u4F1A\u8BDD\u7528\u91CF", tasks: "\u67E5\u770B\u540E\u53F0\u4EFB\u52A1", help: "\u67E5\u770B\u539F\u751F ACP \u547D\u4EE4\u5E2E\u52A9", mcp: "\u67E5\u770B MCP \u670D\u52A1\u72B6\u6001" },
+  claude: { compact: "\u538B\u7F29\u5BF9\u8BDD\u5E76\u4FDD\u7559\u91CD\u8981\u4E0A\u4E0B\u6587", context: "\u68C0\u67E5\u4E0A\u4E0B\u6587\u5360\u7528", goal: "\u67E5\u770B\u6216\u7BA1\u7406\u957F\u671F\u76EE\u6807", "code-review": "\u5BA1\u67E5\u4EE3\u7801\u53D8\u66F4", init: "\u521D\u59CB\u5316\u9879\u76EE\u8BF4\u660E" }
+};
+function commandRow(view, c, i2, active) {
+  const local = descriptions[view.runtimeId];
+  const description = local && Object.hasOwn(local, c.name) ? local[c.name] : c.description;
+  const aliases = c.aliases?.length ? `<span class="slash-alias">${c.aliases.map((a3) => "/" + esc4(a3)).join(" ")}</span>` : "";
+  const hint = c.hint ? `<span class="slash-hint" title="${esc4(c.hint)}">${esc4(c.hint)}</span>` : "";
+  return `<button class="slash-item${i2 === active ? " active" : ""}" data-slash-index="${i2}" role="option" aria-selected="${i2 === active}"><span class="slash-name" title="/${esc4(c.name)}">/${esc4(c.name)}</span>${aliases}${hint}${c.kind === "skill" ? '<span class="slash-tag">\u6280\u80FD</span>' : ""}<span class="slash-desc" title="${esc4(c.description)}">${esc4(description)}</span></button>`;
+}
 function slashQuery(text3, caret = String(text3 ?? "").length) {
   const value = String(text3 ?? "");
   if (!value.startsWith("/")) return null;
   const end = value.search(/\s/), word = end < 0 ? value.length : end;
-  if (caret < 1 || caret > word) return null;
+  if (caret < 1 || caret > word || /[\\/]/.test(value.slice(1, word)) || value.startsWith("/.")) return null;
   return { query: value.slice(1, caret), end: word };
 }
-function matchCommands(commands, query, limit = 60) {
+function matchCommands(commands, query, limit = 60, runtimeId) {
   const q2 = String(query ?? "").toLowerCase(), list = Array.isArray(commands) ? commands : [];
   if (!q2) return list.slice(0, limit);
   const rank = (c) => {
     const name = String(c.name ?? "").toLowerCase(), aliases = (c.aliases ?? []).map((a3) => String(a3).toLowerCase());
+    if (name === q2) return -2;
+    if (aliases.includes(q2)) return -1;
     if (name.startsWith(q2)) return 0;
     if (aliases.some((a3) => a3.startsWith(q2))) return 1;
     if (name.includes(q2)) return 2;
-    if (q2.length >= 3 && String(c.description ?? "").toLowerCase().includes(q2)) return 3;
-    return -1;
+    const local = descriptions[runtimeId];
+    if ((q2.length >= 3 || new RegExp("\\p{Script=Han}", "u").test(q2)) && (String(c.description ?? "").toLowerCase().includes(q2) || local && Object.hasOwn(local, c.name) && local[c.name].toLowerCase().includes(q2))) return 3;
+    return Infinity;
   };
-  return list.map((c, i2) => ({ c, r: rank(c), i: i2 })).filter((x2) => x2.r >= 0).sort((a3, b) => a3.r - b.r || a3.i - b.i).slice(0, limit).map((x2) => x2.c);
+  return list.map((c, i2) => ({ c, r: rank(c), i: i2 })).filter((x2) => Number.isFinite(x2.r)).sort((a3, b) => a3.r - b.r || a3.i - b.i).slice(0, limit).map((x2) => x2.c);
 }
 function completeSlash(text3, name) {
   const value = String(text3 ?? ""), end = value.search(/\s/), rest = end < 0 ? "" : value.slice(end).replace(/^\s+/, "");
@@ -4326,23 +4569,23 @@ function completeSlash(text3, name) {
   return { text: head + rest, caret: head.length };
 }
 function slashMenuHtml(view, { items = [], active = 0, loading = false, error = null, query = "" } = {}) {
-  const head = view?.runtimeName ? `<div class="slash-head">${esc3(view.runtimeName)} \u7684\u547D\u4EE4</div>` : "";
-  if (error) return `${head}<div class="slash-note warn">${icon("alert")}<span>\u8BFB\u53D6\u547D\u4EE4\u5931\u8D25\uFF1A${esc3(error)}</span></div>`;
+  const head = view?.runtimeName ? `<div class="slash-head">${esc4(view.runtimeName)} \u7684\u547D\u4EE4</div>` : "";
+  if (error) return `${head}<div class="slash-note warn">${icon("alert")}<span>\u8BFB\u53D6\u547D\u4EE4\u5931\u8D25\uFF1A${esc4(error)}</span></div>`;
   if (loading && !view) return `${head}<div class="slash-note"><span class="spinner"></span><span>\u6B63\u5728\u8BFB\u53D6\u547D\u4EE4\u2026</span></div>`;
-  if (view?.source === "none") return `${head}<div class="slash-note">${icon("info")}<span>${esc3(view.note || "\u8FD9\u4E2A\u73AF\u5883\u4E0D\u63D0\u4F9B\u547D\u4EE4\u5217\u8868")}</span></div>`;
-  const stale = view?.stale ? `<div class="slash-note small">${icon("info")}<span>${view.commands?.length ? "\u8FD9\u662F\u4E0A\u6B21\u8BFB\u5230\u7684\u5217\u8868\uFF0C\u53EF\u80FD\u4E0D\u662F\u6700\u65B0\u7684" : "\u8FD8\u6CA1\u6709\u8BFB\u5230\u547D\u4EE4\u5217\u8868\uFF1A\u5728\u8FD9\u4E2A\u73AF\u5883\u91CC\u5F00\u8FC7\u4E00\u6B21\u4F1A\u8BDD\u540E\u5C31\u4F1A\u6709"}</span></div>` : "";
-  if (!items.length) return `${head}${stale || `<div class="slash-note">${icon("info")}<span>${query ? `\u6CA1\u6709\u4EE5 /${esc3(query)} \u5F00\u5934\u7684\u547D\u4EE4\uFF1B\u76F4\u63A5\u53D1\u9001\u4F1A\u5F53\u4F5C\u666E\u901A\u6D88\u606F` : "\u6CA1\u6709\u53EF\u7528\u7684\u547D\u4EE4"}</span></div>`}`;
-  const rows = items.map((c, i2) => `<button class="slash-item${i2 === active ? " active" : ""}" data-slash-index="${i2}" role="option" aria-selected="${i2 === active}"><span class="slash-name">/${esc3(c.name)}</span>${c.hint ? `<span class="slash-hint">${esc3(c.hint)}</span>` : ""}${c.kind === "skill" ? '<span class="slash-tag">\u6280\u80FD</span>' : ""}<span class="slash-desc" title="${esc3(c.description)}">${esc3(c.description)}</span></button>`).join("");
-  return `${head}<div class="slash-list" role="listbox">${rows}</div>${stale}<div class="slash-foot">\u2191\u2193 \u9009\u62E9 \xB7 Enter / Tab \u586B\u5165 \xB7 Esc \u5173\u95ED</div>`;
+  if (view?.source === "none") return `${head}<div class="slash-note">${icon("info")}<span>${esc4(view.note || "\u8FD9\u4E2A\u73AF\u5883\u4E0D\u63D0\u4F9B\u547D\u4EE4\u5217\u8868")}</span></div>`;
+  const stale = view?.stale ? `<div class="slash-note small">${icon("info")}<span>${view.commands?.length ? "\u5F53\u524D\u663E\u793A\u5185\u5EFA\u6216\u7F13\u5B58\u547D\u4EE4\uFF0C\u5B9E\u9645\u53EF\u7528\u9879\u4EE5\u4F1A\u8BDD\u4E3A\u51C6" : "\u8FD8\u6CA1\u6709\u8BFB\u5230\u547D\u4EE4\u5217\u8868\uFF1A\u5728\u8FD9\u4E2A\u73AF\u5883\u91CC\u5F00\u8FC7\u4E00\u6B21\u4F1A\u8BDD\u540E\u5C31\u4F1A\u6709"}</span></div>` : "";
+  if (!items.length) return `${head}${stale || `<div class="slash-note">${icon("info")}<span>${query ? `\u6CA1\u6709\u5339\u914D /${esc4(query)} \u7684\u547D\u4EE4\u3002\u53D7\u9650\u547D\u4EE4\u4F1A\u88AB\u62E6\u622A\u3002` : "\u6CA1\u6709\u53EF\u7528\u7684\u547D\u4EE4"}</span></div>`}`;
+  const rows = items.map((c, i2) => commandRow(view, c, i2, active)).join("");
+  return `${head}<div class="slash-list" role="listbox">${rows}</div>${stale || (view?.note ? `<div class="slash-note small">${esc4(view.note)}</div>` : "")}<div class="slash-foot">\u2191\u2193 \u9009\u62E9 \xB7 Enter / Tab \u586B\u5165 \xB7 Esc \u5173\u95ED</div>`;
 }
 
 // app/ui/upstream.js
-var esc4 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-var sources = { qoder: "Qoder", workbuddy: "WorkBuddy" };
+var esc5 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+var sources = { qoder: "Qoder", workbuddy: "WorkBuddy", opencode: "OpenCode", openai: "OpenAI \u517C\u5BB9 API" };
 var pad = (n) => String(n).padStart(2, "0");
 var rateLimited = (e) => e?.status === 429 || /rate.?limit|quota/i.test(String(e?.code ?? ""));
 var loginRequired = (e) => String(e?.code ?? "") === "login_required";
-var upstreamTitle = (e) => loginRequired(e) ? "\u9700\u8981\u91CD\u65B0\u767B\u5F55" : rateLimited(e) ? "\u4E0A\u6E38\u9650\u901F" : "\u4E0A\u6E38\u62A5\u9519";
+var upstreamTitle = (e) => e?.code === "opencode_local_unavailable" ? "\u672C\u673A OpenCode \u6682\u4E0D\u53EF\u7528" : loginRequired(e) ? "\u9700\u8981\u91CD\u65B0\u767B\u5F55" : rateLimited(e) ? "\u4E0A\u6E38\u9650\u901F" : "\u4E0A\u6E38\u62A5\u9519";
 var upstreamText = (e) => String(e?.message ?? "").replace(/^(?:HTTP\s*)?\d{3}\s+/i, "");
 function resetText(at2, now = Date.now()) {
   const date = new Date(at2), left = date.getTime() - now;
@@ -4357,10 +4600,10 @@ var sameUpstream = (a3, b) => !!a3 && !!b && a3.provider === b.provider && a3.co
 function upstreamHtml(e, count2 = 1, now = Date.now()) {
   const where = [sources[e.provider] ?? e.provider, e.model, Number.isInteger(e.status) ? `HTTP ${e.status}` : null].filter(Boolean).join(" \xB7 ");
   const reset = resetText(e.resetAt, now), diagnosis = [e.code && `\u9519\u8BEF\u7801\uFF1A${e.code}`, e.requestId && `\u8BF7\u6C42 ID\uFF1A${e.requestId}`].filter(Boolean).join("\n");
-  return `<div class="upstream-card${loginRequired(e) ? " login" : rateLimited(e) ? " limited" : ""}"><div class="upstream-head">${icon(loginRequired(e) ? "key" : "alert")}<b>${upstreamTitle(e)}</b>${where ? `<span class="muted">${esc4(where)}</span>` : ""}${count2 > 1 ? `<span class="upstream-count" title="\u540C\u6837\u7684\u9519\u8BEF\u51FA\u73B0\u4E86 ${count2} \u6B21">\xD7${count2}</span>` : ""}</div>
-    <div class="upstream-message">${esc4(upstreamText(e) || "\u4E0A\u6E38\u6CA1\u6709\u8BF4\u660E\u539F\u56E0\u3002")}</div>
-    ${reset ? `<div class="upstream-meta">${icon("clock")}<span>${esc4(reset)}</span></div>` : ""}
-    ${diagnosis ? `<details class="upstream-details" data-expand="upstream-${esc4(e.id)}"><summary>\u8BCA\u65AD\u8BE6\u60C5</summary><pre>${esc4(diagnosis)}</pre></details>` : ""}</div>`;
+  return `<div class="upstream-card${loginRequired(e) ? " login" : rateLimited(e) ? " limited" : ""}"><div class="upstream-head">${icon(loginRequired(e) ? "key" : "alert")}<b>${upstreamTitle(e)}</b>${where ? `<span class="muted">${esc5(where)}</span>` : ""}${count2 > 1 ? `<span class="upstream-count" title="\u540C\u6837\u7684\u9519\u8BEF\u51FA\u73B0\u4E86 ${count2} \u6B21">\xD7${count2}</span>` : ""}</div>
+    <div class="upstream-message">${esc5(upstreamText(e) || "\u4E0A\u6E38\u6CA1\u6709\u8BF4\u660E\u539F\u56E0\u3002")}</div>
+    ${reset ? `<div class="upstream-meta">${icon("clock")}<span>${esc5(reset)}</span></div>` : ""}
+    ${diagnosis ? `<details class="upstream-details" data-expand="upstream-${esc5(e.id)}"><summary>\u8BCA\u65AD\u8BE6\u60C5</summary><pre>${esc5(diagnosis)}</pre></details>` : ""}</div>`;
 }
 function stopLabel(reason) {
   if (!reason) return "";
@@ -4954,8 +5197,8 @@ var path = {
   shortbaraboveleftharpoon: "M7,435c-4,4,-6.3,8.7,-7,14c0,5.3,0.7,9,2,11\nc1.3,2,5.3,5.3,12,10c90.7,54,156,130,196,228c3.3,10.7,6.3,16.3,9,17c2,0.7,5,1,9,\n1c0,0,5,0,5,0c10.7,0,16.7,-2,18,-6c2,-2.7,1,-9.7,-3,-21c-32,-87.3,-82.7,-157.7,\n-152,-211c0,0,-3,-3,-3,-3l399907,0l0,-40c-399126,0,-399993,0,-399993,0z\nM93 435 v40 H400000 v-40z M500 241 v40 H400000 v-40z M500 241 v40 H400000 v-40z",
   shortrightharpoonabovebar: "M53,241l0,40c398570,0,399437,0,399437,0\nc4.7,-4.7,7,-9.3,7,-14c0,-9.3,-3.7,-15.3,-11,-18c-92.7,-56.7,-159,-133.7,-199,\n-231c-3.3,-9.3,-6,-14.7,-8,-16c-2,-1.3,-7,-2,-15,-2c-10.7,0,-16.7,2,-18,6\nc-2,2.7,-1,9.7,3,21c15.3,42,36.7,81.8,64,119.5c27.3,37.7,58,69.2,92,94.5z\nM500 241 v40 H399408 v-40z M500 435 v40 H400000 v-40z"
 };
-var tallDelim = function tallDelim2(label, midHeight) {
-  switch (label) {
+var tallDelim = function tallDelim2(label2, midHeight) {
+  switch (label2) {
     case "lbrack":
       return "M403 1759 V84 H666 V0 H319 V1759 v" + midHeight + " v1759 v84 h347 v-84\nH403z M403 1759 V0 H319 V1759 v" + midHeight + " v1759 v84 h84z";
     case "rbrack":
@@ -10113,8 +10356,8 @@ var stretchyCodePoint = {
   "\\cdleftarrow": "\u2190",
   "\\cdlongequal": "="
 };
-var stretchyMathML = function stretchyMathML2(label) {
-  var node = new MathNode("mo", [new TextNode(stretchyCodePoint[label.replace(/^\\/, "")])]);
+var stretchyMathML = function stretchyMathML2(label2) {
+  var node = new MathNode("mo", [new TextNode(stretchyCodePoint[label2.replace(/^\\/, "")])]);
   node.setAttribute("stretchy", "true");
   return node;
 };
@@ -10172,18 +10415,18 @@ var wideAccentLabels = /* @__PURE__ */ new Set(["widehat", "widecheck", "widetil
 var stretchySvg = function stretchySvg2(group, options) {
   function buildSvgSpan_() {
     var viewBoxWidth = 4e5;
-    var label = group.label.slice(1);
-    if (wideAccentLabels.has(label) && "base" in group) {
+    var label2 = group.label.slice(1);
+    if (wideAccentLabels.has(label2) && "base" in group) {
       var numChars = group.base.type === "ordgroup" ? group.base.body.length : 1;
       var viewBoxHeight;
       var pathName;
       var _height;
       if (numChars > 5) {
-        if (label === "widehat" || label === "widecheck") {
+        if (label2 === "widehat" || label2 === "widecheck") {
           viewBoxHeight = 420;
           viewBoxWidth = 2364;
           _height = 0.42;
-          pathName = label + "4";
+          pathName = label2 + "4";
         } else {
           viewBoxHeight = 312;
           viewBoxWidth = 2340;
@@ -10192,11 +10435,11 @@ var stretchySvg = function stretchySvg2(group, options) {
         }
       } else {
         var imgIndex = [1, 1, 2, 2, 3, 3][numChars];
-        if (label === "widehat" || label === "widecheck") {
+        if (label2 === "widehat" || label2 === "widecheck") {
           viewBoxWidth = [0, 1062, 2364, 2364, 2364][imgIndex];
           viewBoxHeight = [0, 239, 300, 360, 420][imgIndex];
           _height = [0, 0.24, 0.3, 0.3, 0.36, 0.42][imgIndex];
-          pathName = label + imgIndex;
+          pathName = label2 + imgIndex;
         } else {
           viewBoxWidth = [0, 600, 1033, 2339, 2340][imgIndex];
           viewBoxHeight = [0, 260, 286, 306, 312][imgIndex];
@@ -10218,9 +10461,9 @@ var stretchySvg = function stretchySvg2(group, options) {
       };
     } else {
       var spans = [];
-      var data = katexImagesData[label];
+      var data = katexImagesData[label2];
       if (!data) {
-        throw new Error('No SVG data for "' + label + '".');
+        throw new Error('No SVG data for "' + label2 + '".');
       }
       var paths2 = data[0], _minWidth = data[1], _viewBoxHeight = data[2];
       var _height2 = _viewBoxHeight / 1e3;
@@ -10229,7 +10472,7 @@ var stretchySvg = function stretchySvg2(group, options) {
       var aligns;
       if (numSvgChildren === 1) {
         if (data.length !== 4) {
-          throw new Error('Expected 4-tuple for single-path SVG data "' + label + '".');
+          throw new Error('Expected 4-tuple for single-path SVG data "' + label2 + '".');
         }
         widthClasses = ["hide-tail"];
         aligns = [data[3]];
@@ -10277,12 +10520,12 @@ var stretchySvg = function stretchySvg2(group, options) {
   }
   return span;
 };
-var stretchyEnclose = function stretchyEnclose2(inner2, label, topPad, bottomPad, options) {
+var stretchyEnclose = function stretchyEnclose2(inner2, label2, topPad, bottomPad, options) {
   var img;
   var totalHeight = inner2.height + inner2.depth + topPad + bottomPad;
-  if (/fbox|color|angl/.test(label)) {
-    img = makeSpan(["katex-stretchy", label], [], options);
-    if (label === "fbox") {
+  if (/fbox|color|angl/.test(label2)) {
+    img = makeSpan(["katex-stretchy", label2], [], options);
+    if (label2 === "fbox") {
       var color = options.color && options.getColor();
       if (color) {
         img.style.borderColor = color;
@@ -10290,7 +10533,7 @@ var stretchyEnclose = function stretchyEnclose2(inner2, label, topPad, bottomPad
     }
   } else {
     var lines = [];
-    if (/^[bx]cancel$/.test(label)) {
+    if (/^[bx]cancel$/.test(label2)) {
       lines.push(new LineNode({
         "x1": "0",
         "y1": "0",
@@ -10299,7 +10542,7 @@ var stretchyEnclose = function stretchyEnclose2(inner2, label, topPad, bottomPad
         "stroke-width": "0.046em"
       }));
     }
-    if (/^x?cancel$/.test(label)) {
+    if (/^x?cancel$/.test(label2)) {
       lines.push(new LineNode({
         "x1": "0",
         "y1": "100%",
@@ -11028,25 +11271,25 @@ defineFunction({
   },
   htmlBuilder(group, options) {
     var newOptions = options.havingStyle(options.style.sup());
-    var label = wrapFragment(buildGroup$1(group.label, newOptions, options), options);
-    label.classes.push("cd-label-" + group.side);
-    label.style.bottom = makeEm(0.8 - label.depth);
-    label.height = 0;
-    label.depth = 0;
-    return label;
+    var label2 = wrapFragment(buildGroup$1(group.label, newOptions, options), options);
+    label2.classes.push("cd-label-" + group.side);
+    label2.style.bottom = makeEm(0.8 - label2.depth);
+    label2.height = 0;
+    label2.depth = 0;
+    return label2;
   },
   mathmlBuilder(group, options) {
-    var label = new MathNode("mrow", [buildGroup2(group.label, options)]);
-    label = new MathNode("mpadded", [label]);
-    label.setAttribute("width", "0");
+    var label2 = new MathNode("mrow", [buildGroup2(group.label, options)]);
+    label2 = new MathNode("mpadded", [label2]);
+    label2.setAttribute("width", "0");
     if (group.side === "left") {
-      label.setAttribute("lspace", "-1width");
+      label2.setAttribute("lspace", "-1width");
     }
-    label.setAttribute("voffset", "0.7em");
-    label = new MathNode("mstyle", [label]);
-    label.setAttribute("displaystyle", "false");
-    label.setAttribute("scriptlevel", "1");
-    return label;
+    label2.setAttribute("voffset", "0.7em");
+    label2 = new MathNode("mstyle", [label2]);
+    label2.setAttribute("displaystyle", "false");
+    label2.setAttribute("scriptlevel", "1");
+    return label2;
   }
 });
 defineFunction({
@@ -12110,16 +12353,16 @@ defineFunction({
 });
 var htmlBuilder$7 = (group, options) => {
   var inner2 = wrapFragment(buildGroup$1(group.body, options), options);
-  var label = group.label.slice(1);
+  var label2 = group.label.slice(1);
   var scale = options.sizeMultiplier;
   var img;
   var imgShift;
   var isSingleChar = isCharacterBox(group.body);
-  if (label === "sout") {
+  if (label2 === "sout") {
     img = makeSpan(["katex-stretchy", "katex-sout"]);
     img.height = options.fontMetrics().defaultRuleThickness / scale;
     imgShift = -0.5 * options.fontMetrics().xHeight;
-  } else if (label === "phase") {
+  } else if (label2 === "phase") {
     var lineWeight = calculateSize({
       number: 0.6,
       unit: "pt"
@@ -12144,11 +12387,11 @@ var htmlBuilder$7 = (group, options) => {
     img.style.height = makeEm(angleHeight);
     imgShift = inner2.depth + lineWeight + clearance;
   } else {
-    if (/cancel/.test(label)) {
+    if (/cancel/.test(label2)) {
       if (!isSingleChar) {
         inner2.classes.push("cancel-pad");
       }
-    } else if (label === "angl") {
+    } else if (label2 === "angl") {
       inner2.classes.push("anglpad");
     } else {
       inner2.classes.push("boxpad");
@@ -12156,15 +12399,15 @@ var htmlBuilder$7 = (group, options) => {
     var topPad;
     var bottomPad;
     var ruleThickness = 0;
-    if (/box/.test(label)) {
+    if (/box/.test(label2)) {
       ruleThickness = Math.max(
         options.fontMetrics().fboxrule,
         // default
         options.minRuleThickness
       );
-      topPad = options.fontMetrics().fboxsep + (label === "colorbox" ? 0 : ruleThickness);
+      topPad = options.fontMetrics().fboxsep + (label2 === "colorbox" ? 0 : ruleThickness);
       bottomPad = topPad;
-    } else if (label === "angl") {
+    } else if (label2 === "angl") {
       ruleThickness = Math.max(options.fontMetrics().defaultRuleThickness, options.minRuleThickness);
       topPad = 4 * ruleThickness;
       bottomPad = Math.max(0, 0.25 - inner2.depth);
@@ -12172,11 +12415,11 @@ var htmlBuilder$7 = (group, options) => {
       topPad = isSingleChar ? 0.2 : 0;
       bottomPad = topPad;
     }
-    img = stretchyEnclose(inner2, label, topPad, bottomPad, options);
-    if (/fbox|boxed|fcolorbox/.test(label)) {
+    img = stretchyEnclose(inner2, label2, topPad, bottomPad, options);
+    if (/fbox|boxed|fcolorbox/.test(label2)) {
       img.style.borderStyle = "solid";
       img.style.borderWidth = makeEm(ruleThickness);
-    } else if (label === "angl" && ruleThickness !== 0.049) {
+    } else if (label2 === "angl" && ruleThickness !== 0.049) {
       img.style.borderTopWidth = makeEm(ruleThickness);
       img.style.borderRightWidth = makeEm(ruleThickness);
     }
@@ -12207,7 +12450,7 @@ var htmlBuilder$7 = (group, options) => {
       ]
     });
   } else {
-    var classes = /cancel|phase/.test(label) ? ["svg-align"] : [];
+    var classes = /cancel|phase/.test(label2) ? ["svg-align"] : [];
     vlist = makeVList({
       positionType: "individualShift",
       children: [
@@ -12226,11 +12469,11 @@ var htmlBuilder$7 = (group, options) => {
       ]
     });
   }
-  if (/cancel/.test(label)) {
+  if (/cancel/.test(label2)) {
     vlist.height = inner2.height;
     vlist.depth = inner2.depth;
   }
-  if (/cancel/.test(label) && !isSingleChar) {
+  if (/cancel/.test(label2) && !isSingleChar) {
     return makeSpan(["mord", "cancel-lap"], [vlist], options);
   } else {
     return makeSpan(["mord"], [vlist], options);
@@ -18694,11 +18937,11 @@ function toolFilePath(args) {
 }
 
 // app/ui/setup.js
-var esc5 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-var tiles = { dsh: "DS", kimi: "Ki", codex: "Cx", antigravity: "AG", claude: "CC", opencode: "OC", pi: "Pi" };
-var tile = (r) => `<span class="rt-tile rt-${esc5(r?.id ?? "none")}">${esc5(tiles[r?.id] ?? "?")}</span>`;
+var esc6 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+var tiles = { dsh: "DS", kimi: "Ki", codex: "Cx", antigravity: "AG", claude: "CC", opencode: "OC", pi: "Pi", zcode: "ZC" };
+var tile = (r) => `<span class="rt-tile rt-${esc6(r?.id ?? "none")}">${esc6(tiles[r?.id] ?? "?")}</span>`;
 var usable = (r) => !!r && (r.status ? r.status === "ready" : !!r.installed);
-var permissionWarnings = { pi: { auto: { title: "\u5141\u8BB8 Pi \u81EA\u52A8\u6267\u884C\u5DE5\u5177\uFF1F", text: "Pi \u5C06\u76F4\u63A5\u8BFB\u5199\u6587\u4EF6\u548C\u6267\u884C\u547D\u4EE4\uFF0C\u6CA1\u6709\u989D\u5916\u6C99\u7BB1\u3002", confirm: "\u5141\u8BB8\u81EA\u52A8\u6267\u884C" } }, opencode: { auto: { title: "\u5141\u8BB8 OpenCode \u81EA\u52A8\u6267\u884C\u5DE5\u5177\uFF1F", text: "OpenCode \u5C06\u76F4\u63A5\u6267\u884C\u5DE5\u5177\uFF0C\u5305\u62EC\u7F16\u8F91\u6587\u4EF6\u548C\u8FD0\u884C\u547D\u4EE4\u3002", confirm: "\u5141\u8BB8\u81EA\u52A8\u6267\u884C" } }, dsh: {
+var permissionWarnings = { zcode: { auto: { title: "\u5141\u8BB8 ZCode \u81EA\u52A8\u6267\u884C\u5DE5\u5177\uFF1F", text: "ZCode \u5C06\u4F7F\u7528\u539F\u751F yolo \u6A21\u5F0F\uFF0C\u53EF\u76F4\u63A5\u7F16\u8F91\u6587\u4EF6\u548C\u8FD0\u884C\u547D\u4EE4\u3002\u6B64\u6A21\u5F0F\u4E0D\u63D0\u4F9B\u7CFB\u7EDF\u6C99\u7BB1\u3002", confirm: "\u5141\u8BB8\u81EA\u52A8\u6267\u884C" } }, pi: { auto: { title: "\u5141\u8BB8 Pi \u81EA\u52A8\u6267\u884C\u5DE5\u5177\uFF1F", text: "Pi \u5C06\u76F4\u63A5\u8BFB\u5199\u6587\u4EF6\u548C\u6267\u884C\u547D\u4EE4\uFF0C\u6CA1\u6709\u989D\u5916\u6C99\u7BB1\u3002", confirm: "\u5141\u8BB8\u81EA\u52A8\u6267\u884C" } }, opencode: { auto: { title: "\u5141\u8BB8 OpenCode \u81EA\u52A8\u6267\u884C\u5DE5\u5177\uFF1F", text: "OpenCode \u5C06\u76F4\u63A5\u6267\u884C\u5DE5\u5177\uFF0C\u5305\u62EC\u7F16\u8F91\u6587\u4EF6\u548C\u8FD0\u884C\u547D\u4EE4\u3002", confirm: "\u5141\u8BB8\u81EA\u52A8\u6267\u884C" } }, dsh: {
   auto: { title: "\u786E\u8BA4\u542F\u7528\u5B8C\u5168\u6743\u9650\uFF1F", text: "\u8FD9\u4E00\u6863\u6CA1\u6709\u6C99\u7BB1\uFF0C\u4E5F\u4E0D\u518D\u8BE2\u95EE\uFF1AAgent \u53EF\u4EE5\u76F4\u63A5\u6539\u6587\u4EF6\u3001\u8FD0\u884C\u5916\u90E8\u547D\u4EE4\uFF0C\u5305\u62EC\u654F\u611F\u64CD\u4F5C\u3002\u53EA\u5728\u4F60\u4FE1\u4EFB\u5F53\u524D\u4EFB\u52A1\u65F6\u4F7F\u7528\u3002", confirm: "\u542F\u7528\u5B8C\u5168\u6743\u9650" },
   "auto-review": { title: "\u786E\u8BA4\u542F\u7528\u81EA\u52A8\u5BA1\u67E5\uFF1F", text: "\u8FD9\u4E00\u6863\u6CA1\u6709\u6C99\u7BB1\u3002\u6BCF\u6B21\u5DE5\u5177\u8C03\u7528\u524D\u7531\u5F53\u524D\u6A21\u578B\u5BA1\u67E5\uFF0C\u5BA1\u67E5\u62D2\u7EDD\u7684\u8C03\u7528\u518D\u7531\u4F60\u51B3\u5B9A\u3002\u8FD9\u662F DSH \u7684\u5B9E\u9A8C\u529F\u80FD\uFF0C\u53EF\u80FD\u8BEF\u653E\u884C\u6216\u8BEF\u62D2\u7EDD\uFF0C\u4E5F\u4F1A\u591A\u6D88\u8017 token\u3002", confirm: "\u542F\u7528\u81EA\u52A8\u5BA1\u67E5" }
 }, claude: {
@@ -18715,8 +18958,8 @@ function unusableReason(r) {
   return { missing: `${r.name} \u5C1A\u672A\u5B89\u88C5`, "needs-setup": `${r.name} \u8FD8\u9700\u8981\u5B8C\u6210\u8BBE\u7F6E`, error: `${r.name} \u68C0\u6D4B\u5931\u8D25` }[statusOf(r)] ?? "";
 }
 var networkNotes = { codex: "\u9700\u8981\u80FD\u8BBF\u95EE OpenAI \u7684\u7F51\u7EDC\u4E0E\u8D26\u53F7", antigravity: "\u9700\u8981\u80FD\u8BBF\u95EE Google \u7684\u7F51\u7EDC\u4E0E\u8D26\u53F7", claude: "\u7531 Bridge++ \u4ECE npm \u4ED3\u5E93\u4E0B\u8F7D\u5B89\u88C5\uFF08\u7EA6 345 MB\uFF09\uFF0C\u4E0D\u9700\u8981 Anthropic \u8D26\u53F7" };
-var executorOnly = /* @__PURE__ */ new Set(["claude", "opencode", "pi"]);
-var isolationNotes = { claude: "\u72EC\u7ACB\u7684\u914D\u7F6E\u76EE\u5F55\uFF0C\u4E0D\u767B\u5F55\u3001\u4E0D\u5E26\u4EFB\u4F55 Anthropic \u51ED\u636E\uFF1B\u53EA\u8FDE Bridge++ \u672C\u5730\u7F51\u5173\uFF0C\u4F7F\u7528\u6240\u9009\u6A21\u578B\u6E90\u3002\u4E0D\u8BFB\u5199\u672C\u673A Claude \u684C\u9762\u7248\u7684\u6570\u636E\u3002" };
+var executorOnly = /* @__PURE__ */ new Set(["claude", "opencode", "pi", "zcode"]);
+var isolationNotes = { zcode: "\u5DE5\u5177\u7531 ZCode \u6267\u884C\uFF0C\u6A21\u578B\u4ECE Bridge++ \u9009\u62E9\u3002\u4E0D\u4F1A\u8BFB\u53D6\u684C\u9762\u7248\u4E2A\u4EBA\u767B\u5F55\u6216\u5957\u9910\u3002", claude: "\u72EC\u7ACB\u7684\u914D\u7F6E\u76EE\u5F55\uFF0C\u4E0D\u767B\u5F55\u3001\u4E0D\u5E26\u4EFB\u4F55 Anthropic \u51ED\u636E\uFF1B\u53EA\u8FDE Bridge++ \u672C\u5730\u7F51\u5173\uFF0C\u4F7F\u7528\u6240\u9009\u6A21\u578B\u6E90\u3002\u4E0D\u8BFB\u5199\u672C\u673A Claude \u684C\u9762\u7248\u7684\u6570\u636E\u3002" };
 var kindNames2 = { managed: "\u7531 Bridge++ \u7BA1\u7406", bundled: "\u968F Bridge++ \u9644\u5E26", system: "\u7CFB\u7EDF\u5B89\u88C5" };
 var jobVerbs = { install: "\u5B89\u88C5", update: "\u66F4\u65B0" };
 var ago = (date) => {
@@ -18733,46 +18976,46 @@ function jobHtml(job) {
   const verb = jobVerbs[job.action] ?? "\u5904\u7406";
   if (job.state === "downloading") {
     const total = job.total > 0 ? job.total : null, share = total ? Math.min(1, (job.received ?? 0) / total) : null;
-    return `<div class="job"><div class="job-text"><span class="spinner"></span>\u6B63\u5728\u4E0B\u8F7D${share === null ? "" : ` ${Math.round(share * 100)}%`}<span class="muted">${esc5([fileSize(job.received ?? 0), total ? fileSize(total) : ""].filter(Boolean).join(" / "))}</span></div><div class="job-bar${share === null ? " unknown" : ""}"><i style="width:${share === null ? 35 : Math.round(share * 100)}%"></i></div></div>`;
+    return `<div class="job"><div class="job-text"><span class="spinner"></span>\u6B63\u5728\u4E0B\u8F7D${share === null ? "" : ` ${Math.round(share * 100)}%`}<span class="muted">${esc6([fileSize(job.received ?? 0), total ? fileSize(total) : ""].filter(Boolean).join(" / "))}</span></div><div class="job-bar${share === null ? " unknown" : ""}"><i style="width:${share === null ? 35 : Math.round(share * 100)}%"></i></div></div>`;
   }
   if (job.state === "verifying") return `<div class="job"><div class="job-text"><span class="spinner"></span>\u6B63\u5728\u6821\u9A8C\u4E0B\u8F7D\u7684\u6587\u4EF6\u2026</div><div class="job-bar unknown"><i></i></div></div>`;
-  if (job.state === "installing") return `<div class="job"><div class="job-text"><span class="spinner"></span>\u6B63\u5728${verb}${job.message ? `<span class="muted">${esc5(job.message)}</span>` : "\uFF0C\u8BF7\u5728\u5B89\u88C5\u7A0B\u5E8F\u91CC\u5B8C\u6210"}</div><div class="job-bar unknown"><i></i></div></div>`;
-  if (job.state === "done") return `<div class="job done">${icon("check")}<span>${verb}\u5B8C\u6210${job.message ? `\uFF1A${esc5(job.message)}` : ""}</span></div>`;
+  if (job.state === "installing") return `<div class="job"><div class="job-text"><span class="spinner"></span>\u6B63\u5728${verb}${job.message ? `<span class="muted">${esc6(job.message)}</span>` : "\uFF0C\u8BF7\u5728\u5B89\u88C5\u7A0B\u5E8F\u91CC\u5B8C\u6210"}</div><div class="job-bar unknown"><i></i></div></div>`;
+  if (job.state === "done") return `<div class="job done">${icon("check")}<span>${verb}\u5B8C\u6210${job.message ? `\uFF1A${esc6(job.message)}` : ""}</span></div>`;
   if (job.state === "cancelled") return `<div class="job muted">${icon("close")}<span>\u5DF2\u53D6\u6D88${verb}</span></div>`;
-  if (job.state === "failed") return `<div class="error-box">${esc5(`${verb}\u5931\u8D25\uFF1A${job.message ?? "\u672A\u77E5\u539F\u56E0"}`)}</div>`;
+  if (job.state === "failed") return `<div class="error-box">${esc6(`${verb}\u5931\u8D25\uFF1A${job.message ?? "\u672A\u77E5\u539F\u56E0"}`)}</div>`;
   return "";
 }
 function versionLine(env, r) {
   const installed = env?.installed ?? (r?.version ? { version: r.version } : null);
   const parts = [];
-  if (installed?.version) parts.push(`<span>\u5DF2\u5B89\u88C5 <b>${esc5(installed.version)}</b>${installed.kind && kindNames2[installed.kind] ? `<span class="muted"> \xB7 ${kindNames2[installed.kind]}</span>` : ""}</span>`);
-  if (env?.updateAvailable && env.latest?.version) parts.push(`<span class="update-tag">${icon("download")}\u53EF\u66F4\u65B0\u5230 ${esc5(env.latest.version)}</span>`);
+  if (installed?.version) parts.push(`<span>\u5DF2\u5B89\u88C5 <b>${esc6(installed.version)}</b>${installed.kind && kindNames2[installed.kind] ? `<span class="muted"> \xB7 ${kindNames2[installed.kind]}</span>` : ""}</span>`);
+  if (env?.updateAvailable && env.latest?.version) parts.push(`<span class="update-tag">${icon("download")}\u53EF\u66F4\u65B0\u5230 ${esc6(env.latest.version)}</span>`);
   else if (env?.latest?.version && installed?.version) parts.push(`<span class="muted">\u5DF2\u662F\u6700\u65B0${env.latest.checkedAt ? ` \xB7 ${ago(env.latest.checkedAt)}\u68C0\u67E5` : ""}</span>`);
-  else if (env?.latest?.version) parts.push(`<span class="muted">\u6700\u65B0 ${esc5(env.latest.version)}</span>`);
+  else if (env?.latest?.version) parts.push(`<span class="muted">\u6700\u65B0 ${esc6(env.latest.version)}</span>`);
   return parts.length ? `<div class="env-version">${parts.join("")}</div>` : "";
 }
 function environmentActions(env, r, { canOpenNative }) {
   const a3 = env?.actions ?? {}, busy2 = running(env?.job), list = [];
-  if (busy2 && a3.cancel) list.push(`<button class="btn sm" data-env-cancel="${esc5(r.id)}">\u53D6\u6D88</button>`);
-  if (!busy2 && a3.install && statusOf(r) === "missing") list.push(`<button class="btn sm primary" data-env-install="${esc5(r.id)}">${icon("download")}\u4E0B\u8F7D\u5B89\u88C5</button>`);
-  if (!busy2 && a3.update && env?.updateAvailable === true) list.push(`<button class="btn sm primary" data-env-update="${esc5(r.id)}">${icon("download")}\u66F4\u65B0${env.latest?.version ? `\u5230 ${esc5(env.latest.version)}` : ""}</button>`);
-  else if (!busy2 && a3.update && !a3.check && usable(r)) list.push(`<button class="btn sm" data-env-update="${esc5(r.id)}">${icon("download")}\u8FD0\u884C\u5B98\u65B9\u66F4\u65B0</button>`);
-  if (!busy2 && a3.check) list.push(`<button class="btn sm" data-env-check="${esc5(r.id)}">${icon("refresh")}\u68C0\u67E5\u66F4\u65B0</button>`);
-  if (env?.page) list.push(`<button class="btn sm" data-env-page="${esc5(r.id)}">${icon("external")}\u5B98\u65B9\u9875\u9762</button>`);
-  if (!["pi", "opencode", "claude"].includes(r.id)) list.push(`<button class="btn sm" data-configure-runtime="${esc5(r.id)}">\u6307\u5B9A\u8DEF\u5F84</button>`);
-  if (usable(r)) list.push(`${executorOnly.has(r.id) ? "" : `<button class="btn sm" data-open-runtime="${esc5(r.id)}" ${canOpenNative ? "" : "disabled"}>${icon("external")}\u539F\u751F\u7A0B\u5E8F</button>`}<button class="link-btn" data-use-runtime="${esc5(r.id)}">\u7528\u4E8E\u65B0\u4F1A\u8BDD</button>`);
+  if (busy2 && a3.cancel) list.push(`<button class="btn sm" data-env-cancel="${esc6(r.id)}">\u53D6\u6D88</button>`);
+  if (!busy2 && a3.install && statusOf(r) === "missing") list.push(`<button class="btn sm primary" data-env-install="${esc6(r.id)}">${icon("download")}\u4E0B\u8F7D\u5B89\u88C5</button>`);
+  if (!busy2 && a3.update && env?.updateAvailable === true) list.push(`<button class="btn sm primary" data-env-update="${esc6(r.id)}">${icon("download")}\u66F4\u65B0${env.latest?.version ? `\u5230 ${esc6(env.latest.version)}` : ""}</button>`);
+  else if (!busy2 && a3.update && !a3.check && usable(r)) list.push(`<button class="btn sm" data-env-update="${esc6(r.id)}">${icon("download")}\u8FD0\u884C\u5B98\u65B9\u66F4\u65B0</button>`);
+  if (!busy2 && a3.check) list.push(`<button class="btn sm" data-env-check="${esc6(r.id)}">${icon("refresh")}\u68C0\u67E5\u66F4\u65B0</button>`);
+  if (env?.page) list.push(`<button class="btn sm" data-env-page="${esc6(r.id)}">${icon("external")}\u5B98\u65B9\u9875\u9762</button>`);
+  if (!["pi", "opencode", "claude"].includes(r.id)) list.push(`<button class="btn sm" data-configure-runtime="${esc6(r.id)}">\u6307\u5B9A\u8DEF\u5F84</button>`);
+  if (usable(r)) list.push(`${executorOnly.has(r.id) ? "" : `<button class="btn sm" data-open-runtime="${esc6(r.id)}" ${canOpenNative ? "" : "disabled"}>${icon("external")}\u539F\u751F\u7A0B\u5E8F</button>`}<button class="link-btn" data-use-runtime="${esc6(r.id)}">\u7528\u4E8E\u65B0\u4F1A\u8BDD</button>`);
   return `<div class="card-actions">${list.join("")}</div>`;
 }
 function environmentCardHtml(r, env, { permissions = "", canOpenNative = false } = {}) {
   const status = statusOf(r), busy2 = running(env?.job), scanning = !!r.checking && !busy2;
-  const label = busy2 ? `\u6B63\u5728${jobVerbs[env.job.action] ?? "\u5904\u7406"}` : scanning ? statusNames.checking : statusNames[status] ?? status;
+  const label2 = busy2 ? `\u6B63\u5728${jobVerbs[env.job.action] ?? "\u5904\u7406"}` : scanning ? statusNames.checking : statusNames[status] ?? status;
   const reason = status !== "ready" && !scanning ? unusableReason(r) : "";
   const note = (status !== "ready" && !scanning && networkNotes[r.id] ? `<div class="env-note">${icon("info")}<span>${networkNotes[r.id]}</span></div>` : "") + (isolationNotes[r.id] ? `<div class="env-note">${icon("lock")}<span>${isolationNotes[r.id]}</span></div>` : "");
-  return `<article class="runtime-card env-${esc5(status)}"><div class="card-top">${tile(r)}<span class="card-status ${busy2 || scanning ? "busy" : status === "ready" ? "ready" : status === "missing" ? "none" : status === "error" ? "error" : "warn"}">${busy2 || scanning ? '<span class="spinner"></span>' : '<span class="status-dot"></span>'}${esc5(label)}</span></div>
-    <h3>${esc5(r.name)}<span class="proto">${esc5(r.protocol)}</span></h3><p>${esc5(r.description)}</p>
-    ${versionLine(env, r)}${reason ? `<div class="env-reason">${icon("alert")}<span>${esc5(reason)}</span></div>` : ""}${r.warning ? `<div class="env-reason">${icon("alert")}<span>${esc5(r.warning)}</span></div>` : ""}${note}${jobHtml(env?.job)}
-    ${usable(r) ? `<div class="features">${esc5(r.tools)}</div>${permissions}` : ""}
-    ${r.executable || r.desktop ? `<div class="runtime-path mono" title="${esc5(r.executable ?? r.desktop)}">${esc5(r.executable ?? r.desktop)}</div>` : ""}
+  return `<article class="runtime-card env-${esc6(status)}"><div class="card-top">${tile(r)}<span class="card-status ${busy2 || scanning ? "busy" : status === "ready" ? "ready" : status === "missing" ? "none" : status === "error" ? "error" : "warn"}">${busy2 || scanning ? '<span class="spinner"></span>' : '<span class="status-dot"></span>'}${esc6(label2)}</span></div>
+    <h3>${esc6(r.name)}<span class="proto">${esc6(r.protocol)}</span></h3><p>${esc6(r.description)}</p>
+    ${versionLine(env, r)}${reason ? `<div class="env-reason">${icon("alert")}<span>${esc6(reason)}</span></div>` : ""}${r.warning ? `<div class="env-reason">${icon("alert")}<span>${esc6(r.warning)}</span></div>` : ""}${note}${jobHtml(env?.job)}
+    ${usable(r) ? `<div class="features">${esc6(r.tools)}</div>${permissions}` : ""}
+    ${r.executable || r.desktop ? `<div class="runtime-path mono" title="${esc6(r.executable ?? r.desktop)}">${esc6(r.executable ?? r.desktop)}</div>` : ""}
     ${scanning ? "" : environmentActions(env, r, { canOpenNative })}</article>`;
 }
 var serviceStates = { running: "\u8FD0\u884C\u4E2D", stopped: "\u5DF2\u505C\u6B62", starting: "\u6B63\u5728\u542F\u52A8", error: "\u51FA\u9519", checking: "\u6B63\u5728\u6838\u5B9E", unavailable: "\u4E0D\u53EF\u7528", crashed: "\u5DF2\u5F02\u5E38\u9000\u51FA" };
@@ -18782,59 +19025,59 @@ function serviceStatus(s) {
   const busyPort = s.error?.code === "port_in_use" || !!s.portOwner;
   const pending2 = ["starting", "checking"].includes(s.status), cls = s.status === "running" ? "ready" : pending2 ? "busy" : ["error", "unavailable", "crashed"].includes(s.status) || busyPort ? "error" : "none";
   const text3 = busyPort && s.status !== "running" ? "\u7AEF\u53E3\u88AB\u5360\u7528" : serviceStates[s.status] ?? s.status ?? "\u672A\u77E5";
-  return `<span class="card-status ${cls}">${pending2 ? '<span class="spinner"></span>' : '<span class="status-dot"></span>'}${esc5(text3)}${s.status === "running" && s.pid ? `<span class="muted"> \xB7 pid ${esc5(s.pid)}</span>` : ""}</span>`;
+  return `<span class="card-status ${cls}">${pending2 ? '<span class="spinner"></span>' : '<span class="status-dot"></span>'}${esc6(text3)}${s.status === "running" && s.pid ? `<span class="muted"> \xB7 pid ${esc6(s.pid)}</span>` : ""}</span>`;
 }
-function copyRow(label, value, { id, mono = true, extra = "" }) {
-  return `<div class="svc-row"><span class="svc-label">${label}</span><code class="svc-value${mono ? " mono" : ""}" ${id ? `id="${id}"` : ""} title="${esc5(value)}">${esc5(value)}</code>${extra}</div>`;
+function copyRow(label2, value, { id, mono = true, extra = "" }) {
+  return `<div class="svc-row"><span class="svc-label">${label2}</span><code class="svc-value${mono ? " mono" : ""}" ${id ? `id="${id}"` : ""} title="${esc6(value)}">${esc6(value)}</code>${extra}</div>`;
 }
 function serviceModelsHtml(list) {
   if (!Array.isArray(list)) return `<div class="svc-models"><div class="table-empty"><span class="spinner"></span> \u6B63\u5728\u8BFB\u53D6\u6A21\u578B\u2026</div></div>`;
   if (!list.length) return `<div class="svc-models"><div class="table-empty">\u8FD9\u4E2A\u63A5\u53E3\u8FD8\u6CA1\u6709\u53EF\u7528\u6A21\u578B\u3002\u8BF7\u5148\u5728\u300C\u6A21\u578B\u6E90\u300D\u91CC\u4E0B\u8F7D\u7EC4\u4EF6\u5E76\u767B\u5F55\u3002</div></div>`;
-  return `<div class="svc-models table-wrap"><table class="catalog-table"><thead><tr><th>\u6A21\u578B / ID</th><th>\u7A97\u53E3</th><th>\u601D\u8003\u6863\u4F4D</th></tr></thead><tbody>${list.map((m) => `<tr><td><div class="model-name">${esc5(m.name ?? m.id)}${(m.input_modalities ?? ["text"]).includes("image") ? `<span class="img-badge" title="\u652F\u6301\u56FE\u7247\u8F93\u5165">${icon("image")}</span>` : ""}</div><button class="model-id mono copy-id" data-copy-text="${esc5(m.id)}" title="\u590D\u5236\u6A21\u578B ID">${esc5(m.id)}${icon("copy")}</button></td><td>${m.context_window ? `<span class="ctx-tag">${esc5(compactTokens(m.context_window))}</span>` : '<span class="muted">\u2014</span>'}</td><td>${(m.reasoning_efforts ?? []).length ? m.reasoning_efforts.map((e) => `<span class="effort-tag${e === m.default_reasoning_effort ? " default" : ""}">${esc5(e === "none" ? "\u5173\u95ED" : e)}</span>`).join("") : '<span class="muted">\u9ED8\u8BA4</span>'}</td></tr>`).join("")}</tbody></table></div>`;
+  return `<div class="svc-models table-wrap"><table class="catalog-table"><thead><tr><th>\u6A21\u578B / ID</th><th>\u7A97\u53E3</th><th>\u601D\u8003\u6863\u4F4D</th></tr></thead><tbody>${list.map((m) => `<tr><td><div class="model-name">${esc6(m.name ?? m.id)}${(m.input_modalities ?? ["text"]).includes("image") ? `<span class="img-badge" title="\u652F\u6301\u56FE\u7247\u8F93\u5165">${icon("image")}</span>` : ""}</div><button class="model-id mono copy-id" data-copy-text="${esc6(m.id)}" title="\u590D\u5236\u6A21\u578B ID">${esc6(m.id)}${icon("copy")}</button></td><td>${m.context_window ? `<span class="ctx-tag">${esc6(compactTokens(m.context_window))}</span>` : '<span class="muted">\u2014</span>'}</td><td>${(m.reasoning_efforts ?? []).length ? m.reasoning_efforts.map((e) => `<span class="effort-tag${e === m.default_reasoning_effort ? " default" : ""}">${esc6(e === "none" ? "\u5173\u95ED" : e)}</span>`).join("") : '<span class="muted">\u9ED8\u8BA4</span>'}</td></tr>`).join("")}</tbody></table></div>`;
 }
 var compactTokens = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${+(n / 1e3).toFixed(0)}K` : String(n);
 function connectionsOf(s) {
   const list = s.connections ?? { dsh: s.dsh ?? null };
-  const file = (path2) => `<span class="mono" title="${esc5(path2)}">${esc5(path2.split(/[\\/]/).slice(-2).join("/"))}</span>`;
+  const file = (path2) => `<span class="mono" title="${esc6(path2)}">${esc6(path2.split(/[\\/]/).slice(-2).join("/"))}</span>`;
   return Object.entries(list).filter(([, c]) => c).map(([target, c]) => {
-    const where = target === "codex" && c.profile ? `<span class="mono">codex --profile ${esc5(c.profile)}</span>` : target === "kimi" && c.path ? file(c.path) : c.providerId ? `provider <span class="mono">${esc5(c.providerId)}</span>` : c.path ? file(c.path) : "";
+    const where = target === "codex" && c.profile ? `<span class="mono">codex --profile ${esc6(c.profile)}</span>` : target === "kimi" && c.path ? file(c.path) : c.providerId ? `provider <span class="mono">${esc6(c.providerId)}</span>` : c.path ? file(c.path) : "";
     const env = [c.requiredEnv].flat().filter(Boolean);
-    return `<div class="svc-dsh${env.length ? " pending" : ""}">${icon(env.length ? "alert" : "check")}<span>${env.length ? "\u5DEE\u4E00\u6B65\u63A5\u5165" : "\u5DF2\u63A5\u5165"} ${esc5(profileNames[target] ?? target)}${where ? ` \xB7 ${where}` : ""}${env.length ? ` \xB7 \u8FD8\u9700\u8981\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF <span class="mono">${esc5(env.join("\u3001"))}</span>` : c.connectedAt ? ` \xB7 ${ago(c.connectedAt)}` : ""}</span><button class="link-btn svc-disconnect" data-svc-disconnect="${esc5(s.id)}|${esc5(target)}" title="\u4ECE ${esc5(profileNames[target] ?? target)} \u7684\u914D\u7F6E\u91CC\u79FB\u9664\u8FD9\u4E2A\u63A5\u53E3">\u65AD\u5F00</button></div>`;
+    return `<div class="svc-dsh${env.length ? " pending" : ""}">${icon(env.length ? "alert" : "check")}<span>${env.length ? "\u5DEE\u4E00\u6B65\u63A5\u5165" : "\u5DF2\u63A5\u5165"} ${esc6(profileNames[target] ?? target)}${where ? ` \xB7 ${where}` : ""}${env.length ? ` \xB7 \u8FD8\u9700\u8981\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF <span class="mono">${esc6(env.join("\u3001"))}</span>` : c.connectedAt ? ` \xB7 ${ago(c.connectedAt)}` : ""}</span><button class="link-btn svc-disconnect" data-svc-disconnect="${esc6(s.id)}|${esc6(target)}" title="\u4ECE ${esc6(profileNames[target] ?? target)} \u7684\u914D\u7F6E\u91CC\u79FB\u9664\u8FD9\u4E2A\u63A5\u53E3">\u65AD\u5F00</button></div>`;
   }).join("");
 }
 function serviceFailure(e, now = Date.now()) {
   if (!e?.message || !(now - Date.parse(e.at) < 864e5)) return "";
   const where = [ago(e.at), e.model, Number.isInteger(e.status) ? `HTTP ${e.status}` : null].filter(Boolean).join(" \xB7 "), reset = resetText(e.resetAt, now);
-  return `<div class="svc-failure">${icon("alert")}<span><b>\u6700\u8FD1\u5931\u8D25</b>${where ? ` \xB7 ${esc5(where)}` : ""}<br>${esc5(upstreamText(e))}${reset ? `<br>${esc5(reset)}` : ""}</span></div>`;
+  return `<div class="svc-failure">${icon("alert")}<span><b>\u6700\u8FD1\u5931\u8D25</b>${where ? ` \xB7 ${esc6(where)}` : ""}<br>${esc6(upstreamText(e))}${reset ? `<br>${esc6(reset)}` : ""}</span></div>`;
 }
 function serviceCardHtml(s, view = {}) {
-  const id = esc5(s.id), runningNow = s.status === "running", starting = s.status === "starting";
-  const top = `<div class="card-top"><span class="source-logo ${esc5(s.source)}">${esc5(sourceLogos[s.source] ?? "?")}</span>${serviceStatus(s)}</div>
-    <h3>${esc5(s.name)}<span class="proto">${esc5(s.sourceName ?? s.source)}</span></h3>`;
+  const id = esc6(s.id), runningNow = s.status === "running", starting = s.status === "starting";
+  const top = `<div class="card-top"><span class="source-logo ${esc6(s.source)}">${esc6(sourceLogos[s.source] ?? "?")}</span>${serviceStatus(s)}</div>
+    <h3>${esc6(s.name)}<span class="proto">${esc6(s.sourceName ?? s.source)}</span></h3>`;
   if (s.status === "checking") return `<article class="service-card" data-service="${id}">${top}<p class="svc-pending">\u6B63\u5728\u6838\u5B9E\u8FD9\u4E2A\u63A5\u53E3\u7684\u72B6\u6001\u2026</p></article>`;
-  if (s.status === "unavailable") return `<article class="service-card" data-service="${id}">${top}<div class="error-box">${esc5(s.error?.message ?? "\u8FD9\u4E2A\u63A5\u53E3\u6682\u65F6\u4E0D\u80FD\u4F7F\u7528")}</div><div class="card-actions"><button class="btn sm primary" data-svc-action="${id}|retry">${icon("refresh")}\u91CD\u8BD5</button></div></article>`;
+  if (s.status === "unavailable") return `<article class="service-card" data-service="${id}">${top}<div class="error-box">${esc6(s.error?.message ?? "\u8FD9\u4E2A\u63A5\u53E3\u6682\u65F6\u4E0D\u80FD\u4F7F\u7528")}</div><div class="card-actions"><button class="btn sm primary" data-svc-action="${id}|retry">${icon("refresh")}\u91CD\u8BD5</button></div></article>`;
   const profiles = s.profiles?.length ? s.profiles : Object.keys(profileNames).map((p) => ({ id: p }));
   const target = profiles.find((p) => p.id === s.defaultProfile) ?? profiles[0], targetName = profileNames[target?.id] ?? target?.name ?? target?.id;
   const address = target?.baseURL ?? s.baseURL ?? "\u2014";
-  const key = `<code class="svc-value mono">${esc5(s.keyPreview ?? "\u672A\u751F\u6210")}</code>`;
-  const owner = s.portOwner ? `<div class="error-box">\u7AEF\u53E3 ${esc5(s.port)} \u5DF2\u88AB ${esc5(s.portOwner.name ?? "\u5176\u4ED6\u7A0B\u5E8F")}\uFF08pid ${esc5(s.portOwner.pid ?? "?")}\uFF09\u5360\u7528${s.portOwner.command ? `\uFF1A<span class="mono">${esc5(s.portOwner.command)}</span>` : ""}\u3002\u8BF7\u5148\u505C\u6B62\u5360\u7528\u5B83\u7684\u7A0B\u5E8F\uFF0C\u6216\u6362\u4E00\u4E2A\u7AEF\u53E3\u3002</div>` : s.error?.message ? `<div class="error-box">${esc5(s.error.message)}</div>` : "";
+  const key = `<code class="svc-value mono">${esc6(s.keyPreview ?? "\u672A\u751F\u6210")}</code>`;
+  const owner = s.portOwner ? `<div class="error-box">\u7AEF\u53E3 ${esc6(s.port)} \u5DF2\u88AB ${esc6(s.portOwner.name ?? "\u5176\u4ED6\u7A0B\u5E8F")}\uFF08pid ${esc6(s.portOwner.pid ?? "?")}\uFF09\u5360\u7528${s.portOwner.command ? `\uFF1A<span class="mono">${esc6(s.portOwner.command)}</span>` : ""}\u3002\u8BF7\u5148\u505C\u6B62\u5360\u7528\u5B83\u7684\u7A0B\u5E8F\uFF0C\u6216\u6362\u4E00\u4E2A\u7AEF\u53E3\u3002</div>` : s.error?.message ? `<div class="error-box">${esc6(s.error.message)}</div>` : "";
   const autostart = s.autostart ?? {};
-  const stale = s.stale ? `<div class="env-note">${icon("info")}<span>\u73B0\u5728\u8FD0\u884C\u7684\u662F ${esc5(s.stale.running ?? "\u65E7\u7248\u672C")}\uFF0C\u8FD9\u4E2A\u63A5\u53E3\u7A7A\u95F2\u540E\u4F1A\u81EA\u52A8\u6362\u6210 ${esc5(s.stale.current)}\uFF0C\u4E5F\u53EF\u4EE5\u73B0\u5728\u91CD\u542F\u3002</span></div>` : "";
-  const requests = s.requests?.total ? `<span class="muted">\u5DF2\u5904\u7406 ${esc5(s.requests.total)} \u4E2A\u8BF7\u6C42${s.requests.failed ? `\uFF0C\u5931\u8D25 ${esc5(s.requests.failed)} \u4E2A` : ""}${s.requests.lastAt ? ` \xB7 \u6700\u8FD1 ${ago(s.requests.lastAt)}` : ""}</span>` : '<span class="muted">\u8FD8\u6CA1\u6709\u8BF7\u6C42</span>';
+  const stale = s.stale ? `<div class="env-note">${icon("info")}<span>\u73B0\u5728\u8FD0\u884C\u7684\u662F ${esc6(s.stale.running ?? "\u65E7\u7248\u672C")}\uFF0C\u8FD9\u4E2A\u63A5\u53E3\u7A7A\u95F2\u540E\u4F1A\u81EA\u52A8\u6362\u6210 ${esc6(s.stale.current)}\uFF0C\u4E5F\u53EF\u4EE5\u73B0\u5728\u91CD\u542F\u3002</span></div>` : "";
+  const requests = s.requests?.total ? `<span class="muted">\u5DF2\u5904\u7406 ${esc6(s.requests.total)} \u4E2A\u8BF7\u6C42${s.requests.failed ? `\uFF0C\u5931\u8D25 ${esc6(s.requests.failed)} \u4E2A` : ""}${s.requests.lastAt ? ` \xB7 \u6700\u8FD1 ${ago(s.requests.lastAt)}` : ""}</span>` : '<span class="muted">\u8FD8\u6CA1\u6709\u8BF7\u6C42</span>';
   const models2 = s.models ?? {};
   return `<article class="service-card" data-service="${id}">${top}
     <div class="svc-rows">
-      <div class="svc-row"><span class="svc-label">\u63A5\u5165\u5230</span><select class="svc-select" data-svc-profile="${id}" title="\u5E95\u4E0B\u7684\u300C\u63A5\u5165\u300D\u6309\u94AE\u767B\u8BB0\u5230\u8FD9\u4E2A Agent\uFF1B\u4E0D\u5E26\u524D\u7F00\u7684 /v1 \u4E5F\u6309\u5B83\u7684\u5DE5\u5177\u7EA6\u5B9A\u56DE\u7B54">${profiles.map((p) => `<option value="${esc5(p.id)}" ${p.id === target?.id ? "selected" : ""}>${esc5(profileNames[p.id] ?? p.name ?? p.id)}</option>`).join("")}</select></div>
-      ${copyRow("\u5730\u5740", address, { extra: `<button class="icon-btn xs" data-copy-text="${esc5(address)}" title="\u590D\u5236\u5730\u5740">${icon("copy")}</button>` })}
+      <div class="svc-row"><span class="svc-label">\u63A5\u5165\u5230</span><select class="svc-select" data-svc-profile="${id}" title="\u5E95\u4E0B\u7684\u300C\u63A5\u5165\u300D\u6309\u94AE\u767B\u8BB0\u5230\u8FD9\u4E2A Agent\uFF1B\u4E0D\u5E26\u524D\u7F00\u7684 /v1 \u4E5F\u6309\u5B83\u7684\u5DE5\u5177\u7EA6\u5B9A\u56DE\u7B54">${profiles.map((p) => `<option value="${esc6(p.id)}" ${p.id === target?.id ? "selected" : ""}>${esc6(profileNames[p.id] ?? p.name ?? p.id)}</option>`).join("")}</select></div>
+      ${copyRow("\u5730\u5740", address, { extra: `<button class="icon-btn xs" data-copy-text="${esc6(address)}" title="\u590D\u5236\u5730\u5740">${icon("copy")}</button>` })}
       <div class="svc-row"><span class="svc-label">\u5BC6\u94A5</span>${key}<button class="btn sm" data-svc-key="${id}|copy" ${s.keyPreview ? "" : "disabled"}>\u590D\u5236\u5BC6\u94A5</button><button class="icon-btn xs" data-svc-key="${id}|regenerate" title="\u91CD\u65B0\u751F\u6210\u5BC6\u94A5">${icon("refresh")}</button></div>
-      <div class="svc-row"><span class="svc-label">\u7AEF\u53E3</span><input class="svc-port" type="number" min="1024" max="65535" value="${esc5(s.port ?? "")}" data-svc-port="${id}"><button class="btn sm" data-svc-apply-port="${id}">\u5E94\u7528</button></div>
-      <label class="svc-row svc-toggle"><span class="svc-label">\u5F00\u673A\u542F\u52A8</span><input type="checkbox" data-svc-autostart="${id}" ${autostart.enabled ? "checked" : ""}><span>\u767B\u5F55 Windows \u65F6\u5728\u540E\u53F0\u542F\u52A8</span>${autostart.enabled && autostart.valid === false ? `<span class="svc-issue">${icon("alert")}${esc5(autostart.issue ?? "\u5F00\u673A\u4EFB\u52A1\u9700\u8981\u4FEE\u590D")}</span>` : ""}</label>
+      <div class="svc-row"><span class="svc-label">\u7AEF\u53E3</span><input class="svc-port" type="number" min="1024" max="65535" value="${esc6(s.port ?? "")}" data-svc-port="${id}"><button class="btn sm" data-svc-apply-port="${id}">\u5E94\u7528</button></div>
+      <label class="svc-row svc-toggle"><span class="svc-label">\u5F00\u673A\u542F\u52A8</span><input type="checkbox" data-svc-autostart="${id}" ${autostart.enabled ? "checked" : ""}><span>\u767B\u5F55 Windows \u65F6\u5728\u540E\u53F0\u542F\u52A8</span>${autostart.enabled && autostart.valid === false ? `<span class="svc-issue">${icon("alert")}${esc6(autostart.issue ?? "\u5F00\u673A\u4EFB\u52A1\u9700\u8981\u4FEE\u590D")}</span>` : ""}</label>
     </div>
     ${owner}${stale}
-    <div class="card-foot"><span><b>${esc5(models2.count ?? "\u2014")}</b> \u4E2A\u6A21\u578B${models2.refreshedAt ? ` \xB7 ${ago(models2.refreshedAt)}\u5237\u65B0` : ""}</span>${requests}</div>
-    ${models2.error ? `<div class="error-box">${esc5(models2.error)}</div>` : ""}
+    <div class="card-foot"><span><b>${esc6(models2.count ?? "\u2014")}</b> \u4E2A\u6A21\u578B${models2.refreshedAt ? ` \xB7 ${ago(models2.refreshedAt)}\u5237\u65B0` : ""}</span>${requests}</div>
+    ${models2.error ? `<div class="error-box">${esc6(models2.error)}</div>` : ""}
     ${serviceFailure(s.requests?.lastError)}
-    <div class="card-actions">${runningNow ? `<button class="btn sm" data-svc-action="${id}|restart">${icon("refresh")}\u91CD\u542F</button><button class="btn sm danger" data-svc-action="${id}|stop">${icon("stop")}\u505C\u6B62</button>` : `<button class="btn sm primary" data-svc-action="${id}|start" ${starting ? "disabled" : ""}>${icon("play")}${s.status === "crashed" ? "\u91CD\u65B0\u542F\u52A8" : "\u542F\u52A8"}</button>`}<button class="btn sm" data-svc-models="${id}">${icon("list")}${view.models ? "\u6536\u8D77\u6A21\u578B" : "\u67E5\u770B\u6A21\u578B"}</button><button class="btn sm" data-svc-refresh="${id}">${icon("refresh")}\u5237\u65B0\u6A21\u578B</button><button class="btn sm${runningNow ? " primary" : ""}" data-svc-connect="${id}|${esc5(target?.id ?? "dsh")}" ${runningNow && !view.connecting ? "" : "disabled"} title="${runningNow ? `\u628A\u8FD9\u4E2A\u63A5\u53E3\u767B\u8BB0\u5230 ${esc5(targetName)}` : "\u5148\u542F\u52A8\u63A5\u53E3"}">${view.connecting ? `<span class="spinner"></span>\u63A5\u5165\u4E2D\u2026` : `${icon("plug")}\u63A5\u5165 ${esc5(targetName)}`}</button></div>
+    <div class="card-actions">${runningNow ? `<button class="btn sm" data-svc-action="${id}|restart">${icon("refresh")}\u91CD\u542F</button><button class="btn sm danger" data-svc-action="${id}|stop">${icon("stop")}\u505C\u6B62</button>` : `<button class="btn sm primary" data-svc-action="${id}|start" ${starting ? "disabled" : ""}>${icon("play")}${s.status === "crashed" ? "\u91CD\u65B0\u542F\u52A8" : "\u542F\u52A8"}</button>`}<button class="btn sm" data-svc-models="${id}">${icon("list")}${view.models ? "\u6536\u8D77\u6A21\u578B" : "\u67E5\u770B\u6A21\u578B"}</button><button class="btn sm" data-svc-refresh="${id}">${icon("refresh")}\u5237\u65B0\u6A21\u578B</button><button class="btn sm${runningNow ? " primary" : ""}" data-svc-connect="${id}|${esc6(target?.id ?? "dsh")}" ${runningNow && !view.connecting ? "" : "disabled"} title="${runningNow ? `\u628A\u8FD9\u4E2A\u63A5\u53E3\u767B\u8BB0\u5230 ${esc6(targetName)}` : "\u5148\u542F\u52A8\u63A5\u53E3"}">${view.connecting ? `<span class="spinner"></span>\u63A5\u5165\u4E2D\u2026` : `${icon("plug")}\u63A5\u5165 ${esc6(targetName)}`}</button></div>
     ${connectionsOf(s)}
     ${view.models ? serviceModelsHtml(view.list) : ""}</article>`;
 }
@@ -18850,12 +19093,12 @@ function guideEnvRow(r, env) {
   let side;
   if (busy2) side = `<span class="guide-state"><span class="spinner"></span>${env.job.state === "downloading" && env.job.total ? `${Math.round(100 * (env.job.received ?? 0) / env.job.total)}%` : "\u5904\u7406\u4E2D"}</span>`;
   else if (r.checking && status !== "ready") side = '<span class="guide-state"><span class="spinner"></span>\u68C0\u6D4B\u4E2D</span>';
-  else if (status === "ready") side = `<span class="guide-state ok">${icon("check")}${esc5(env?.installed?.version ? `\u5DF2\u5C31\u7EEA \xB7 ${env.installed.version}` : "\u5DF2\u5C31\u7EEA")}</span>`;
-  else if (a3.install) side = `<button class="btn sm primary" data-env-install="${esc5(r.id)}">${icon("download")}\u4E0B\u8F7D\u5B89\u88C5</button>`;
-  else if (env?.page) side = `<button class="btn sm" data-env-page="${esc5(r.id)}">${icon("external")}\u5B98\u65B9\u9875\u9762</button>`;
-  else side = `<button class="btn sm" data-configure-runtime="${esc5(r.id)}">\u6307\u5B9A\u8DEF\u5F84</button>`;
+  else if (status === "ready") side = `<span class="guide-state ok">${icon("check")}${esc6(env?.installed?.version ? `\u5DF2\u5C31\u7EEA \xB7 ${env.installed.version}` : "\u5DF2\u5C31\u7EEA")}</span>`;
+  else if (a3.install) side = `<button class="btn sm primary" data-env-install="${esc6(r.id)}">${icon("download")}\u4E0B\u8F7D\u5B89\u88C5</button>`;
+  else if (env?.page) side = `<button class="btn sm" data-env-page="${esc6(r.id)}">${icon("external")}\u5B98\u65B9\u9875\u9762</button>`;
+  else side = `<button class="btn sm" data-configure-runtime="${esc6(r.id)}">\u6307\u5B9A\u8DEF\u5F84</button>`;
   const sub2 = status === "ready" ? r.description : busy2 ? "" : r.checking ? r.description : unusableReason(r) + (networkNotes[r.id] ? ` \xB7 ${networkNotes[r.id]}` : "");
-  return `<div class="guide-row">${tile(r)}<span class="guide-main"><span class="guide-name">${esc5(r.name)}${recommended.has(r.id) ? '<span class="mi-tag">\u63A8\u8350</span>' : ""}</span><span class="guide-sub">${esc5(sub2)}</span>${env?.job?.state === "failed" ? `<span class="guide-error">${esc5(env.job.message ?? "\u5931\u8D25")}</span>` : ""}</span>${side}</div>`;
+  return `<div class="guide-row">${tile(r)}<span class="guide-main"><span class="guide-name">${esc6(r.name)}${recommended.has(r.id) ? '<span class="mi-tag">\u63A8\u8350</span>' : ""}</span><span class="guide-sub">${esc6(sub2)}</span>${env?.job?.state === "failed" ? `<span class="guide-error">${esc6(env.job.message ?? "\u5931\u8D25")}</span>` : ""}</span>${side}</div>`;
 }
 var sourceTitles = { qoder: "Qoder CN", workbuddy: "WorkBuddy", opencode: "OpenCode", openai: "OpenAI \u517C\u5BB9 API", antigravity: "Antigravity \xB7 Gemini" };
 var loginProblem = (catalog) => [catalog?.errorDetails, catalog?.account?.errorDetails].find((d) => d?.code === "login_required") ?? null;
@@ -18868,25 +19111,25 @@ function sourceState(catalog, component) {
   if (catalog?.status === "error") return { key: "error", label: "\u9700\u8981\u5904\u7406" };
   return { key: "idle", label: "\u5C1A\u672A\u8BFB\u53D6" };
 }
-var sourceInstallButton = (id) => `<button class="btn sm primary" data-source-install="${esc5(id)}">${icon("download")}\u4E0B\u8F7D\u7EC4\u4EF6</button>`;
-var sourceRefreshButton = (id, busy2 = false) => `<button class="btn sm" data-refresh-source="${esc5(id)}" ${busy2 ? "disabled" : ""}>${icon("refresh")}${busy2 ? "\u8BFB\u53D6\u4E2D" : "\u91CD\u65B0\u68C0\u6D4B"}</button>`;
-var sourcePageButton = (id, component) => component?.page ? `<button class="btn sm" data-source-page="${esc5(id)}">${icon("external")}\u5B98\u65B9\u9875\u9762</button>` : "";
+var sourceInstallButton = (id) => `<button class="btn sm primary" data-source-install="${esc6(id)}">${icon("download")}\u4E0B\u8F7D\u7EC4\u4EF6</button>`;
+var sourceRefreshButton = (id, busy2 = false) => `<button class="btn sm" data-refresh-source="${esc6(id)}" ${busy2 ? "disabled" : ""}>${icon("refresh")}${busy2 ? "\u8BFB\u53D6\u4E2D" : "\u91CD\u65B0\u68C0\u6D4B"}</button>`;
+var sourcePageButton = (id, component) => component?.page ? `<button class="btn sm" data-source-page="${esc6(id)}">${icon("external")}\u5B98\u65B9\u9875\u9762</button>` : "";
 var jobShare = (job) => job?.state === "downloading" && job.total ? `${Math.round(100 * (job.received ?? 0) / job.total)}%` : "\u5904\u7406\u4E2D";
 function guideSourceRow(id, snap) {
   const c = snap.catalog?.[id], component = snap.sourceComponents?.find((x2) => x2.id === id), now = sourceState(c, component), count2 = c?.models?.filter((m) => m.enabled).length ?? 0;
   const sub2 = { working: "", component: component?.signIn ?? "\u9700\u8981\u5148\u4E0B\u8F7D\u8FD9\u4E2A\u6765\u6E90\u7684\u7EC4\u4EF6", loading: "\u6B63\u5728\u8BFB\u53D6\u76EE\u5F55\u2026", ready: `\u5DF2\u8FDE\u63A5 \xB7 ${count2} \u4E2A\u53EF\u7528\u6A21\u578B`, error: loginProblem(c)?.message ?? c?.error ?? component?.signIn ?? "\u9700\u8981\u5904\u7406", idle: "\u7EC4\u4EF6\u5DF2\u5C31\u7EEA\uFF0C\u8FD8\u6CA1\u6709\u8BFB\u53D6\u76EE\u5F55" }[now.key];
   const side = { working: `<span class="guide-state"><span class="spinner"></span>${jobShare(component?.job)}</span>`, component: `<span class="guide-actions">${sourcePageButton(id, component)}${sourceInstallButton(id)}</span>`, loading: '<span class="guide-state"><span class="spinner"></span>\u8BFB\u53D6\u4E2D</span>', ready: `<span class="guide-state ok">${icon("check")}\u5DF2\u8FDE\u63A5</span>`, error: `<span class="guide-actions">${sourcePageButton(id, component)}${sourceRefreshButton(id)}</span>`, idle: `<span class="guide-actions">${sourceRefreshButton(id)}</span>` }[now.key];
   const failed = component?.job?.state === "failed" ? component.job.message ?? "\u4E0B\u8F7D\u5931\u8D25" : component?.status === "error" ? component.error : "";
-  return `<div class="guide-row"><span class="source-logo ${esc5(id)}">${sourceLogos[id]}</span><span class="guide-main"><span class="guide-name">${sourceTitles[id]}</span><span class="guide-sub">${esc5(sub2)}</span>${failed ? `<span class="guide-error">${esc5(failed)}</span>` : ""}</span>${side}</div>`;
+  return `<div class="guide-row"><span class="source-logo ${esc6(id)}">${sourceLogos[id]}</span><span class="guide-main"><span class="guide-name">${sourceTitles[id]}</span><span class="guide-sub">${esc6(sub2)}</span>${failed ? `<span class="guide-error">${esc6(failed)}</span>` : ""}</span>${side}</div>`;
 }
 function sourceCardHtml(id, description, c, component) {
   const now = sourceState(c, component), working = now.key === "working", loading = now.key === "loading";
   const status = { ready: "ready", error: "error", component: "warn", working: "loading", loading: "loading" }[now.key] ?? "none";
   const count2 = c?.models?.filter((m) => m.enabled).length;
-  const actions = working ? `<button class="btn sm" data-source-cancel="${esc5(id)}">${icon("close")}\u53D6\u6D88</button>` : now.key === "component" ? `${sourceInstallButton(id)}${sourcePageButton(id, component)}` : `<button class="btn sm" data-refresh-source="${esc5(id)}" ${loading ? "disabled" : ""}>${icon("refresh")}${loading ? "\u8BFB\u53D6\u4E2D" : "\u5237\u65B0\u76EE\u5F55"}</button>${now.key === "error" ? sourcePageButton(id, component) : ""}`;
+  const actions = working ? `<button class="btn sm" data-source-cancel="${esc6(id)}">${icon("close")}\u53D6\u6D88</button>` : now.key === "component" ? `${sourceInstallButton(id)}${sourcePageButton(id, component)}` : `<button class="btn sm" data-refresh-source="${esc6(id)}" ${loading ? "disabled" : ""}>${icon("refresh")}${loading ? "\u8BFB\u53D6\u4E2D" : "\u5237\u65B0\u76EE\u5F55"}</button>${now.key === "error" ? sourcePageButton(id, component) : ""}`;
   const configure = ["opencode", "openai"].includes(id) ? `<button class="btn sm" data-configure-source="${id}">\u914D\u7F6E</button>` : "";
-  const detail = component ? `<span class="source-package mono" title="\u4E0B\u8F7D\u5230\u672C\u673A\u7684\u7EC4\u4EF6">${esc5(component.package)} ${esc5(component.installedVersion ?? component.version)}</span>` : "";
-  return `<article class="source-card"><div class="card-top"><span class="source-logo ${esc5(id)}">${sourceLogos[id] ?? "G"}</span><span class="card-status ${status}">${working || loading ? '<span class="spinner"></span>' : '<span class="status-dot"></span>'}${now.label}</span></div><h3>${esc5(sourceTitles[id] ?? id)}</h3><p>${esc5(description)}</p>${now.key === "component" || now.key === "error" ? `<p class="source-hint">${esc5(component?.signIn ?? "")}</p>` : ""}${detail}${component?.status === "error" && component.error ? `<div class="error-box">${esc5(component.error)}</div>` : ""}${now.key === "error" && (loginProblem(c)?.message ?? c?.error) ? `<div class="error-box">${esc5(loginProblem(c)?.message ?? c.error)}</div>` : ""}${jobHtml(component?.job)}<div class="card-foot"><span><b>${count2 ?? "\u2014"}</b> \u4E2A\u53EF\u7528\u6A21\u578B${c?.checkedAt ? ` \xB7 ${ago(c.checkedAt)}` : ""}</span><span class="source-actions">${configure}${actions}</span></div></article>`;
+  const detail = component ? `<span class="source-package mono" title="\u4E0B\u8F7D\u5230\u672C\u673A\u7684\u7EC4\u4EF6">${esc6(component.package)} ${esc6(component.installedVersion ?? component.version)}</span>` : "";
+  return `<article class="source-card"><div class="card-top"><span class="source-logo ${esc6(id)}">${sourceLogos[id] ?? "G"}</span><span class="card-status ${status}">${working || loading ? '<span class="spinner"></span>' : '<span class="status-dot"></span>'}${now.label}</span></div><h3>${esc6(sourceTitles[id] ?? id)}</h3><p>${esc6(description)}</p>${now.key === "component" || now.key === "error" ? `<p class="source-hint">${esc6(component?.signIn ?? "")}</p>` : ""}${detail}${component?.status === "error" && component.error ? `<div class="error-box">${esc6(component.error)}</div>` : ""}${now.key === "error" && (loginProblem(c)?.message ?? c?.error) ? `<div class="error-box">${esc6(loginProblem(c)?.message ?? c.error)}</div>` : ""}${jobHtml(component?.job)}<div class="card-foot"><span><b>${count2 ?? "\u2014"}</b> \u4E2A\u53EF\u7528\u6A21\u578B${c?.checkedAt ? ` \xB7 ${ago(c.checkedAt)}` : ""}</span><span class="source-actions">${configure}${actions}</span></div></article>`;
 }
 function onboardingHtml(snap) {
   const envs = new Map((snap.environments ?? []).map((e) => [e.id, e]));
@@ -18902,7 +19145,7 @@ function onboardingHtml(snap) {
 }
 
 // app/ui/questions.js
-var esc6 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+var esc7 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 var questionOptions = (q2) => Array.isArray(q2?.options) ? q2.options : [];
 function structuredQuestions(data) {
   const qs = Array.isArray(data?.questions) ? data.questions : null;
@@ -18915,16 +19158,16 @@ function questionFormHtml(qs) {
     const options = questionOptions(q2);
     const other = !options.length ? "\u4F60\u7684\u56DE\u7B54" : q2.multiSelect ? "\u53E6\u5916\u8865\u5145\uFF08\u53EF\u9009\uFF09" : "\u5176\u4ED6\u7B54\u6848\uFF08\u586B\u5199\u540E\u4EE3\u66FF\u4E0A\u9762\u7684\u9009\u9879\uFF09";
     const input = q2.allowCustom === false ? "" : `<input class="q-other" type="${q2.secret === true ? "password" : "text"}" data-q-other="${i2}" placeholder="${other}" maxlength="2000" autocomplete="off">`;
-    const detail = typeof q2.detail === "string" && q2.detail.trim() ? `<p class="q-detail">${esc6(q2.detail)}</p>` : "";
-    const picks = options.map((o, j2) => `<label class="q-option"><input type="${q2.multiSelect ? "checkbox" : "radio"}" name="q${i2}" value="${j2}"><span class="q-option-text"><b>${esc6(o.label)}</b>${o.description ? `<span class="muted">${esc6(o.description)}</span>` : ""}</span></label>`).join("");
-    return `<fieldset class="q-field"><legend>${q2.header ? `<span class="q-tag">${esc6(q2.header)}</span>` : ""}<span class="q-text">${esc6(q2.question)}</span>${q2.multiSelect && options.length ? '<span class="muted">\u53EF\u591A\u9009</span>' : ""}</legend>${detail}${picks}${input}</fieldset>`;
+    const detail = typeof q2.detail === "string" && q2.detail.trim() ? `<p class="q-detail">${esc7(q2.detail)}</p>` : "";
+    const picks = options.map((o, j2) => `<label class="q-option"><input type="${q2.multiSelect ? "checkbox" : "radio"}" name="q${i2}" value="${j2}"><span class="q-option-text"><b>${esc7(o.label)}</b>${o.description ? `<span class="muted">${esc7(o.description)}</span>` : ""}</span></label>`).join("");
+    return `<fieldset class="q-field"><legend>${q2.header ? `<span class="q-tag">${esc7(q2.header)}</span>` : ""}<span class="q-text">${esc7(q2.question)}</span>${q2.multiSelect && options.length ? '<span class="muted">\u53EF\u591A\u9009</span>' : ""}</legend>${detail}${picks}${input}</fieldset>`;
   }).join("")}</div>`;
 }
 function buildAnswers(qs, read) {
   const answers = {}, items = [];
   qs.forEach((q2, i2) => {
     const options = questionOptions(q2), { picked = [], other: typed = "" } = read(i2) ?? {};
-    let labels2 = [...new Set(picked)].map((j2) => options[j2]?.label).filter((label) => typeof label === "string");
+    let labels2 = [...new Set(picked)].map((j2) => options[j2]?.label).filter((label2) => typeof label2 === "string");
     if (!q2.multiSelect) labels2 = labels2.slice(0, 1);
     const other = q2.allowCustom === false ? "" : String(typed ?? "").trim();
     const selected2 = q2.multiSelect || !other ? labels2 : [], chosen = [...selected2, ...other ? [other] : []];
@@ -18987,6 +19230,7 @@ var tools = {
   kimi: { ...common, ReadFile: "read", WriteFile: "write", StrReplaceFile: "edit", Shell: "cmd", SetTodoList: "plan" },
   codex: { apply_patch: "edit", update_plan: "plan" },
   opencode: { read: "read", grep: "search", glob: "search", edit: "edit", write: "write", shell: "cmd", bash: "cmd", todowrite: "plan" },
+  zcode: { ...common, Bash: "cmd" },
   pi: { read: "read", grep: "search", find: "search", edit: "edit", write: "write", bash: "cmd" },
   dsh: { read: "read", grep: "search", glob: "search", edit: "edit", write: "write", pwsh: "cmd", todo: "plan", todo_write: "plan", todowrite: "plan" }
 };
@@ -18999,7 +19243,7 @@ var DEFAULT_STARTUP_PREFERENCES = Object.freeze({
   refreshCatalogOnStart: Object.freeze({ qoder: false, workbuddy: false, antigravity: false, opencode: false, openai: false, services: false }),
   checkEnvironmentsOnStart: false,
   backgroundUpdateChecks: Object.freeze({ app: true, environments: true }),
-  keepWarmRuntimes: Object.freeze({ dsh: false, claude: false, codex: false, kimi: false, opencode: false, pi: false }),
+  keepWarmRuntimes: Object.freeze({ dsh: false, claude: false, codex: false, kimi: false, opencode: false, pi: false, zcode: false }),
   keepWarmWorkers: Object.freeze({ qoder: false, workbuddy: false }),
   prewarmSources: Object.freeze({ qoder: false, workbuddy: false })
 });
@@ -19010,7 +19254,7 @@ var STARTUP_PRESETS = Object.freeze({
     refreshCatalogOnStart: Object.freeze({ qoder: false, workbuddy: false, antigravity: false, opencode: false, openai: false, services: false }),
     checkEnvironmentsOnStart: false,
     backgroundUpdateChecks: Object.freeze({ app: true, environments: true }),
-    keepWarmRuntimes: Object.freeze({ dsh: true, claude: true, codex: true, kimi: true, opencode: true, pi: true }),
+    keepWarmRuntimes: Object.freeze({ dsh: true, claude: true, codex: true, kimi: true, opencode: true, pi: true, zcode: true }),
     keepWarmWorkers: Object.freeze({ qoder: true, workbuddy: true }),
     prewarmSources: Object.freeze({ qoder: false, workbuddy: false })
   }),
@@ -19019,7 +19263,7 @@ var STARTUP_PRESETS = Object.freeze({
     refreshCatalogOnStart: Object.freeze({ qoder: true, workbuddy: true, antigravity: true, opencode: true, openai: true, services: true }),
     checkEnvironmentsOnStart: true,
     backgroundUpdateChecks: Object.freeze({ app: true, environments: true }),
-    keepWarmRuntimes: Object.freeze({ dsh: true, claude: true, codex: true, kimi: true, opencode: true, pi: true }),
+    keepWarmRuntimes: Object.freeze({ dsh: true, claude: true, codex: true, kimi: true, opencode: true, pi: true, zcode: true }),
     keepWarmWorkers: Object.freeze({ qoder: true, workbuddy: true }),
     prewarmSources: Object.freeze({ qoder: true, workbuddy: true })
   })
@@ -19051,6 +19295,7 @@ function normalizeStartupPreferences(value) {
       claude: bool(runtimes.claude, DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.claude),
       codex: bool(runtimes.codex, DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.codex),
       opencode: bool(runtimes.opencode, DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.opencode),
+      zcode: bool(runtimes.zcode, DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.zcode),
       pi: bool(runtimes.pi, DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.pi),
       kimi: bool(runtimes.kimi, DEFAULT_STARTUP_PREFERENCES.keepWarmRuntimes.kimi)
     },
@@ -19067,14 +19312,14 @@ function normalizeStartupPreferences(value) {
 var GROUPS = {
   refreshCatalogOnStart: ["qoder", "workbuddy", "antigravity", "opencode", "openai", "services"],
   backgroundUpdateChecks: ["app", "environments"],
-  keepWarmRuntimes: ["dsh", "claude", "codex", "kimi", "opencode", "pi"],
+  keepWarmRuntimes: ["dsh", "claude", "codex", "kimi", "opencode", "pi", "zcode"],
   keepWarmWorkers: ["qoder", "workbuddy"],
   prewarmSources: ["qoder", "workbuddy"]
 };
 var TOP_KEYS = /* @__PURE__ */ new Set(["preset", "requestEconomy", "checkEnvironmentsOnStart", ...Object.keys(GROUPS)]);
 
 // app/ui/startup.js
-var esc7 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+var esc8 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 var PRESETS = [
   { id: "cold", title: "\u6309\u9700\u51B7\u542F\u52A8", badge: "\u9ED8\u8BA4\u63A8\u8350", desc: "\u6253\u5F00\u6700\u5FEB\u3001\u5360\u7528\u6700\u4F4E\u3002\u9664\u5F00\u673A\u81EA\u542F\u7684\u4E24\u4E2A\u5BF9\u5916\u6A21\u578B\u670D\u52A1\u5916\uFF0C\u5176\u4F59\u7EC4\u4EF6\u7528\u5230\u65F6\u624D\u542F\u52A8\uFF0C\u7A7A\u95F2 5\uFF5E10 \u5206\u949F\u540E\u81EA\u52A8\u91CA\u653E\u3002" },
   { id: "balanced", title: "\u5E73\u8861\u6A21\u5F0F", badge: null, desc: "\u6253\u5F00\u65F6\u540C\u6837\u4E0D\u5237\u65B0\u76EE\u5F55\u3001\u4E0D\u626B\u63CF\u73AF\u5883\uFF1B\u7528\u8FC7\u7684\u8FD0\u884C\u73AF\u5883\u4FDD\u7559\u7EA6 10 \u5206\u949F\uFF0C\u5185\u7F6E\u7F51\u5173\u4E00\u76F4\u5E38\u9A7B\uFF0C\u9002\u5408\u4E00\u6574\u5929\u65AD\u65AD\u7EED\u7EED\u5730\u5BF9\u8BDD\u3002" },
@@ -19104,6 +19349,7 @@ var SECTIONS = [
       { path: "keepWarmRuntimes.claude", title: "Claude Code \u4F1A\u8BDD\u8FDB\u7A0B\u5E38\u9A7B", desc: "\u5173\u95ED\u65F6\u7A7A\u95F2\u7EA6 5 \u5206\u949F\u540E\u9000\u51FA Claude Code \u8FDB\u7A0B\uFF0C\u4E0B\u6B21\u53D1\u6D88\u606F\u81EA\u52A8\u6062\u590D\u539F\u4F1A\u8BDD\u3002" },
       { path: "keepWarmRuntimes.codex", title: "Codex\uFF08\u7B2C\u4E09\u65B9\u6A21\u578B\uFF09\u670D\u52A1\u5E38\u9A7B", desc: "\u5173\u95ED\u65F6\u7A7A\u95F2\u7EA6 5 \u5206\u949F\u540E\u9000\u51FA Codex app-server \u8FDB\u7A0B\uFF1B\u539F\u751F Codex \u672C\u6765\u5C31\u662F\u6BCF\u8F6E\u5355\u72EC\u542F\u52A8\u3002" },
       { path: "keepWarmRuntimes.opencode", title: "OpenCode ACP \u8FDB\u7A0B\u5E38\u9A7B", desc: "\u4FDD\u7559\u7A7A\u95F2\u7684 OpenCode \u4F1A\u8BDD\u8FDB\u7A0B\uFF0C\u51CF\u5C11\u4E0B\u4E00\u8F6E\u7684\u542F\u52A8\u65F6\u95F4\u3002" },
+      { path: "keepWarmRuntimes.zcode", title: "ZCode \u8FDB\u7A0B\u5E38\u9A7B", desc: "\u4FDD\u7559\u7A7A\u95F2\u7684 ZCode \u4F1A\u8BDD\u8FDB\u7A0B\uFF0C\u51CF\u5C11\u4E0B\u4E00\u8F6E\u7684\u542F\u52A8\u65F6\u95F4\u3002" },
       { path: "keepWarmRuntimes.pi", title: "Pi RPC \u8FDB\u7A0B\u5E38\u9A7B", desc: "\u4FDD\u7559\u7A7A\u95F2\u7684 Pi \u4F1A\u8BDD\u8FDB\u7A0B\uFF0C\u51CF\u5C11\u4E0B\u4E00\u8F6E\u7684\u542F\u52A8\u65F6\u95F4\u3002" },
       { path: "keepWarmRuntimes.kimi", title: "Kimi Code ACP \u8FDB\u7A0B\u5E38\u9A7B", desc: "\u5173\u95ED\u65F6\u7A7A\u95F2\u7EA6 5 \u5206\u949F\u540E\u9000\u51FA Kimi ACP \u8FDB\u7A0B\uFF0C\u4E0B\u6B21\u53D1\u6D88\u606F\u81EA\u52A8\u6062\u590D\u539F\u4F1A\u8BDD\u3002" }
     ],
@@ -19169,12 +19415,12 @@ function requestEconomySectionHtml(rawEconomy) {
   const eco = { ...ECONOMY_DEFAULTS, ...rawEconomy };
   const rows = ECONOMY_TOGGLES.map((item) => {
     const checked = eco[item.key] === true;
-    return `<label class="startup-row"><span class="startup-row-text"><b>${esc7(item.title)}</b><small>${esc7(item.desc)}</small></span><span class="startup-switch"><input type="checkbox" data-startup-toggle="requestEconomy.${esc7(item.key)}" ${checked ? "checked" : ""}><span class="startup-slider" aria-hidden="true"></span></span></label>`;
+    return `<label class="startup-row"><span class="startup-row-text"><b>${esc8(item.title)}</b><small>${esc8(item.desc)}</small></span><span class="startup-switch"><input type="checkbox" data-startup-toggle="requestEconomy.${esc8(item.key)}" ${checked ? "checked" : ""}><span class="startup-slider" aria-hidden="true"></span></span></label>`;
   }).join("");
   const disabled = !eco.truncate;
   const nums = ECONOMY_NUMBERS.map((item) => {
     const value = Number.isSafeInteger(eco[item.key]) ? eco[item.key] : item.fallback;
-    return `<label class="economy-num-field${disabled ? " disabled" : ""}"><span>${esc7(item.label)}</span><span class="economy-num-input"><input type="number" min="0" step="1000" data-economy-number="${esc7(item.key)}" value="${esc7(value)}" ${disabled ? "disabled" : ""}><small>${esc7(item.unit)}</small></span></label>`;
+    return `<label class="economy-num-field${disabled ? " disabled" : ""}"><span>${esc8(item.label)}</span><span class="economy-num-input"><input type="number" min="0" step="1000" data-economy-number="${esc8(item.key)}" value="${esc8(value)}" ${disabled ? "disabled" : ""}><small>${esc8(item.unit)}</small></span></label>`;
   }).join("");
   return `<section class="startup-group">
     <div class="startup-group-head"><h2>\u8BF7\u6C42\u4F18\u5316</h2><p>\u51CF\u5C11\u4E0D\u5FC5\u8981\u7684\u5F80\u8FD4\u4E0E\u4E0A\u4E0B\u6587\u81A8\u80C0\uFF1B\u6539\u52A8\u7ACB\u5373\u4FDD\u5B58\u5E76\u4F5C\u7528\u4E8E\u540E\u7EED\u8BF7\u6C42\u3002</p></div>
@@ -19187,17 +19433,17 @@ function startupSectionsHtml(rawPrefs) {
   const presetCards = PRESETS.map((row) => {
     const active = preset === row.id;
     return `<button class="startup-preset${active ? " active" : ""}" data-startup-preset="${row.id}" aria-pressed="${active}">
-      <span class="sp-head"><b>${esc7(row.title)}</b>${row.badge ? `<span class="sp-badge">${esc7(row.badge)}</span>` : ""}${active ? `<span class="sp-check">${icon("check")}</span>` : ""}</span>
-      <span class="sp-desc">${esc7(row.desc)}</span>
+      <span class="sp-head"><b>${esc8(row.title)}</b>${row.badge ? `<span class="sp-badge">${esc8(row.badge)}</span>` : ""}${active ? `<span class="sp-check">${icon("check")}</span>` : ""}</span>
+      <span class="sp-desc">${esc8(row.desc)}</span>
     </button>`;
   }).join("");
   const groups = SECTIONS.map((section) => `<section class="startup-group">
-    <div class="startup-group-head"><h2>${esc7(section.title)}</h2><p>${esc7(section.desc)}</p></div>
+    <div class="startup-group-head"><h2>${esc8(section.title)}</h2><p>${esc8(section.desc)}</p></div>
     <div class="startup-list">${section.items.map((item) => {
     const checked = readPath(prefs, item.path);
-    return `<label class="startup-row"><span class="startup-row-text"><b>${esc7(item.title)}</b><small>${esc7(item.desc)}</small></span><span class="startup-switch"><input type="checkbox" data-startup-toggle="${esc7(item.path)}" ${checked ? "checked" : ""}><span class="startup-slider" aria-hidden="true"></span></span></label>`;
+    return `<label class="startup-row"><span class="startup-row-text"><b>${esc8(item.title)}</b><small>${esc8(item.desc)}</small></span><span class="startup-switch"><input type="checkbox" data-startup-toggle="${esc8(item.path)}" ${checked ? "checked" : ""}><span class="startup-slider" aria-hidden="true"></span></span></label>`;
   }).join("")}</div>
-    ${section.note ? `<div class="startup-note">${icon("info")}<span>${esc7(section.note)}</span></div>` : ""}
+    ${section.note ? `<div class="startup-note">${icon("info")}<span>${esc8(section.note)}</span></div>` : ""}
   </section>`).join("");
   return `<div class="startup-presets-head"><h2>\u9884\u8BBE\u6A21\u5F0F</h2>${preset ? "" : '<span class="startup-custom-tag">\u81EA\u5B9A\u4E49\u7EC4\u5408</span>'}</div>
     <div class="startup-presets">${presetCards}</div>${groups}${requestEconomySectionHtml(prefs.requestEconomy)}`;
@@ -19316,8 +19562,8 @@ function actualTitleLines(c) {
   } else if (recon === "unavailable") {
     lines.push(`\u5B9E\u6263\uFF1A\u6682\u4E0D\u53EF\u7528${reasonText ? `\uFF08${reasonText}\uFF09` : ""}`);
   } else if (recon === "not_applicable") {
-    const label = c?.basis === "reported" ? "\u4E0A\u6E38\u5B9E\u62A5" : c?.basis === "free" ? "\u660E\u786E\u514D\u8D39" : reasonText || "\u8BE5\u6765\u6E90\u4E0D\u652F\u6301\u4F1A\u8BDD\u4F59\u989D\u5BF9\u8D26";
-    lines.push(`\u5B9E\u6263\uFF1A\u4E0D\u9002\u7528\uFF08${label}\uFF09`);
+    const label2 = c?.basis === "reported" ? "\u4E0A\u6E38\u5B9E\u62A5" : c?.basis === "free" ? "\u660E\u786E\u514D\u8D39" : reasonText || "\u8BE5\u6765\u6E90\u4E0D\u652F\u6301\u4F1A\u8BDD\u4F59\u989D\u5BF9\u8D26";
+    lines.push(`\u5B9E\u6263\uFF1A\u4E0D\u9002\u7528\uFF08${label2}\uFF09`);
   } else {
     if (isNonNeg(actual)) lines.push(`\u5B9E\u6263\uFF1A${formatCredits(actual)} \u79EF\u5206`);
     else lines.push(`\u5B9E\u6263\uFF1A\u6682\u4E0D\u53EF\u7528${reasonText ? `\uFF08${reasonText}\uFF09` : ""}`);
@@ -19484,12 +19730,12 @@ function formatPreflightLine(preflight) {
   if (isUncalibrated(est)) estTags.push("\u672A\u6821\u51C6");
   if (est?.status === "ok" && isNonNeg(est.lowCredits) && isNonNeg(est.highCredits)) {
     const low = formatCredits(est.lowCredits), high = formatCredits(est.highCredits);
-    const range = low === high ? low : `${low}\u2013${high}`;
+    const range2 = low === high ? low : `${low}\u2013${high}`;
     const samples = isPos(est.samples) ? Math.round(est.samples) : null;
     const basis = est.basis === "tier" ? "\u540C\u4EF7\u4F4D" : "\u540C\u6A21\u578B\u540C\u73AF\u5883";
     const inner2 = [...samples != null ? [`${basis} ${samples} \u8F6E`] : [], ...estTags].join(" \xB7 ");
     const note = inner2 ? `\uFF08${inner2}\uFF09` : "";
-    parts.push(`\u9884\u8BA1\u6BCF\u8F6E ${range} \u79EF\u5206${note}`);
+    parts.push(`\u9884\u8BA1\u6BCF\u8F6E ${range2} \u79EF\u5206${note}`);
   } else if (est?.status === "no_data") {
     parts.push(isUncalibrated(est) ? "\u6682\u65E0\u5386\u53F2\u53EF\u9884\u4F30\uFF08\u5355\u4EF7\u672A\u6821\u51C6\uFF09" : "\u6682\u65E0\u5386\u53F2\u53EF\u9884\u4F30");
   }
@@ -19803,13 +20049,13 @@ function effErrorMessage(error, context = "") {
 }
 
 // app/ui/app.js
-var $2 = (selector) => document.querySelector(selector);
-var esc8 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+var $3 = (selector) => document.querySelector(selector);
+var esc9 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 var labels = { idle: "\u51C6\u5907\u5C31\u7EEA", starting: "\u6B63\u5728\u8FDE\u63A5", running: "\u8FD0\u884C\u4E2D", waiting: "\u7B49\u5F85\u6388\u6743", completed: "\u5DF2\u5B8C\u6210", failed: "\u8FD0\u884C\u5931\u8D25", interrupted: "\u5DF2\u4E2D\u65AD", paused: "\u5DF2\u6682\u505C" };
 var sourceNames = { qoder: "Qoder CN", workbuddy: "WorkBuddy", opencode: "OpenCode", openai: "OpenAI \u517C\u5BB9 API", antigravity: "Antigravity \xB7 Gemini" };
-var tiles2 = { dsh: "DS", kimi: "Ki", codex: "Cx", antigravity: "AG", claude: "CC", opencode: "OC", pi: "Pi" };
-var gatewayOnly = (runtimeId) => runtimeId === "dsh" || runtimeId === "claude" || runtimeId === "opencode" || runtimeId === "pi";
-var hasNativeUi = (runtimeId) => runtimeId !== "claude" && !["opencode", "pi"].includes(runtimeId);
+var tiles2 = { dsh: "DS", kimi: "Ki", codex: "Cx", antigravity: "AG", claude: "CC", opencode: "OC", pi: "Pi", zcode: "ZC" };
+var gatewayOnly = (runtimeId) => runtimeId === "dsh" || runtimeId === "claude" || runtimeId === "opencode" || runtimeId === "pi" || runtimeId === "zcode";
+var hasNativeUi = (runtimeId) => runtimeId !== "claude" && !["opencode", "pi", "zcode"].includes(runtimeId);
 var choiceLabels = { approve: "\u5141\u8BB8\u8FD9\u6B21", "approve-session": "\u672C\u4F1A\u8BDD\u59CB\u7EC8\u5141\u8BB8", reject: "\u62D2\u7EDD", "reject-session": "\u672C\u4F1A\u8BDD\u59CB\u7EC8\u62D2\u7EDD" };
 var resolvedLabels = { approve: "\u5DF2\u5141\u8BB8", "approve-session": "\u5DF2\u5141\u8BB8\uFF08\u672C\u4F1A\u8BDD\uFF09", reject: "\u5DF2\u62D2\u7EDD", "reject-session": "\u5DF2\u62D2\u7EDD\uFF08\u672C\u4F1A\u8BDD\uFF09", expired: "\u5DF2\u8FC7\u671F" };
 var busyStates = ["running", "starting", "waiting"];
@@ -19940,10 +20186,10 @@ async function call(method, args = {}) {
 }
 function toast(text3, option = false) {
   clearTimeout(toastTimer);
-  const el = $2("#toast");
+  const el = $3("#toast");
   const opts = typeof option === "object" && option ? option : { error: option === true };
   const error = opts.error === true, warn = opts.warn === true;
-  el.innerHTML = `${icon(error || warn ? "alert" : "check")}<span>${esc8(text3)}</span>`;
+  el.innerHTML = `${icon(error || warn ? "alert" : "check")}<span>${esc9(text3)}</span>`;
   el.className = `toast${error ? " error" : warn ? " warn" : ""}`;
   const duration = Number.isFinite(opts.duration) ? opts.duration : error ? 7e3 : Math.max(3600, text3.length * 110);
   toastTimer = setTimeout(() => el.classList.add("hidden"), duration);
@@ -19956,7 +20202,7 @@ async function action(fn) {
   }
 }
 function bind(selector, event, fn) {
-  const el = $2(selector);
+  const el = $3(selector);
   if (el) el.addEventListener(event, fn);
 }
 var fragment = (html2) => {
@@ -20045,7 +20291,7 @@ var pretty = (data) => {
 };
 var clip2 = (text3, max = 2e4) => text3.length > max ? `${text3.slice(0, max)}
 \u2026 \u5DF2\u622A\u65AD ${(text3.length - max).toLocaleString()} \u5B57\u7B26` : text3;
-var tile2 = (r) => `<span class="rt-tile rt-${esc8(r?.id ?? "none")}">${esc8(tiles2[r?.id] ?? "?")}</span>`;
+var tile2 = (r) => `<span class="rt-tile rt-${esc9(r?.id ?? "none")}">${esc9(tiles2[r?.id] ?? "?")}</span>`;
 var effortName = (e) => e === "none" ? "\u5173\u95ED" : e;
 function ago2(date) {
   const s = (Date.now() - Date.parse(date)) / 1e3;
@@ -20155,8 +20401,8 @@ function selectRuntime(runtimeId, { browseFree = false } = {}) {
 }
 function modelLabel(selection, model) {
   if (!selection?.modelKey) return '<span class="ml-name">\u9009\u62E9\u6A21\u578B</span>';
-  if (selection.modelKey === "native") return `<span class="ml-name">\u539F\u751F\u6A21\u578B</span><span class="ml-meta">${esc8(selection.nativeModel || "\u5F53\u524D\u9ED8\u8BA4")}${selection.reasoning ? ` \xB7 ${esc8(effortName(selection.reasoning))}` : ""}</span>`;
-  if (!model) return `<span class="ml-name">${esc8(selection.modelKey.split(":").slice(1).join(":"))}</span><span class="ml-meta">\u76EE\u5F55\u4E2D\u4E0D\u53EF\u7528</span>`;
+  if (selection.modelKey === "native") return `<span class="ml-name">\u539F\u751F\u6A21\u578B</span><span class="ml-meta">${esc9(selection.nativeModel || "\u5F53\u524D\u9ED8\u8BA4")}${selection.reasoning ? ` \xB7 ${esc9(effortName(selection.reasoning))}` : ""}</span>`;
+  if (!model) return `<span class="ml-name">${esc9(selection.modelKey.split(":").slice(1).join(":"))}</span><span class="ml-meta">\u76EE\u5F55\u4E2D\u4E0D\u53EF\u7528</span>`;
   const parts = [];
   if (model.source !== "antigravity") {
     parts.push(selection.reasoning ? effortName(selection.reasoning) : "\u9ED8\u8BA4\u601D\u8003");
@@ -20164,7 +20410,7 @@ function modelLabel(selection, model) {
     if (ctx) parts.push(compact(ctx));
     if (selection.contextBudget) parts.push(`\u9884\u7B97 ${compact(selection.contextBudget)}`);
   } else parts.push("\u539F\u751F\u6267\u884C");
-  return `<span class="ml-name">${esc8(sourceName(model))}</span><span class="ml-meta">${esc8(parts.join(" \xB7 "))}</span>`;
+  return `<span class="ml-name">${esc9(sourceName(model))}</span><span class="ml-meta">${esc9(parts.join(" \xB7 "))}</span>`;
 }
 function modelTitle(selection, model, locked) {
   const lead = locked ? "\u67E5\u770B\u6216\u8C03\u6574\u6B64\u4F1A\u8BDD\u7684\u53C2\u6570" : "\u9009\u62E9\u6A21\u578B\u3001\u601D\u8003\u5F3A\u5EA6\u4E0E\u4E0A\u4E0B\u6587\u7A97\u53E3";
@@ -20200,7 +20446,7 @@ function applyTheme() {
   document.documentElement.dataset.theme = dark ? "dark" : "light";
 }
 function applyLayout() {
-  const app = $2("#app");
+  const app = $3("#app");
   app.classList.toggle("left-collapsed", !ui.left);
   app.classList.toggle("right-collapsed", !ui.right);
   const room = innerWidth - (ui.left ? 272 : 0) - 520;
@@ -20226,7 +20472,7 @@ async function snapshot() {
   applyTheme();
 }
 function renderSidebarFrame() {
-  $2("#sidebar").innerHTML = `<div class="sidebar-top"><div class="brand">${logo(22)}<span>Bridge<b>++</b></span></div><button class="icon-btn" id="collapse-left" title="\u6536\u8D77\u4FA7\u680F (Ctrl+B)">${icon("panelLeft")}</button></div>
+  $3("#sidebar").innerHTML = `<div class="sidebar-top"><div class="brand">${logo(22)}<span>Bridge<b>++</b></span></div><button class="icon-btn" id="collapse-left" title="\u6536\u8D77\u4FA7\u680F (Ctrl+B)">${icon("panelLeft")}</button></div>
     <button class="new-session" id="new-session"><span class="ns-icon">${icon("plus")}</span><span>\u65B0\u5EFA\u4F1A\u8BDD</span><kbd>Ctrl N</kbd></button>
     <label class="sidebar-search">${icon("search")}<input id="session-search" placeholder="\u641C\u7D22\u4F1A\u8BDD" autocomplete="off" spellcheck="false"></label>
     <div id="select-bar"></div>
@@ -20240,16 +20486,16 @@ function renderSidebarFrame() {
   });
 }
 function sessionRow(s) {
-  return `<button class="session-row${s.id === state.sessionId ? " active" : ""}${selected.has(s.id) ? " selected" : ""}" data-session="${s.id}" aria-selected="${selected.has(s.id)}" title="${esc8(s.title)}${s.lastFailure?.message ? `
-\u4E0A\u4E00\u8F6E\u4E2D\u65AD\uFF1A${esc8(s.lastFailure.message)}` : ""}">
-    <span class="dot ${esc8(s.status)}"></span><span class="session-title">${esc8(s.title)}</span>${rateAlertSessions.has(s.id) ? '<span class="rate-alert-dot" title="\u79EF\u5206\u6D88\u8017\u8F83\u5FEB" aria-label="\u79EF\u5206\u6D88\u8017\u8F83\u5FEB"></span>' : ""}
-    <span class="session-meta">${esc8(runtime(s.runtimeId)?.short ?? s.runtimeId)} \xB7 ${busy(s) ? `<span class="session-activity" data-activity="${s.id}">${esc8(activityOf(s).short)}</span>` : ago2(s.updatedAt)}</span>
+  return `<button class="session-row${s.id === state.sessionId ? " active" : ""}${selected.has(s.id) ? " selected" : ""}" data-session="${s.id}" aria-selected="${selected.has(s.id)}" title="${esc9(s.title)}${s.lastFailure?.message ? `
+\u4E0A\u4E00\u8F6E\u4E2D\u65AD\uFF1A${esc9(s.lastFailure.message)}` : ""}">
+    <span class="dot ${esc9(s.status)}"></span><span class="session-title">${esc9(s.title)}</span>${rateAlertSessions.has(s.id) ? '<span class="rate-alert-dot" title="\u79EF\u5206\u6D88\u8017\u8F83\u5FEB" aria-label="\u79EF\u5206\u6D88\u8017\u8F83\u5FEB"></span>' : ""}
+    <span class="session-meta">${esc9(runtime(s.runtimeId)?.short ?? s.runtimeId)} \xB7 ${busy(s) ? `<span class="session-activity" data-activity="${s.id}">${esc9(activityOf(s).short)}</span>` : ago2(s.updatedAt)}</span>
     <span class="row-action" data-archive="${s.id}" title="\u5F52\u6863">${icon("archive")}</span></button>`;
 }
 function renderFolders() {
-  const snap = state.snapshot, query = state.sessionSearch.trim().toLowerCase(), el = $2("#folders");
+  const snap = state.snapshot, query = state.sessionSearch.trim().toLowerCase(), el = $3("#folders");
   if (!snap || !el) return;
-  $2("#app-version").textContent = `v${snap.app.version}`;
+  $3("#app-version").textContent = `v${snap.app.version}`;
   renderUpdateSlot();
   for (const id of selected) if (!snap.sessions.some((s) => s.id === id && !s.archived)) selected.delete(id);
   renderSelectBar();
@@ -20261,7 +20507,7 @@ function renderFolders() {
     const limit = showAll.has(p.id) || query ? recent.length : 12, open2 = olderOpen.has(p.id);
     const olderHtml = older.length ? `<button class="older-toggle${open2 ? " open" : ""}" data-older="${p.id}" title="${open2 ? "\u6536\u8D77" : "\u5C55\u5F00"}\uFF1B\u53F3\u952E\u53EF\u6574\u7EC4\u5F52\u6863\u6216\u5220\u9664">${icon("chevronDown", "chev")}<span>7 \u5929\u524D\u7684 ${older.length} \u4E2A\u4F1A\u8BDD</span></button>${open2 ? older.map(sessionRow).join("") : ""}` : "";
     return `<div class="folder${collapsed ? " collapsed" : ""}${p.id === state.projectId ? " current" : ""}">
-        <div class="folder-head" data-folder="${p.id}" title="${esc8(p.path)}">${icon("chevronDown", "chev")}${icon("folder", "folder-icon")}<span class="folder-name">${esc8(p.name)}</span>${live ? `<span class="live-count" title="${live} \u4E2A\u4F1A\u8BDD\u6B63\u5728\u8FD0\u884C">${live}</span>` : ""}
+        <div class="folder-head" data-folder="${p.id}" title="${esc9(p.path)}">${icon("chevronDown", "chev")}${icon("folder", "folder-icon")}<span class="folder-name">${esc9(p.name)}</span>${live ? `<span class="live-count" title="${live} \u4E2A\u4F1A\u8BDD\u6B63\u5728\u8FD0\u884C">${live}</span>` : ""}
           <span class="folder-actions"><button class="icon-btn xs" data-new-in="${p.id}" title="\u5728\u6B64\u6587\u4EF6\u5939\u65B0\u5EFA\u4F1A\u8BDD">${icon("plus")}</button><button class="icon-btn xs" data-reveal="${p.id}" title="\u5728\u8D44\u6E90\u7BA1\u7406\u5668\u4E2D\u6253\u5F00">${icon("external")}</button></span></div>
         <div class="folder-sessions">${rows.length ? recent.slice(0, limit).map(sessionRow).join("") + (recent.length > limit ? `<button class="show-more" data-show-all="${p.id}">\u663E\u793A\u5168\u90E8 ${recent.length} \u4E2A\u4F1A\u8BDD</button>` : "") + olderHtml : '<div class="folder-empty">\u8FD8\u6CA1\u6709\u4F1A\u8BDD</div>'}</div></div>`;
   }).join("") || '<div class="folders-empty"><p>\u6CA1\u6709\u5339\u914D\u7684\u4F1A\u8BDD</p></div>';
@@ -20270,7 +20516,7 @@ function renderFolders() {
   patchHtml(el, html2);
 }
 function renderSelectBar() {
-  const el = $2("#select-bar");
+  const el = $3("#select-bar");
   if (!el) return;
   const html2 = selected.size ? `<div class="select-bar"><span class="sb-count" title="Ctrl \u70B9\u9009\u589E\u51CF\uFF0CShift \u8FDE\u9009\uFF0CEsc \u53D6\u6D88">\u5DF2\u9009 ${selected.size} \u4E2A\u4F1A\u8BDD</span><button class="btn sm" data-bulk="archive">\u5F52\u6863</button><button class="btn sm danger" data-bulk="delete">\u5220\u9664\u2026</button><button class="icon-btn sm" data-bulk="clear" title="\u53D6\u6D88\u9009\u62E9 (Esc)">${icon("close")}</button></div>` : "";
   if (el.innerHTML !== html2) el.innerHTML = html2;
@@ -20304,7 +20550,7 @@ function confirmDelete(ids) {
     toast(list.length ? "\u8FD0\u884C\u4E2D\u7684\u4F1A\u8BDD\u4E0D\u80FD\u5220\u9664\uFF0C\u8BF7\u5148\u505C\u6B62" : "\u6CA1\u6709\u53EF\u5220\u9664\u7684\u4F1A\u8BDD", true);
     return;
   }
-  const names = ok.slice(0, 6).map((s) => `<li>${esc8(s.title)}</li>`).join("") + (ok.length > 6 ? `<li class="more">\u2026\u7B49 ${ok.length} \u4E2A</li>` : "");
+  const names = ok.slice(0, 6).map((s) => `<li>${esc9(s.title)}</li>`).join("") + (ok.length > 6 ? `<li class="more">\u2026\u7B49 ${ok.length} \u4E2A</li>` : "");
   const native = ok.some((s) => s.runtimeId === "antigravity" || s.selection?.modelKey === "native");
   modal(
     ok.length === 1 ? "\u5220\u9664\u4F1A\u8BDD" : `\u5220\u9664 ${ok.length} \u4E2A\u4F1A\u8BDD`,
@@ -20374,11 +20620,11 @@ function archiveSessions(ids) {
 function renderTopbar() {
   const s = session(), p = project();
   const left = ui.left ? "" : `<button class="icon-btn" id="toggle-left" title="\u5C55\u5F00\u4FA7\u680F (Ctrl+B)">${icon("panelLeft")}</button><span class="topbar-brand">${logo(18)}</span>`;
-  const crumb = p ? `<span class="crumb" title="${esc8(p.path)}">${icon("folder")}${esc8(p.name)}</span>` : "";
-  const title = s ? `<span class="crumb-sep">/</span><button class="title-btn" id="rename-session" title="\u91CD\u547D\u540D\u4F1A\u8BDD">${esc8(s.title)}</button>` : p ? '<span class="crumb-sep">/</span><span class="title-muted">\u65B0\u4F1A\u8BDD</span>' : '<span class="title-muted">Bridge++</span>';
+  const crumb = p ? `<span class="crumb" title="${esc9(p.path)}">${icon("folder")}${esc9(p.name)}</span>` : "";
+  const title = s ? `<span class="crumb-sep">/</span><button class="title-btn" id="rename-session" title="\u91CD\u547D\u540D\u4F1A\u8BDD">${esc9(s.title)}</button>` : p ? '<span class="crumb-sep">/</span><span class="title-muted">\u65B0\u4F1A\u8BDD</span>' : '<span class="title-muted">Bridge++</span>';
   const actions = s ? `${hasNativeUi(s.runtimeId) ? `<button class="ghost-btn" id="native-session" title="\u5728\u539F\u751F\u5B8C\u6574\u754C\u9762\u4E2D\u7EE7\u7EED">${icon("external")}<span>\u539F\u751F\u754C\u9762</span></button>` : ""}<button class="icon-btn" id="session-more" title="\u66F4\u591A">${icon("more")}</button>` : "";
   const right = ui.right ? "" : `<button class="icon-btn" id="toggle-right" title="\u5C55\u5F00\u53F3\u4FA7\u9762\u677F (Ctrl+Alt+B)">${icon("panelRight")}</button>`;
-  $2("#topbar").innerHTML = `<div class="topbar-left">${left}${crumb}${title}${topBalances()}</div><div class="topbar-right">${actions}${right}</div>`;
+  $3("#topbar").innerHTML = `<div class="topbar-left">${left}${crumb}${title}${topBalances()}</div><div class="topbar-right">${actions}${right}</div>`;
 }
 var balanceLoading = /* @__PURE__ */ new Set();
 function topBalances() {
@@ -20394,12 +20640,12 @@ function topBalances() {
     let tip = login ? `${a3.errorDetails.message ?? a3.error}\uFF08\u4F59\u989D\u505C\u5728 ${n}\uFF0C\u662F\u4E0A\u6B21\u8BFB\u53D6\u7684\u7ED3\u679C\uFF09\u3002\u91CD\u65B0\u767B\u5F55\u540E\u70B9\u51FB\u91CD\u65B0\u8BFB\u53D6` : `${sourceNames[source] ?? source} ${a3.unit ?? "\u79EF\u5206"}\u4F59\u989D${a3.fetchedAt ? `\uFF0C${since(a3.fetchedAt)}\u66F4\u65B0` : ""}${a3.error ? `\uFF1B\u4E0A\u6B21\u8BFB\u53D6\u5931\u8D25\uFF1A${a3.error}` : ""}\u3002\u70B9\u51FB\u91CD\u65B0\u8BFB\u53D6`;
     if (meta.extraTip) tip += `
 ${meta.extraTip}`;
-    return `<button class="top-balance${balanceLoading.has(source) ? " loading" : ""}${login ? " login" : meta.stale ? " stale" : ""}" data-balance-refresh="${source}" title="${esc8(tip)}"><span class="tb-name">${source === "qoder" ? "Qoder" : "WorkBuddy"}</span>${login ? "\u9700\u91CD\u65B0\u767B\u5F55" : esc8(n)}</button>`;
+    return `<button class="top-balance${balanceLoading.has(source) ? " loading" : ""}${login ? " login" : meta.stale ? " stale" : ""}" data-balance-refresh="${source}" title="${esc9(tip)}"><span class="tb-name">${source === "qoder" ? "Qoder" : "WorkBuddy"}</span>${login ? "\u9700\u91CD\u65B0\u767B\u5F55" : esc9(n)}</button>`;
   }).filter(Boolean);
   return chips.length ? `<span class="top-balances"><span class="tb-label">\u4F59\u989D</span>${chips.join("")}</span>` : "";
 }
 function renderView() {
-  const s = session(), view = $2("#view");
+  const s = session(), view = $3("#view");
   if (s) {
     view.className = "view chat-view";
     view.innerHTML = '<div class="scroller" id="scroller"><div class="transcript" id="chat"></div></div><div class="composer-dock"><div class="composer-slot"></div></div>';
@@ -20416,12 +20662,19 @@ function autosize(el) {
   el.style.height = "auto";
   el.style.height = `${Math.min(el.scrollHeight, Math.round(innerHeight * 0.4))}px`;
 }
+var refs = sessionReferences({ state, draftKey: () => views.draftKey(state), tile: tile2, age: ago2, call, modal, action, changed: (prompt) => {
+  state.draft = prompt.value;
+  stashDraft();
+  autosize(prompt);
+  syncDraftMark();
+} });
 function mountComposer() {
-  const slot = $2(".composer-slot");
+  const slot = $3(".composer-slot");
   if (!slot) return;
-  slot.innerHTML = `<div class="composer${session() ? "" : " centered"}"><div id="composer-banner"></div><div class="queue-strip" id="queue-strip" hidden></div><div class="composer-box"><div class="slash-menu" id="slash-menu" hidden></div><div class="attach-tray" id="attach-tray" hidden></div><textarea id="prompt" rows="1" aria-label="\u4EFB\u52A1" spellcheck="false"></textarea><div class="composer-row" id="composer-controls"></div><div class="composer-preflight" id="composer-preflight" hidden></div><div class="drop-hint" id="drop-hint" hidden></div></div><div class="composer-footer" id="composer-footer"></div></div>`;
-  const prompt = $2("#prompt");
+  slot.innerHTML = `<div class="composer${session() ? "" : " centered"}"><div id="composer-banner"></div><div class="queue-strip" id="queue-strip" hidden></div><div class="composer-box"><div class="slash-menu" id="slash-menu" hidden></div><div class="slash-menu reference-menu" id="reference-menu" hidden></div><div id="reference-tray" class="reference-tray" hidden></div><div class="attach-tray" id="attach-tray" hidden></div><textarea id="prompt" rows="1" aria-label="\u4EFB\u52A1" spellcheck="false"></textarea><div class="composer-row" id="composer-controls"></div><div class="composer-preflight" id="composer-preflight" hidden></div><div class="drop-hint" id="drop-hint" hidden></div></div><div class="composer-footer" id="composer-footer"></div></div>`;
+  const prompt = $3("#prompt");
   prompt.value = state.draft;
+  refs.mount();
   prompt.addEventListener("input", (e) => {
     state.draft = e.target.value;
     stashDraft();
@@ -20436,12 +20689,15 @@ function mountComposer() {
     e.target.dataset.composing = "false";
     state.draft = e.target.value;
     stashDraft();
+    updateSlash();
   });
   prompt.addEventListener("keydown", (e) => {
+    if (refs.keydown(e)) return;
     if (slash.open && !e.isComposing && slashKey(e)) return;
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       closeSlash();
+      refs.close();
       void submit();
     }
   });
@@ -20450,9 +20706,12 @@ function mountComposer() {
   });
   prompt.addEventListener("click", () => updateSlash());
   prompt.addEventListener("blur", () => setTimeout(() => {
-    if (document.activeElement !== $2("#prompt")) closeSlash();
+    if (document.activeElement !== $3("#prompt")) {
+      closeSlash();
+      refs.close();
+    }
   }, 150));
-  $2("#slash-menu").addEventListener("mousedown", (e) => e.preventDefault());
+  $3("#slash-menu").addEventListener("mousedown", (e) => e.preventDefault());
   prompt.addEventListener("paste", (e) => {
     const files = [...e.clipboardData?.files ?? []];
     if (!files.length) return;
@@ -20472,21 +20731,21 @@ function mountComposer() {
   requestAnimationFrame(() => autosize(prompt));
 }
 function syncDraftMark() {
-  const box = $2(".composer-box");
+  const box = $3(".composer-box");
   if (box) box.classList.toggle("has-draft", !!state.draft.trim() || pending.list(attachKey()).some((x2) => x2.status !== "error"));
 }
 var slash = { open: false, items: [], active: 0, query: "", target: null, error: null, loading: null };
 var slashViews = /* @__PURE__ */ new Map();
 var slashTarget = () => {
   const s = session();
-  return s ? `s:${s.id}` : `rt:${state.runtimeId ?? ""}:${state.modelKey ?? ""}`;
+  return s ? `s:${s.id}` : `rt:${state.runtimeId ?? ""}:${state.projectId ?? ""}:${state.modelKey ?? ""}`;
 };
 async function loadSlash(target) {
   if (slashViews.has(target) || slash.loading === target) return;
   slash.loading = target;
   slash.error = null;
   try {
-    const s = session(), view = s && target === `s:${s.id}` ? await call("session:commands", { sessionId: s.id }) : await call("runtime:commands", { runtimeId: state.runtimeId, modelKey: state.modelKey ?? null });
+    const s = session(), view = s && target === `s:${s.id}` ? await call("session:commands", { sessionId: s.id }) : await call("runtime:commands", { runtimeId: state.runtimeId, modelKey: state.modelKey ?? null, projectId: state.projectId });
     slashViews.set(target, { ...view, runtimeName: state.snapshot?.runtimes?.find((r) => r.id === view?.runtimeId)?.name ?? view?.runtimeId ?? "" });
   } catch (e) {
     if (slash.target === target) slash.error = e.message;
@@ -20496,7 +20755,11 @@ async function loadSlash(target) {
   }
 }
 function updateSlash() {
-  const prompt = $2("#prompt");
+  const prompt = $3("#prompt");
+  if (prompt && refs.update(prompt)) {
+    closeSlash();
+    return;
+  }
   const q2 = prompt && prompt.selectionStart === prompt.selectionEnd ? slashQuery(prompt.value, prompt.selectionStart) : null;
   if (!q2) {
     closeSlash();
@@ -20511,6 +20774,7 @@ function updateSlash() {
   if (!slash.open) {
     slash.open = true;
     slash.active = 0;
+    if (session() || slashViews.get(target)?.stale) slashViews.delete(target);
   }
   if (slash.query !== q2.query) {
     slash.query = q2.query;
@@ -20520,7 +20784,7 @@ function updateSlash() {
   paintSlash();
 }
 function paintSlash() {
-  const el = $2("#slash-menu");
+  const el = $3("#slash-menu");
   if (!el) return;
   if (!slash.open) {
     el.hidden = true;
@@ -20528,7 +20792,7 @@ function paintSlash() {
     return;
   }
   const view = slashViews.get(slash.target);
-  slash.items = view ? matchCommands(view.commands, slash.query) : [];
+  slash.items = view ? matchCommands(view.commands, slash.query, 60, view.runtimeId) : [];
   if (slash.active >= slash.items.length) slash.active = 0;
   el.innerHTML = slashMenuHtml(view, { items: slash.items, active: slash.active, loading: slash.loading === slash.target, error: slash.error, query: slash.query });
   el.hidden = false;
@@ -20540,7 +20804,7 @@ function closeSlash() {
   paintSlash();
 }
 function pickSlash(index) {
-  const c = slash.items[index], prompt = $2("#prompt");
+  const c = slash.items[index], prompt = $3("#prompt");
   if (!c || !prompt) return;
   const next = completeSlash(prompt.value, c.name);
   prompt.value = next.text;
@@ -20571,7 +20835,7 @@ function slashKey(e) {
     pickSlash(slash.active);
     return true;
   }
-  if (e.key === "Enter" && !e.shiftKey && n && slash.items[slash.active].name !== slash.query) {
+  if (e.key === "Enter" && !e.shiftKey && n && ![slash.items[slash.active].name, ...slash.items[slash.active].aliases ?? []].some((c) => c.toLowerCase() === slash.query.toLowerCase())) {
     e.preventDefault();
     pickSlash(slash.active);
     return true;
@@ -20586,7 +20850,7 @@ function sendTitle(s) {
   return deliveryFor(s) === "steer" ? "\u63D2\u8BDD (Enter)\uFF1A\u6A21\u578B\u4E0B\u4E00\u6B65\u5C31\u80FD\u770B\u5230" : `\u6392\u961F (Enter)\uFF1A\u672C\u8F6E\u7ED3\u675F\u540E\u81EA\u52A8\u53D1\u9001${s?.interject?.steer === false && s.interject.reason ? `\u3002${s.interject.reason}` : ""}`;
 }
 function renderQueue() {
-  const el = $2("#queue-strip"), s = session();
+  const el = $3("#queue-strip"), s = session();
   if (!el) return;
   const items = s?.queue ?? [];
   el.hidden = !items.length;
@@ -20597,8 +20861,8 @@ function renderQueue() {
   const running2 = busy(s);
   const held = new Set(s.queueDispatch?.ids ?? []), onHold = items.some((q2) => held.has(q2.id));
   const head = running2 ? `\u6392\u961F ${items.length} \u6761 \xB7 \u672C\u8F6E\u7ED3\u675F\u540E\u81EA\u52A8\u53D1\u9001` : onHold ? "\u4E0A\u6B21\u53D1\u9001\u540E\u6CA1\u6536\u5230\u539F\u751F\u786E\u8BA4\uFF0C\u6D88\u606F\u5148\u4FDD\u7559\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u91CD\u53D1" : `\u6709 ${items.length} \u6761\u6392\u961F\u6D88\u606F\u6CA1\u6709\u53D1\u51FA\uFF08\u4E0A\u4E00\u8F6E\u6CA1\u6709\u6B63\u5E38\u7ED3\u675F\uFF09`;
-  const actions = (q2) => held.has(q2.id) ? `<span class="queue-held" title="\u8BF7\u5728\u539F\u751F\u754C\u9762\u786E\u8BA4\u8FD9\u6761\u6D88\u606F\u662F\u5426\u5DF2\u7ECF\u53D1\u51FA\uFF0C\u518D\u51B3\u5B9A\u662F\u5426\u91CD\u53D1">\u5F85\u6838\u5BF9</span>` : `<button class="icon-btn xs" data-queue-edit="${esc8(q2.id)}" title="\u53D6\u56DE\u5230\u8F93\u5165\u6846\u4FEE\u6539">${icon("edit")}</button><button class="icon-btn xs" data-queue-remove="${esc8(q2.id)}" title="\u5220\u9664\u8FD9\u6761">${icon("close")}</button>`;
-  patchHtml(el, `<div class="queue-head">${icon(onHold && !running2 ? "alert" : "clock")}<span>${esc8(head)}</span>${running2 || onHold ? "" : `<button class="btn sm primary" data-queue-send="all">${icon("arrowUp")}\u73B0\u5728\u53D1\u9001</button>`}</div>${items.map((q2) => `<div class="queue-item"><span class="queue-text" title="${esc8(q2.text)}">${esc8(q2.text || `${q2.attachments?.length ?? 0} \u4E2A\u9644\u4EF6`)}</span>${q2.attachments?.length ? `<span class="queue-att" title="${esc8(q2.attachments.map((a3) => a3.name).join("\u3001"))}">${icon("paperclip")}${q2.attachments.length}</span>` : ""}${actions(q2)}</div>`).join("")}`);
+  const actions = (q2) => held.has(q2.id) ? `<span class="queue-held" title="\u8BF7\u5728\u539F\u751F\u754C\u9762\u786E\u8BA4\u8FD9\u6761\u6D88\u606F\u662F\u5426\u5DF2\u7ECF\u53D1\u51FA\uFF0C\u518D\u51B3\u5B9A\u662F\u5426\u91CD\u53D1">\u5F85\u6838\u5BF9</span>` : `<button class="icon-btn xs" data-queue-edit="${esc9(q2.id)}" title="\u53D6\u56DE\u5230\u8F93\u5165\u6846\u4FEE\u6539">${icon("edit")}</button><button class="icon-btn xs" data-queue-remove="${esc9(q2.id)}" title="\u5220\u9664\u8FD9\u6761">${icon("close")}</button>`;
+  patchHtml(el, `<div class="queue-head">${icon(onHold && !running2 ? "alert" : "clock")}<span>${esc9(head)}</span>${running2 || onHold ? "" : `<button class="btn sm primary" data-queue-send="all">${icon("arrowUp")}\u73B0\u5728\u53D1\u9001</button>`}</div>${items.map((q2) => `<div class="queue-item"><span class="queue-text" title="${esc9(q2.text)}">${esc9(q2.text || `${q2.attachments?.length ?? 0} \u4E2A\u9644\u4EF6`)}</span>${q2.references?.length ? `<span class="queue-att" title="${esc9(q2.references.map((r) => r.title).join("\u3001"))}">@ ${q2.references.length}</span>` : ""}${q2.attachments?.length ? `<span class="queue-att" title="${esc9(q2.attachments.map((a3) => a3.name).join("\u3001"))}">${icon("paperclip")}${q2.attachments.length}</span>` : ""}${actions(q2)}</div>`).join("")}`);
 }
 async function dequeue(s, queueId) {
   const item = await call("session:dequeue", { sessionId: s.id, queueId });
@@ -20610,11 +20874,12 @@ async function editQueued(queueId) {
   const s = session();
   if (!s) return;
   const item = await dequeue(s, queueId), key = attachKey();
+  refs.restore(key, item.references);
   if (item.text) state.draft = state.draft.trim() ? `${state.draft.replace(/\s+$/, "")}
 ${item.text}` : item.text;
   for (const a3 of item.attachments ?? []) pending.add(key, { status: "ready", name: a3.name, kind: a3.kind, size: a3.size, attachment: a3 });
   stashDraft();
-  const prompt = $2("#prompt");
+  const prompt = $3("#prompt");
   if (prompt) {
     prompt.value = state.draft;
     autosize(prompt);
@@ -20635,14 +20900,19 @@ async function sendQueuedNow() {
   const s = session();
   if (!s?.queue?.length) return;
   const items = [];
-  for (const q2 of [...s.queue]) items.push(await dequeue(s, q2.id));
+  for (const q2 of [...s.queue]) {
+    if (items.length && (q2.references?.length || items[0].references?.length || q2.text.startsWith("/") || items[0].text.startsWith("/"))) break;
+    items.push(await dequeue(s, q2.id));
+  }
+  const references = items.flatMap((item) => item.references ?? []);
   const text3 = items.map((x2) => x2.text).filter(Boolean).join("\n\n"), attachments = items.flatMap((x2) => x2.attachments ?? []);
   const now = session(), delivery = busy(now) ? "queue" : void 0;
   const restore = () => {
     const key = attachKey();
+    refs.restore(key, references);
     state.draft = [state.draft.trim(), text3].filter(Boolean).join("\n");
     for (const a3 of attachments) pending.add(key, { status: "ready", name: a3.name, kind: a3.kind, size: a3.size, attachment: a3 });
-    const prompt = $2("#prompt");
+    const prompt = $3("#prompt");
     if (prompt) {
       prompt.value = state.draft;
       autosize(prompt);
@@ -20651,7 +20921,7 @@ async function sendQueuedNow() {
     syncDraftMark();
   };
   try {
-    const res = await callWithLowBalanceConfirm("session:prompt", { sessionId: s.id, text: text3, ...attachments.length ? { attachments: attachments.map((a3) => a3.id) } : {}, ...delivery ? { delivery } : {} }, modelOf(s.selection)?.name ?? s.selection?.modelKey);
+    const res = await callWithLowBalanceConfirm("session:prompt", { sessionId: s.id, text: text3, references, ...attachments.length ? { attachments: attachments.map((a3) => a3.id) } : {}, ...delivery ? { delivery } : {} }, modelOf(s.selection)?.name ?? s.selection?.modelKey);
     if (res.cancelled) {
       restore();
       return;
@@ -20687,14 +20957,15 @@ function attachButtonHtml() {
   const caps = attachCaps(), kinds = allowedKinds(caps);
   if (caps === null) return "";
   const tip = kinds.length ? `\u6DFB\u52A0${kinds.map(kindName).join("\u3001")}\uFF08\u4E5F\u53EF\u4EE5\u62D6\u8FDB\u6765\u6216\u7C98\u8D34\uFF09` : refusal(caps);
-  return `<button class="chip-btn attach-btn${kinds.length ? "" : " unavailable"}" id="attach-btn" title="${esc8(tip)}" aria-label="${esc8(tip)}">${icon("paperclip")}</button>`;
+  return `<button class="chip-btn attach-btn${kinds.length ? "" : " unavailable"}" id="attach-btn" title="${esc9(tip)}" aria-label="${esc9(tip)}">${icon("paperclip")}</button>`;
 }
 function renderTray() {
-  const el = $2("#attach-tray");
+  const el = $3("#attach-tray");
   if (!el) return;
   const items = pending.list(attachKey());
   el.hidden = !items.length;
   patchHtml(el, trayHtml(items));
+  refs.render();
   syncDraftMark();
 }
 async function addFiles(files) {
@@ -20766,7 +21037,7 @@ async function pickFiles() {
   }
   if (refused.length) toast(refused.length > 1 ? `${refused.length} \u4E2A\u6587\u4EF6\u6CA1\u6709\u6DFB\u52A0\uFF1A${refused.join("\uFF1B")}` : refused[0], true);
   renderTray();
-  $2("#prompt")?.focus();
+  $3("#prompt")?.focus();
 }
 var discardedAttachments = /* @__PURE__ */ new Set();
 function markDiscarded(ids) {
@@ -20787,7 +21058,7 @@ function removeAttachment(localId) {
 }
 var carriesFiles = (e) => [...e.dataTransfer?.types ?? []].includes("Files");
 function showDropHint(on) {
-  const hint = $2("#drop-hint"), box = $2(".composer-box");
+  const hint = $3("#drop-hint"), box = $3(".composer-box");
   if (!hint || !box) return;
   box.classList.toggle("dropping", on);
   if (!on) {
@@ -20796,32 +21067,33 @@ function showDropHint(on) {
   }
   const caps = attachCaps(), kinds = allowedKinds(caps);
   hint.className = `drop-hint${kinds.length ? "" : " refused"}`;
-  hint.innerHTML = kinds.length ? `${icon("paperclip")}<span>\u677E\u5F00\u5373\u53EF\u6DFB\u52A0${esc8(kinds.map(kindName).join("\u3001"))}</span>` : `${icon("alert")}<span>${esc8(refusal(caps))}</span>`;
+  hint.innerHTML = kinds.length ? `${icon("paperclip")}<span>\u677E\u5F00\u5373\u53EF\u6DFB\u52A0${esc9(kinds.map(kindName).join("\u3001"))}</span>` : `${icon("alert")}<span>${esc9(refusal(caps))}</span>`;
   hint.hidden = false;
 }
 function renderComposerControls() {
-  const el = $2("#composer-controls"), prompt = $2("#prompt");
+  const el = $3("#composer-controls"), prompt = $3("#prompt");
   if (!el) return;
   const s = session(), p = project(), running2 = busy(s), env = runtime(s ? s.runtimeId : state.runtimeId);
   const steer = running2 && deliveryFor(s) === "steer";
-  prompt.placeholder = !p ? "\u5148\u6253\u5F00\u4E00\u4E2A\u5DE5\u4F5C\u6587\u4EF6\u5939\uFF0C\u518D\u5F00\u59CB\u2026" : s ? running2 ? steer ? "\u8865\u5145\u6216\u7EA0\u6B63\u8981\u6C42\uFF0CEnter \u63D2\u8BDD\uFF0C\u6A21\u578B\u4E0B\u4E00\u6B65\u5C31\u80FD\u770B\u5230\u2026" : "Enter \u6392\u961F\uFF0C\u672C\u8F6E\u7ED3\u675F\u540E\u81EA\u52A8\u53D1\u9001\u2026" : "\u7EE7\u7EED\u8FD9\u4E2A\u4EFB\u52A1\u2026" : "\u63CF\u8FF0\u8981\u5B8C\u6210\u7684\u4EFB\u52A1\uFF0CAgent \u4F1A\u5728\u6240\u9009\u6587\u4EF6\u5939\u4E2D\u5DE5\u4F5C\u2026";
+  const invite = !p ? "\u5148\u6253\u5F00\u5DE5\u4F5C\u6587\u4EF6\u5939" : running2 ? steer ? "\u8865\u5145\u8981\u6C42\uFF0CEnter \u63D2\u8BDD" : "\u672C\u8F6E\u7ED3\u675F\u540E\u53D1\u9001" : s ? "\u7EE7\u7EED\u8FD9\u4E2A\u4EFB\u52A1" : "\u63CF\u8FF0\u8981\u5B8C\u6210\u7684\u4EFB\u52A1";
+  prompt.placeholder = invite + "\u2026    / \u547D\u4EE4    @ \u5F15\u7528\u4F1A\u8BDD";
   const selection = s ? s.selection : composerSelection(), model = s ? modelOf(s.selection) : currentModel();
-  const folder = s ? "" : `<button class="chip-btn" id="folder-chip" data-value="${esc8(p?.id ?? "")}" title="${esc8(p?.path ?? "\u9009\u62E9\u5DE5\u4F5C\u6587\u4EF6\u5939")}">${icon("folder")}<span class="chip-text">${esc8(p?.name ?? "\u9009\u62E9\u6587\u4EF6\u5939")}</span>${icon("chevronDown", "caret")}</button>`;
+  const folder = s ? "" : `<button class="chip-btn" id="folder-chip" data-value="${esc9(p?.id ?? "")}" title="${esc9(p?.path ?? "\u9009\u62E9\u5DE5\u4F5C\u6587\u4EF6\u5939")}">${icon("folder")}<span class="chip-text">${esc9(p?.name ?? "\u9009\u62E9\u6587\u4EF6\u5939")}</span>${icon("chevronDown", "caret")}</button>`;
   const envOk = !!s || usable(env);
-  const envChip = `<button class="chip-btn${s ? " locked" : ""}${envOk ? "" : " unavailable"}" id="env-chip" data-value="${esc8(env?.id ?? "")}" title="${s ? "\u4F1A\u8BDD\u521B\u5EFA\u540E\u4E0D\u80FD\u66F4\u6362\u8FD0\u884C\u73AF\u5883" : envOk ? "\u5148\u9009\u62E9\u8FD0\u884C\u73AF\u5883" : esc8(unusableReason(env))}">${tile2(env)}<span class="chip-text">${esc8(env?.name ?? "\u9009\u62E9\u73AF\u5883")}</span>${icon(s ? "lock" : "chevronDown", "caret")}</button>`;
+  const envChip = `<button class="chip-btn${s ? " locked" : ""}${envOk ? "" : " unavailable"}" id="env-chip" data-value="${esc9(env?.id ?? "")}" title="${s ? "\u4F1A\u8BDD\u521B\u5EFA\u540E\u4E0D\u80FD\u66F4\u6362\u8FD0\u884C\u73AF\u5883" : envOk ? "\u5148\u9009\u62E9\u8FD0\u884C\u73AF\u5883" : esc9(unusableReason(env))}">${tile2(env)}<span class="chip-text">${esc9(env?.name ?? "\u9009\u62E9\u73AF\u5883")}</span>${icon(s ? "lock" : "chevronDown", "caret")}</button>`;
   const chipTitle = modelTitle(selection, model, !!s) + (s?.selectionNext ? `
 \u5DF2\u6392\u961F\uFF08\u672C\u8F6E\u7ED3\u675F\u540E\u5E94\u7528\uFF09\uFF1A${paramsText(s.selectionNext)}` : "");
-  const modelChip = `<button class="chip-btn model-chip${s?.selectionNext ? " has-queued" : ""}" id="model-chip" data-value="${esc8(selection.modelKey ?? "")}" title="${esc8(chipTitle)}">${icon("layers")}<span class="chip-text">${modelLabel(selection, model)}</span>${s?.selectionNext ? `<span class="queued-dot" aria-label="\u53C2\u6570\u4FEE\u6539\u5DF2\u6392\u961F"></span>` : ""}${icon("chevronDown", "caret")}</button>`;
+  const modelChip = `<button class="chip-btn model-chip${s?.selectionNext ? " has-queued" : ""}" id="model-chip" data-value="${esc9(selection.modelKey ?? "")}" title="${esc9(chipTitle)}">${icon("layers")}<span class="chip-text">${modelLabel(selection, model)}</span>${s?.selectionNext ? `<span class="queued-dot" aria-label="\u53C2\u6570\u4FEE\u6539\u5DF2\u6392\u961F"></span>` : ""}${icon("chevronDown", "caret")}</button>`;
   const budgetChip = budgetChipHtml(s);
   const permChip = permissionChipHtml(s, env);
   const waiting = !running2 && !!env?.checking;
   const choice = running2 && s.interject?.steer === true ? `<div class="delivery-seg" role="radiogroup" aria-label="\u8FD0\u884C\u4E2D\u53D1\u9001\u65B9\u5F0F"><button role="radio" aria-checked="${steer}" class="${steer ? "on" : ""}" data-delivery="steer" title="\u63D2\u8FDB\u6B63\u5728\u8FD0\u884C\u7684\u8FD9\u4E00\u8F6E\uFF0C\u6A21\u578B\u4E0B\u4E00\u6B65\u5C31\u80FD\u770B\u5230">\u63D2\u8BDD</button><button role="radio" aria-checked="${!steer}" class="${steer ? "" : "on"}" data-delivery="queue" title="\u7B49\u8FD9\u4E00\u8F6E\u7ED3\u675F\u540E\u518D\u53D1\u9001">\u6392\u961F</button></div>` : "";
-  const actions = running2 ? `<div class="run-actions">${choice}<button class="send stop" id="stop-run" title="\u505C\u6B62\u672C\u8F6E" aria-label="\u505C\u6B62\u672C\u8F6E">${icon("stop")}</button><button class="send run-send" id="send" title="${esc8(sendTitle(s))}" aria-label="${steer ? "\u63D2\u8BDD" : "\u6392\u961F"}">${icon("arrowUp")}</button></div>` : `<button class="send" id="send" title="${waiting ? "\u6B63\u5728\u68C0\u6D4B\u8FD0\u884C\u73AF\u5883\uFF0C\u7A0D\u7B49\u51E0\u79D2" : "\u53D1\u9001 (Enter)"}" aria-label="\u53D1\u9001" ${p && envOk && !waiting ? "" : "disabled"}>${icon("arrowUp")}</button>`;
+  const actions = running2 ? `<div class="run-actions">${choice}<button class="send stop" id="stop-run" title="\u505C\u6B62\u672C\u8F6E" aria-label="\u505C\u6B62\u672C\u8F6E">${icon("stop")}</button><button class="send run-send" id="send" title="${esc9(sendTitle(s))}" aria-label="${steer ? "\u63D2\u8BDD" : "\u6392\u961F"}">${icon("arrowUp")}</button></div>` : `<button class="send" id="send" title="${waiting ? "\u6B63\u5728\u68C0\u6D4B\u8FD0\u884C\u73AF\u5883\uFF0C\u7A0D\u7B49\u51E0\u79D2" : "\u53D1\u9001 (Enter)"}" aria-label="\u53D1\u9001" ${p && envOk && !waiting ? "" : "disabled"}>${icon("arrowUp")}</button>`;
   el.innerHTML = `<div class="composer-left">${attachButtonHtml()}${folder}${envChip}<span class="chip-sep">${icon("chevronRight")}</span>${modelChip}${budgetChip}${permChip}</div>${actions}`;
-  $2(".composer-box")?.classList.toggle("running", running2);
+  $3(".composer-box")?.classList.toggle("running", running2);
   syncDraftMark();
   renderQueue();
-  if (menu && !$2("#popover").classList.contains("hidden")) placeMenu();
+  if (menu && !$3("#popover").classList.contains("hidden")) placeMenu();
 }
 function budgetChipState(s) {
   if (s) {
@@ -20837,7 +21109,7 @@ function budgetChipHtml(s) {
   if (!chip.visible) return "";
   const cls = ["chip-btn", "budget-chip", chip.accentBorder ? "required" : "", chip.tone !== "normal" ? chip.tone : ""].filter(Boolean).join(" ");
   const bar = chip.progress != null ? `<span class="budget-bar" aria-hidden="true"><i style="width:${Math.round(chip.progress * 100)}%"></i></span>` : "";
-  return `<button class="${cls}" id="budget-chip" title="${esc8(chip.title)}"><span class="chip-text">${esc8(chip.text)}</span>${bar}</button>`;
+  return `<button class="${cls}" id="budget-chip" title="${esc9(chip.title)}"><span class="chip-text">${esc9(chip.text)}</span>${bar}</button>`;
 }
 function budgetMenuSummaryHtml(s) {
   if (!s) return "";
@@ -20845,14 +21117,14 @@ function budgetMenuSummaryHtml(s) {
   const summary = formatBudgetMenuSummary(entry?.budget, entry?.sessionStats?.credits);
   if (!summary) return "";
   const rows = [];
-  if (summary.usedLine) rows.push(`<div class="budget-pop-row"><span class="muted">\u9884\u7B97\u8BA1\u5165</span><span class="budget-pop-val">${esc8(summary.usedLine)}${summary.basisLabel ? `<span class="budget-tag">${esc8(summary.basisLabel)}</span>` : ""}</span></div>`);
-  if (summary.estimateText) rows.push(`<div class="budget-pop-row"><span class="muted">\u4F30\u7B97</span><span class="budget-pop-val">${esc8(summary.estimateText)}${summary.estimateTags.map((t) => `<span class="budget-tag">${esc8(t)}</span>`).join("")}</span></div>`);
-  rows.push(`<div class="budget-pop-row"><span class="muted">\u5B9E\u6263</span><span class="budget-pop-val">${esc8(summary.actualText)}</span></div>`);
-  if (summary.actualNote) rows.push(`<div class="budget-pop-sub">${esc8(summary.actualNote)}</div>`);
+  if (summary.usedLine) rows.push(`<div class="budget-pop-row"><span class="muted">\u9884\u7B97\u8BA1\u5165</span><span class="budget-pop-val">${esc9(summary.usedLine)}${summary.basisLabel ? `<span class="budget-tag">${esc9(summary.basisLabel)}</span>` : ""}</span></div>`);
+  if (summary.estimateText) rows.push(`<div class="budget-pop-row"><span class="muted">\u4F30\u7B97</span><span class="budget-pop-val">${esc9(summary.estimateText)}${summary.estimateTags.map((t) => `<span class="budget-tag">${esc9(t)}</span>`).join("")}</span></div>`);
+  rows.push(`<div class="budget-pop-row"><span class="muted">\u5B9E\u6263</span><span class="budget-pop-val">${esc9(summary.actualText)}</span></div>`);
+  if (summary.actualNote) rows.push(`<div class="budget-pop-sub">${esc9(summary.actualNote)}</div>`);
   if (summary.discrepancy?.warn) {
     const d = summary.discrepancy, tone = d.tone === "warn" ? "warn" : "danger";
-    const body = [d.detailText, d.causeText].filter(Boolean).map(esc8).join("<br>");
-    rows.push(`<div class="budget-pop-alert ${tone}"><b>${esc8(d.shortText)}</b>${body ? `<span>${body}</span>` : ""}</div>`);
+    const body = [d.detailText, d.causeText].filter(Boolean).map(esc9).join("<br>");
+    rows.push(`<div class="budget-pop-alert ${tone}"><b>${esc9(d.shortText)}</b>${body ? `<span>${body}</span>` : ""}</div>`);
   }
   if (summary.showScopeFoot) rows.push('<div class="budget-pop-foot">\u5B9E\u6263\u4E3A\u672C\u4F1A\u8BDD\u72EC\u5360\u7A97\u53E3\u5185\u7684\u4F59\u989D\u4E0B\u964D\uFF0C\u4EC5\u8986\u76D6 Bridge++ \u53EF\u89C2\u6D4B\u6D3B\u52A8\u3002</div>');
   return `<div class="budget-pop-summary" id="budget-pop-summary">${rows.join("")}</div>`;
@@ -20860,12 +21132,12 @@ function budgetMenuSummaryHtml(s) {
 function refreshBudgetMenuSummary() {
   if (menu?.kind !== "budget") return;
   const s = session(), html2 = s ? budgetMenuSummaryHtml(s) : "";
-  const slot = $2("#budget-pop-summary");
+  const slot = $3("#budget-pop-summary");
   if (slot) {
     if (html2) slot.outerHTML = html2;
     else slot.remove();
   } else if (html2) {
-    const body = $2(".budget-pop-body");
+    const body = $3(".budget-pop-body");
     if (body) body.insertAdjacentHTML("afterbegin", html2);
   }
 }
@@ -20877,7 +21149,7 @@ function budgetMenuHtml() {
   const uncalNote = !s && state.preflight?.estimate?.calibration === "uncalibrated" ? '<div class="budget-pop-note">\u5F53\u524D\u6A21\u578B\u5355\u4EF7\u672A\u6821\u51C6\uFF0C\u4F30\u7B97\u4EC5\u4F9B\u53C2\u8003</div>' : "";
   return `<div class="menu-label">\u79EF\u5206\u9884\u7B97</div><div class="budget-pop-body">
     ${summaryHtml}
-    <input id="eff-budget-input" class="budget-pop-input" type="number" step="50" min="1" placeholder="\u4F8B\u5982 300" value="${esc8(current ?? "")}" autocomplete="off">
+    <input id="eff-budget-input" class="budget-pop-input" type="number" step="50" min="1" placeholder="\u4F8B\u5982 300" value="${esc9(current ?? "")}" autocomplete="off">
     <div class="budget-pop-hint">\u5230\u4E0A\u9650\u65F6\u505C\u4E0B\u672C\u8F6E\uFF1B\u70B9\u7EE7\u7EED\u518D\u7ED9\u4E00\u6BB5\u540C\u6837\u7684\u989D\u5EA6</div>
     ${required ? '<div class="budget-pop-note">\u8FD9\u4E2A\u6A21\u578B\u500D\u7387\u8F83\u9AD8\uFF0C\u5FC5\u987B\u8BBE\u9884\u7B97</div>' : ""}
     ${uncalNote}
@@ -20892,7 +21164,7 @@ async function saveBudgetFromMenu(unset = false) {
   }
   let value = null;
   if (!unset) {
-    const parsed = parseBudgetInput($2("#eff-budget-input")?.value);
+    const parsed = parseBudgetInput($3("#eff-budget-input")?.value);
     if (!parsed.ok) {
       toast(parsed.error, true);
       return;
@@ -20916,7 +21188,7 @@ async function saveBudgetFromMenu(unset = false) {
   }
 }
 function renderPreflight() {
-  const el = $2("#composer-preflight");
+  const el = $3("#composer-preflight");
   if (!el) return;
   if (session()) {
     el.hidden = true;
@@ -21034,23 +21306,23 @@ function permissionChipHtml(s, env) {
   const p = permissionsFor(s, env);
   if (!env?.installed || !p || !p.modes?.length) return "";
   const { mode, next } = s ? sessionPermission(s) : { mode: p.current ?? null, next: void 0 };
-  const label = permissionLabel(p, mode) + (next !== void 0 ? " \u2192 " + permissionLabel(p, next) : "");
+  const label2 = permissionLabel(p, mode) + (next !== void 0 ? " \u2192 " + permissionLabel(p, next) : "");
   const scope = permissionScope(p, s, env);
   const tip = s ? "\u6B64\u4F1A\u8BDD\u7684\u6388\u6743\u65B9\u5F0F\uFF1B\u8FD0\u884C\u4E2D\u5207\u6362\u4F1A\u5728\u4E0B\u4E00\u8F6E\u751F\u6548" : `\u65B0\u4F1A\u8BDD\u7684\u9ED8\u8BA4\u6388\u6743\u65B9\u5F0F\uFF08${env.name}${scope}\uFF09`;
-  return `<button class="chip-btn perm-chip${p.issue ? " warn" : ""}${mode === "auto" || permissionWarning(env.id, mode) ? " risky" : ""}" id="perm-chip" data-value="${esc8(mode ?? "")}" title="${esc8(tip)}">${icon(permissionIcons[mode] ?? "shield")}<span class="chip-text">${esc8(label)}</span>${icon("chevronDown", "caret")}</button>`;
+  return `<button class="chip-btn perm-chip${p.issue ? " warn" : ""}${mode === "auto" || permissionWarning(env.id, mode) ? " risky" : ""}" id="perm-chip" data-value="${esc9(mode ?? "")}" title="${esc9(tip)}">${icon(permissionIcons[mode] ?? "shield")}<span class="chip-text">${esc9(label2)}</span>${icon("chevronDown", "caret")}</button>`;
 }
 function permissionMenuHtml() {
   const s = session(), env = runtime(s ? s.runtimeId : state.runtimeId), p = permissionsFor(s, env);
   if (!p) return `<div class="menu-label">\u6388\u6743\u65B9\u5F0F</div><div class="menu-static"><span class="mi-main"><span class="mi-sub">\u6B64\u8FD0\u884C\u73AF\u5883\u6CA1\u6709\u53EF\u5207\u6362\u7684\u6388\u6743\u65B9\u5F0F\u3002</span></span></div>`;
   const { mode, next } = s ? sessionPermission(s) : { mode: p.current ?? null, next: void 0 };
   const scope = permissionScope(p, s, env);
-  const head = s ? `\u6B64\u4F1A\u8BDD \xB7 ${esc8(env.name)}${scope}${busy(s) ? " \xB7 \u4E0B\u4E00\u8F6E\u751F\u6548" : ""}` : `\u65B0\u4F1A\u8BDD\u9ED8\u8BA4 \xB7 ${esc8(env.name)}${scope}`;
+  const head = s ? `\u6B64\u4F1A\u8BDD \xB7 ${esc9(env.name)}${scope}${busy(s) ? " \xB7 \u4E0B\u4E00\u8F6E\u751F\u6548" : ""}` : `\u65B0\u4F1A\u8BDD\u9ED8\u8BA4 \xB7 ${esc9(env.name)}${scope}`;
   const items = permissionChoices(p).map((m) => {
     const id = m.id ?? null, selected2 = id === mode, queued = next !== void 0 && id === next && id !== mode;
-    return `<button class="menu-item perm-item${selected2 ? " selected" : ""}" data-permission-choice="${esc8(id ?? "__default")}">${icon(permissionIcons[id] ?? "shield", "mi-icon")}<span class="mi-main"><span class="mi-name">${esc8(m.label)}${queued ? '<span class="mi-tag">\u4E0B\u4E00\u8F6E</span>' : ""}</span><span class="mi-sub">${esc8(m.description ?? "")}</span></span>${selected2 ? icon("check", "mi-check") : ""}</button>`;
+    return `<button class="menu-item perm-item${selected2 ? " selected" : ""}" data-permission-choice="${esc9(id ?? "__default")}">${icon(permissionIcons[id] ?? "shield", "mi-icon")}<span class="mi-main"><span class="mi-name">${esc9(m.label)}${queued ? '<span class="mi-tag">\u4E0B\u4E00\u8F6E</span>' : ""}</span><span class="mi-sub">${esc9(m.description ?? "")}</span></span>${selected2 ? icon("check", "mi-check") : ""}</button>`;
   }).join("");
-  const issue = p.issue ? `<div class="menu-note warn">${icon("alert")}<span>${esc8(p.issue)}</span></div>` : "";
-  const migrated = p.migration?.reason ? `<div class="menu-note">${icon("info")}<span>${esc8(p.migration.reason)}</span></div>` : "";
+  const issue = p.issue ? `<div class="menu-note warn">${icon("alert")}<span>${esc9(p.issue)}</span></div>` : "";
+  const migrated = p.migration?.reason ? `<div class="menu-note">${icon("info")}<span>${esc9(p.migration.reason)}</span></div>` : "";
   const exec = p.protocol === "exec-json" ? `<div class="menu-note">${icon("info")}<span>\u539F\u751F Codex \u6309\u5B98\u65B9 CLI \u7684 exec \u65B9\u5F0F\u8FD0\u884C\uFF0C\u4E0D\u80FD\u9010\u6761\u8BE2\u95EE\uFF1B\u9700\u8981\u66F4\u9AD8\u6743\u9650\u7684\u64CD\u4F5C\u7531\u539F\u751F\u6C99\u7BB1\u62D2\u7EDD\uFF0C\u6216\u4EA4\u7ED9\u81EA\u52A8\u5BA1\u67E5\u3002</span></div>` : "";
   const review = env?.id === "dsh" && p.modes?.some((m) => m.id === "auto-review") ? `<div class="menu-note">${icon("zap")}<span>\u81EA\u52A8\u5BA1\u67E5\u4F1A\u5728\u6BCF\u6B21\u5DE5\u5177\u8C03\u7528\u524D\u53E6\u53D1\u4E00\u6B21\u6A21\u578B\u8BF7\u6C42\uFF0C\u8BF7\u6C42\u6570\u5927\u7EA6\u7FFB\u500D\uFF0C\u4E5F\u66F4\u6162\u3002</span></div>` : "";
   const claudeAuto = env?.id === "claude" && p.modes?.some((m) => m.id === "auto-review") ? `<div class="menu-note">${icon("zap")}<span>\u201C\u81EA\u52A8\u5BA1\u67E5\u201D\u7528 Claude Code \u539F\u751F\u7684 auto \u6A21\u5F0F\uFF1A\u5DE5\u4F5C\u533A\u5185\u7684\u7F16\u8F91\u76F4\u63A5\u6267\u884C\uFF0C\u5176\u4ED6\u64CD\u4F5C\u5148\u7531\u540C\u4E00\u4E2A\u6A21\u578B\u5224\u65AD\u662F\u5426\u5B89\u5168\uFF0C\u4F1A\u591A\u53D1\u6A21\u578B\u8BF7\u6C42\u3002</span></div>` : "";
@@ -21063,7 +21335,7 @@ function changePermission(runtimeId, mode, current, apply3) {
     return;
   }
   closeMenu();
-  modal(warning.title, `<p class="modal-text">${esc8(warning.text)}</p>`, apply3, { confirm: warning.confirm, danger: true });
+  modal(warning.title, `<p class="modal-text">${esc9(warning.text)}</p>`, apply3, { confirm: warning.confirm, danger: true });
 }
 function runtimePermissionHtml(r) {
   const p = r.permissions;
@@ -21074,19 +21346,19 @@ function runtimePermissionHtml(r) {
 function permissionBlockHtml(r, scope, p) {
   const choices = permissionChoices(p), current = p.current ?? null, chosen = choices.find((m) => (m.id ?? null) === current) ?? choices[0];
   const named = scope ? permissionScopes[p.protocol] ?? (scope === "native" ? "\u539F\u751F\u6A21\u578B" : "\u7B2C\u4E09\u65B9\u6A21\u578B") : "", title = named ? ` \xB7 ${named}` : "";
-  const version2 = p.observed?.version ? `<span class="perm-observed">\u5DF2\u6309\u672C\u673A ${esc8(String(p.observed.version))} \u6838\u5B9E\u53EF\u7528\u6A21\u5F0F</span>` : "";
-  const migrated = p.migration?.reason ? `<p class="perm-desc">${esc8(p.migration.reason)}</p>` : "";
-  return `<div class="perm-block"><div class="perm-title">${icon("shield")}<span>\u6388\u6743\u65B9\u5F0F</span><span class="perm-scope">\xB7 ${named ? `${esc8(named)} \xB7 ` : ""}\u65B0\u4F1A\u8BDD\u9ED8\u8BA4</span></div><div class="perm-options" role="radiogroup" aria-label="${esc8(r.name)}${esc8(title)} \u6388\u6743\u65B9\u5F0F">${choices.map((m) => {
+  const version2 = p.observed?.version ? `<span class="perm-observed">\u5DF2\u6309\u672C\u673A ${esc9(String(p.observed.version))} \u6838\u5B9E\u53EF\u7528\u6A21\u5F0F</span>` : "";
+  const migrated = p.migration?.reason ? `<p class="perm-desc">${esc9(p.migration.reason)}</p>` : "";
+  return `<div class="perm-block"><div class="perm-title">${icon("shield")}<span>\u6388\u6743\u65B9\u5F0F</span><span class="perm-scope">\xB7 ${named ? `${esc9(named)} \xB7 ` : ""}\u65B0\u4F1A\u8BDD\u9ED8\u8BA4</span></div><div class="perm-options" role="radiogroup" aria-label="${esc9(r.name)}${esc9(title)} \u6388\u6743\u65B9\u5F0F">${choices.map((m) => {
     const id = m.id ?? null;
-    return `<button class="perm-option${id === current ? " active" : ""}" role="radio" aria-checked="${id === current}" data-runtime-permission="${esc8(r.id)}|${esc8(id ?? "__default")}|${esc8(scope)}" title="${esc8(m.description ?? "")}">${icon(permissionIcons[id] ?? "shield")}${esc8(m.label)}</button>`;
-  }).join("")}</div><p class="perm-desc">${esc8(chosen?.description ?? p.description ?? "")}</p>${migrated}${version2}${p.issue ? `<p class="perm-issue">${icon("alert")}<span>${esc8(p.issue)}</span></p>` : ""}</div>`;
+    return `<button class="perm-option${id === current ? " active" : ""}" role="radio" aria-checked="${id === current}" data-runtime-permission="${esc9(r.id)}|${esc9(id ?? "__default")}|${esc9(scope)}" title="${esc9(m.description ?? "")}">${icon(permissionIcons[id] ?? "shield")}${esc9(m.label)}</button>`;
+  }).join("")}</div><p class="perm-desc">${esc9(chosen?.description ?? p.description ?? "")}</p>${migrated}${version2}${p.issue ? `<p class="perm-issue">${icon("alert")}<span>${esc9(p.issue)}</span></p>` : ""}</div>`;
 }
 function renderBanner() {
-  const el = $2("#composer-banner");
+  const el = $3("#composer-banner");
   if (!el) return;
   const s = session(), notes = [];
   if (s?.selectionIssue) {
-    el.innerHTML = `<div class="banner warn" id="session-model-warning">${icon("alert")}<span>${esc8(s.selectionIssue)}</span><span class="banner-actions"><button class="btn sm" id="refresh-session-model">\u5237\u65B0\u6765\u6E90</button><button class="btn primary sm" id="rebind-session-model" ${busy(s) ? "disabled" : ""}>\u91CD\u65B0\u786E\u8BA4\u6A21\u578B</button></span></div>`;
+    el.innerHTML = `<div class="banner warn" id="session-model-warning">${icon("alert")}<span>${esc9(s.selectionIssue)}</span><span class="banner-actions"><button class="btn sm" id="refresh-session-model">\u5237\u65B0\u6765\u6E90</button><button class="btn primary sm" id="rebind-session-model" ${busy(s) ? "disabled" : ""}>\u91CD\u65B0\u786E\u8BA4\u6A21\u578B</button></span></div>`;
     return;
   }
   if (!s && project()) {
@@ -21106,9 +21378,9 @@ function renderBanner() {
   const limit = s && !busy(s) ? limitNotice(s.lastFailure) : "";
   if (limit) notes.push(limit);
   const exhausted = s ? formatBudgetExhaustedBanner(effSessions.get(s.id)?.budget) : { visible: false };
-  const exhaustedBanner = exhausted.visible ? `<div class="${exhausted.tone === "danger" ? "banner danger" : "banner warn"}" id="eff-budget-banner">${icon("alert")}<span>${esc8(exhausted.text)}</span><span class="banner-actions"><button class="btn primary sm" id="eff-continue-budget">${esc8(exhausted.continueLabel)}</button><button class="btn sm" id="eff-adjust-budget">\u8C03\u6574\u989D\u5EA6</button></span></div>` : "";
-  const queued = s?.selectionNext ? `<div class="banner" id="queued-params-banner">${icon("clock")}<span>\u53C2\u6570\u4FEE\u6539\u5DF2\u6392\u961F\uFF1A${esc8(paramsText(s.selectionNext))}\uFF0C\u672C\u8F6E\u7ED3\u675F\u540E\u81EA\u52A8\u5E94\u7528\u3002</span><span class="banner-actions"><button class="btn sm" id="cancel-queued-params">\u53D6\u6D88</button></span></div>` : "";
-  el.innerHTML = exhaustedBanner + queued + notes.map((text3) => `<div class="banner">${icon("info")}<span>${esc8(text3)}</span></div>`).join("");
+  const exhaustedBanner = exhausted.visible ? `<div class="${exhausted.tone === "danger" ? "banner danger" : "banner warn"}" id="eff-budget-banner">${icon("alert")}<span>${esc9(exhausted.text)}</span><span class="banner-actions"><button class="btn primary sm" id="eff-continue-budget">${esc9(exhausted.continueLabel)}</button><button class="btn sm" id="eff-adjust-budget">\u8C03\u6574\u989D\u5EA6</button></span></div>` : "";
+  const queued = s?.selectionNext ? `<div class="banner" id="queued-params-banner">${icon("clock")}<span>\u53C2\u6570\u4FEE\u6539\u5DF2\u6392\u961F\uFF1A${esc9(paramsText(s.selectionNext))}\uFF0C\u672C\u8F6E\u7ED3\u675F\u540E\u81EA\u52A8\u5E94\u7528\u3002</span><span class="banner-actions"><button class="btn sm" id="cancel-queued-params">\u53D6\u6D88</button></span></div>` : "";
+  el.innerHTML = exhaustedBanner + queued + notes.map((text3) => `<div class="banner">${icon("info")}<span>${esc9(text3)}</span></div>`).join("");
 }
 function ringSvg(ratio) {
   const r = 8.5, c = 2 * Math.PI * r, level = ratio == null ? "none" : ratio >= 0.85 ? "high" : ratio >= 0.6 ? "mid" : "low";
@@ -21123,7 +21395,7 @@ function turnStartedAt() {
   return session()?.updatedAt;
 }
 function renderFooter() {
-  const el = $2("#composer-footer");
+  const el = $3("#composer-footer");
   if (!el) return;
   const s = session();
   if (!s) {
@@ -21136,17 +21408,17 @@ function renderFooter() {
   const cacheText = cache ? `${cache.status === "estimated" ? "\u2248" : ""}${pct(cache.ratio)}` : "\u672A\u62A5\u544A";
   const cacheTitle = cache ? `\u6700\u8FD1\u4E00\u6B21\u8BF7\u6C42\u547D\u4E2D ${pct(cache.ratio)}\uFF0C\u672C\u4F1A\u8BDD\u7D2F\u8BA1 ${pct(cache.sessionRatio)}${cache.status === "estimated" ? "\uFF08\u4F30\u7B97\uFF09" : ""}` : "\u5F53\u524D\u8FD0\u884C\u73AF\u5883\u6216\u6A21\u578B\u6E90\u6CA1\u6709\u62A5\u544A\u7F13\u5B58\u547D\u4E2D";
   const ctxTitle = ctx.used !== null ? `\u4E0A\u4E0B\u6587\u5DF2\u7528 ${compact(ctx.used)} / ${compact(ctx.window)} tokens` : ctx.window ? `\u4E0A\u4E0B\u6587\u7A97\u53E3 ${compact(ctx.window)} tokens\uFF0C\u8FD8\u6CA1\u6709\u7528\u91CF\u6570\u636E` : "\u8FD8\u6CA1\u6709\u4E0A\u4E0B\u6587\u6570\u636E";
-  patchHtml(el, `<span class="footer-left"><span class="dot ${esc8(s.status)}"></span><span class="footer-status">${esc8(live ? activityOf(s).long : labels[s.status] ?? s.status)}</span>${live ? `<span class="footer-elapsed">\xB7 ${elapsed(turnStartedAt())}</span>` : ""}</span>
-    <span class="footer-center"><span class="metric" title="${esc8(rateTitle)}">${icon("zap")}${rateText}</span><span class="metric-sep"></span><span class="metric" title="${esc8(cacheTitle)}">${icon("database")}\u7F13\u5B58\u547D\u4E2D ${cacheText}</span></span>
-    <span class="footer-right" title="${esc8(ctxTitle)}" id="context-ring"><span class="ctx-text">${ctx.ratio !== null ? pct(ctx.ratio) : ctx.window ? compact(ctx.window) : "\u2014"}</span>${ringSvg(ctx.ratio)}</span>`);
+  patchHtml(el, `<span class="footer-left"><span class="dot ${esc9(s.status)}"></span><span class="footer-status">${esc9(live ? activityOf(s).long : labels[s.status] ?? s.status)}</span>${live ? `<span class="footer-elapsed">\xB7 ${elapsed(turnStartedAt())}</span>` : ""}</span>
+    <span class="footer-center"><span class="metric" title="${esc9(rateTitle)}">${icon("zap")}${rateText}</span><span class="metric-sep"></span><span class="metric" title="${esc9(cacheTitle)}">${icon("database")}\u7F13\u5B58\u547D\u4E2D ${cacheText}</span></span>
+    <span class="footer-right" title="${esc9(ctxTitle)}" id="context-ring"><span class="ctx-text">${ctx.ratio !== null ? pct(ctx.ratio) : ctx.window ? compact(ctx.window) : "\u2014"}</span>${ringSvg(ctx.ratio)}</span>`);
 }
 function updateElapsedNodes() {
   if (document.hidden) return;
   if (busy(session())) {
     const text3 = elapsed(turnStartedAt());
-    const fe2 = $2(".footer-elapsed");
+    const fe2 = $3(".footer-elapsed");
     if (fe2 && fe2.textContent !== `\xB7 ${text3}`) fe2.textContent = `\xB7 ${text3}`;
-    const w2 = $2("#working-elapsed");
+    const w2 = $3("#working-elapsed");
     if (w2 && w2.textContent !== text3) w2.textContent = text3;
   }
   for (const el of document.querySelectorAll("[data-elapsed-from]")) {
@@ -21243,11 +21515,11 @@ function toolBlock(key, t, running2, names = /* @__PURE__ */ new Map()) {
   const start2 = t.start, end = t.end, raw = start2?.name ?? end?.name ?? "\u5DE5\u5177", name = toolNames[raw] ?? raw;
   const status = toolStatus(t, running2), summary = attachmentSummary(toolSummary(start2 ?? end), names), file = start2?.data ? toolFilePath(argsOf(start2.data)) : null;
   const input = start2?.data ? clip2(pretty(argsOf(start2.data))) : "", output = clip2(toolOutput(t));
-  return `<details class="tool ${status}" data-expand="tool-${esc8(key)}"><summary>${toolMark(status)}<span class="tool-name">${esc8(name)}</span><span class="tool-summary"${file ? ` data-link-path="${esc8(file)}"` : ""}>${esc8(summary === raw ? "" : summary)}</span>${icon("chevronRight", "tool-caret")}</summary><div class="tool-body">${input && input !== "{}" ? `<div class="tool-label">\u8F93\u5165</div><pre>${esc8(input)}</pre>` : ""}${output ? `<div class="tool-label">\u8F93\u51FA</div><pre>${esc8(output)}</pre>` : ""}${!input && !output ? '<div class="tool-label">\u6CA1\u6709\u53EF\u663E\u793A\u7684\u53C2\u6570</div>' : ""}</div></details>`;
+  return `<details class="tool ${status}" data-expand="tool-${esc9(key)}"><summary>${toolMark(status)}<span class="tool-name">${esc9(name)}</span><span class="tool-summary"${file ? ` data-link-path="${esc9(file)}"` : ""}>${esc9(summary === raw ? "" : summary)}</span>${icon("chevronRight", "tool-caret")}</summary><div class="tool-body">${input && input !== "{}" ? `<div class="tool-label">\u8F93\u5165</div><pre>${esc9(input)}</pre>` : ""}${output ? `<div class="tool-label">\u8F93\u51FA</div><pre>${esc9(output)}</pre>` : ""}${!input && !output ? '<div class="tool-label">\u6CA1\u6709\u53EF\u663E\u793A\u7684\u53C2\u6570</div>' : ""}</div></details>`;
 }
 function foldBlock(run, running2, open2) {
   const first = run.find((b) => b.work.tool).key.replace(/^tool:/, ""), id = `tools-${first}`, { status, title, detail } = foldSummary(run, running2);
-  return [`tools:${first}`, `<details class="tool tool-fold ${status}" data-expand="${esc8(id)}"><summary>${toolMark(status)}<span class="tool-name">${esc8(title)}</span><span class="tool-summary">${esc8(detail)}</span>${icon("chevronRight", "tool-caret")}</summary><div class="tool-fold-body">${open2.has(id) ? run.map((b) => b.html()).join("") : ""}</div></details>`];
+  return [`tools:${first}`, `<details class="tool tool-fold ${status}" data-expand="${esc9(id)}"><summary>${toolMark(status)}<span class="tool-name">${esc9(title)}</span><span class="tool-summary">${esc9(detail)}</span>${icon("chevronRight", "tool-caret")}</summary><div class="tool-fold-body">${open2.has(id) ? run.map((b) => b.html()).join("") : ""}</div></details>`];
 }
 function diffStat(text3) {
   let files = 0, adds = 0, dels = 0;
@@ -21260,7 +21532,7 @@ function diffStat(text3) {
 }
 function diffHtml(text3) {
   if (!text3) return '<div class="pane-empty small">\u6CA1\u6709\u6587\u672C\u5DEE\u5F02\u3002</div>';
-  return `<pre class="diff">${clip2(text3, 3e5).split("\n").map((l) => `<span class="dl${l.startsWith("diff ") || l.startsWith("+++") || l.startsWith("---") || l.startsWith("index ") ? " dh" : l.startsWith("+") ? " da" : l.startsWith("-") ? " dd" : l.startsWith("@@") ? " dk" : ""}">${esc8(l) || " "}</span>`).join("")}</pre>`;
+  return `<pre class="diff">${clip2(text3, 3e5).split("\n").map((l) => `<span class="dl${l.startsWith("diff ") || l.startsWith("+++") || l.startsWith("---") || l.startsWith("index ") ? " dh" : l.startsWith("+") ? " da" : l.startsWith("-") ? " dd" : l.startsWith("@@") ? " dk" : ""}">${esc9(l) || " "}</span>`).join("")}</pre>`;
 }
 function approvalSummary(e) {
   const d = e.data ?? {};
@@ -21275,24 +21547,24 @@ function approvalSummary(e) {
 var REVIEW_RISK = { low: "\u4F4E\u98CE\u9669", medium: "\u4E2D\u7B49\u98CE\u9669", high: "\u9AD8\u98CE\u9669" };
 function reviewNote(review) {
   if (!review?.reason) return "";
-  return `<div class="approval-review ${esc8(review.risk ?? "")}">${icon("shield")}<span>\u81EA\u52A8\u5BA1\u67E5${review.risk && REVIEW_RISK[review.risk] ? `\uFF08${REVIEW_RISK[review.risk]}\uFF09` : ""}\uFF1A${esc8(review.reason)}</span></div>`;
+  return `<div class="approval-review ${esc9(review.risk ?? "")}">${icon("shield")}<span>\u81EA\u52A8\u5BA1\u67E5${review.risk && REVIEW_RISK[review.risk] ? `\uFF08${REVIEW_RISK[review.risk]}\uFF09` : ""}\uFF1A${esc9(review.reason)}</span></div>`;
 }
 function approvalBlock(e, resolved) {
   const done = resolved.get(e.approvalId);
-  if (done !== void 0) return `<div class="approval-done ${done === "reject" || done === "reject-session" ? "rejected" : ""}">${icon(done === "expired" ? "clock" : done?.startsWith?.("reject") ? "close" : "check")}<span>${e.type === "question" ? "\u95EE\u9898" : "\u6388\u6743"}${esc8(resolvedLabels[done] ?? "\u5DF2\u5904\u7406")}</span><span class="muted">${esc8(e.name ?? "")}</span></div>`;
+  if (done !== void 0) return `<div class="approval-done ${done === "reject" || done === "reject-session" ? "rejected" : ""}">${icon(done === "expired" ? "clock" : done?.startsWith?.("reject") ? "close" : "check")}<span>${e.type === "question" ? "\u95EE\u9898" : "\u6388\u6743"}${esc9(resolvedLabels[done] ?? "\u5DF2\u5904\u7406")}</span><span class="muted">${esc9(e.name ?? "")}</span></div>`;
   const summary = approvalSummary(e), choices = e.choices?.length ? e.choices : ["approve", "reject"];
   let buttons;
   if (choices.includes("native")) buttons = '<button class="btn primary sm" data-approval-native="true">\u5728\u5B8C\u6574\u5DE5\u5177\u754C\u9762\u5904\u7406</button>';
-  else if (e.type === "question") buttons = `<button class="btn primary sm" data-question="${esc8(e.approvalId)}">\u56DE\u7B54</button><button class="btn sm danger" data-approval="${esc8(e.approvalId)}" data-choice="reject">\u4E0D\u56DE\u7B54</button>${hasNativeUi(session()?.runtimeId) ? '<button class="btn sm" data-approval-native="true">\u5728\u539F\u751F\u754C\u9762\u5904\u7406</button>' : ""}`;
-  else buttons = choices.filter((c) => choiceLabels[c]).map((c) => `<button class="btn sm${c === "approve" ? " primary" : c.startsWith("reject") ? " danger" : ""}" data-approval="${esc8(e.approvalId)}" data-choice="${esc8(c)}">${choiceLabels[c]}</button>`).join("");
-  return `<div class="approval-card"><div class="approval-head">${icon(e.type === "question" ? "info" : "key")}<b>${e.type === "question" ? "Agent \u9700\u8981\u4F60\u8865\u5145\u4FE1\u606F" : "Agent \u8BF7\u6C42\u6388\u6743"}</b>${e.name ? `<span class="muted">${esc8(e.name)}</span>` : ""}</div>${summary ? `<div class="approval-summary">${esc8(summary)}</div>` : ""}${reviewNote(e.data?.review)}<details class="approval-details" data-expand="approval-${esc8(e.approvalId)}"><summary>\u8BE6\u7EC6\u53C2\u6570</summary><pre>${esc8(clip2(pretty(e.data)))}</pre></details><div class="approval-actions">${buttons}</div></div>`;
+  else if (e.type === "question") buttons = `<button class="btn primary sm" data-question="${esc9(e.approvalId)}">\u56DE\u7B54</button><button class="btn sm danger" data-approval="${esc9(e.approvalId)}" data-choice="reject">\u4E0D\u56DE\u7B54</button>${hasNativeUi(session()?.runtimeId) ? '<button class="btn sm" data-approval-native="true">\u5728\u539F\u751F\u754C\u9762\u5904\u7406</button>' : ""}`;
+  else buttons = choices.filter((c) => choiceLabels[c]).map((c) => `<button class="btn sm${c === "approve" ? " primary" : c.startsWith("reject") ? " danger" : ""}" data-approval="${esc9(e.approvalId)}" data-choice="${esc9(c)}">${choiceLabels[c]}</button>`).join("");
+  return `<div class="approval-card"><div class="approval-head">${icon(e.type === "question" ? "info" : "key")}<b>${e.type === "question" ? "Agent \u9700\u8981\u4F60\u8865\u5145\u4FE1\u606F" : "Agent \u8BF7\u6C42\u6388\u6743"}</b>${e.name ? `<span class="muted">${esc9(e.name)}</span>` : ""}</div>${summary ? `<div class="approval-summary">${esc9(summary)}</div>` : ""}${reviewNote(e.data?.review)}<details class="approval-details" data-expand="approval-${esc9(e.approvalId)}"><summary>\u8BE6\u7EC6\u53C2\u6570</summary><pre>${esc9(clip2(pretty(e.data)))}</pre></details><div class="approval-actions">${buttons}</div></div>`;
 }
 function planBlock(e, live) {
   const d = e.data ?? {}, items = (d.entries ?? d.plan ?? []).map((x2) => ({ text: x2.content ?? x2.step ?? "", status: String(x2.status ?? "") }));
   if (!items.length) return miscBlock(e, "list", "\u8BA1\u5212");
   const doing = (x2) => /progress/i.test(x2.status), stalled = !live && items.some(doing);
   const mark = (x2) => x2.status === "completed" ? icon("check") : doing(x2) ? live ? '<span class="spinner"></span>' : '<span class="plan-stalled" title="\u8FD9\u4E00\u8F6E\u5DF2\u7ECF\u7ED3\u675F\uFF0C\u8FD9\u4E00\u9879\u6CA1\u6709\u5B8C\u6210"></span>' : '<span class="plan-dot"></span>';
-  return `<div class="plan-card"><div class="plan-head">${icon("list")}<span>\u8BA1\u5212</span><span class="muted">${items.filter((x2) => x2.status === "completed").length}/${items.length}</span>${stalled ? '<span class="plan-state">\u672A\u5B8C\u6210</span>' : ""}</div><ul>${items.map((x2) => `<li class="${doing(x2) ? live ? "doing" : "stalled" : x2.status === "completed" ? "done" : ""}">${mark(x2)}<span>${esc8(x2.text)}</span></li>`).join("")}</ul></div>`;
+  return `<div class="plan-card"><div class="plan-head">${icon("list")}<span>\u8BA1\u5212</span><span class="muted">${items.filter((x2) => x2.status === "completed").length}/${items.length}</span>${stalled ? '<span class="plan-state">\u672A\u5B8C\u6210</span>' : ""}</div><ul>${items.map((x2) => `<li class="${doing(x2) ? live ? "doing" : "stalled" : x2.status === "completed" ? "done" : ""}">${mark(x2)}<span>${esc9(x2.text)}</span></li>`).join("")}</ul></div>`;
 }
 var steerNotes = {
   pending: ["clock", "\u63D2\u8BDD \xB7 \u7B49\u5F85\u63D2\u5165\u4E0B\u4E00\u6B65"],
@@ -21304,16 +21576,16 @@ function userBlock(e, discarded, steers) {
   let note = "";
   if (e.delivery === "steer") {
     const s = steers.get(e.steerId), key = steerNotes[s?.state] ? s.state : "pending", [ico, text3] = steerNotes[key];
-    note = `<div class="user-note ${key}"${s?.reason ? ` title="${esc8(s.reason)}"` : ""}>${icon(ico)}<span>${esc8(text3)}${key === "failed" && s?.reason ? `\uFF1A${esc8(s.reason)}` : ""}</span></div>`;
+    note = `<div class="user-note ${key}"${s?.reason ? ` title="${esc9(s.reason)}"` : ""}>${icon(ico)}<span>${esc9(text3)}${key === "failed" && s?.reason ? `\uFF1A${esc9(s.reason)}` : ""}</span></div>`;
   } else if (e.fromQueue?.length) note = `<div class="user-note queued">${icon("clock")}<span>${e.fromQueue.length > 1 ? `\u6392\u961F\u7684 ${e.fromQueue.length} \u6761\u6D88\u606F\uFF0C\u5408\u5E76\u53D1\u51FA` : "\u6392\u961F\u6D88\u606F\uFF0C\u4E0A\u4E00\u8F6E\u7ED3\u675F\u540E\u53D1\u51FA"}</span></div>`;
-  return `<article class="message user-message${e.delivery === "steer" ? " steer" : ""}">${userMediaHtml(e.attachments, discarded)}${e.text ? `<div class="user-bubble">${esc8(e.text)}</div>` : ""}${note}<div class="user-meta">${clock(e.at)}</div></article>`;
+  return `<article class="message user-message${e.delivery === "steer" ? " steer" : ""}">${userMediaHtml(e.attachments, discarded)}${refs.tags(e.references)}${e.text ? `<div class="user-bubble">${esc9(e.text)}</div>` : ""}${note}<div class="user-meta">${clock(e.at)}</div></article>`;
 }
-function miscBlock(e, ico, label) {
-  return `<details class="tool" data-expand="${esc8(e.id)}"><summary>${icon(ico, "tool-status")}<span class="tool-name">${label}</span><span class="tool-summary">${esc8(toolSummary(e))}</span>${icon("chevronRight", "tool-caret")}</summary><div class="tool-body"><pre>${esc8(clip2(e.text ?? pretty(e.data ?? {})))}</pre></div></details>`;
+function miscBlock(e, ico, label2) {
+  return `<details class="tool" data-expand="${esc9(e.id)}"><summary>${icon(ico, "tool-status")}<span class="tool-name">${label2}</span><span class="tool-summary">${esc9(toolSummary(e))}</span>${icon("chevronRight", "tool-caret")}</summary><div class="tool-body"><pre>${esc9(clip2(e.text ?? pretty(e.data ?? {})))}</pre></div></details>`;
 }
 function diffBlock(e) {
   const text3 = typeof e.text === "string" && e.text ? e.text : null;
-  return `<details class="tool diff-event" data-expand="diff-${esc8(e.turnId ?? e.id)}"><summary>${icon("fileDiff", "tool-status")}<span class="tool-name">\u4EE3\u7801\u53D8\u66F4</span><span class="tool-summary">${esc8(text3 ? diffStat(text3) : "\u5DE5\u4F5C\u533A\u53D8\u66F4")}</span>${icon("chevronRight", "tool-caret")}</summary><div class="tool-body">${text3 ? diffHtml(text3) : `<pre>${esc8(clip2(pretty(e.data)))}</pre>`}</div></details>`;
+  return `<details class="tool diff-event" data-expand="diff-${esc9(e.turnId ?? e.id)}"><summary>${icon("fileDiff", "tool-status")}<span class="tool-name">\u4EE3\u7801\u53D8\u66F4</span><span class="tool-summary">${esc9(text3 ? diffStat(text3) : "\u5DE5\u4F5C\u533A\u53D8\u66F4")}</span>${icon("chevronRight", "tool-caret")}</summary><div class="tool-body">${text3 ? diffHtml(text3) : `<pre>${esc9(clip2(pretty(e.data)))}</pre>`}</div></details>`;
 }
 function turnEndBlock(e) {
   const t = e.turnId ? metrics.turn(e.turnId) : null, why = ["completed", "paused"].includes(e.status) ? "" : stopLabel(e.reason);
@@ -21327,7 +21599,7 @@ function turnEndBlock(e) {
   if (turnCredits?.version === 2) {
     const seg = formatTurnCreditsSegment(t?.credits ?? null, null, turnCredits);
     if (seg) {
-      creditHtml = seg.tone === "danger" ? `<span class="eff-danger" title="${esc8(seg.title)}">${esc8(seg.text)}</span>` : seg.tone === "warn" ? `<span class="eff-warn" title="${esc8(seg.title)}">${esc8(seg.text)}</span>` : seg.title ? `<span title="${esc8(seg.title)}">${esc8(seg.text)}</span>` : esc8(seg.text);
+      creditHtml = seg.tone === "danger" ? `<span class="eff-danger" title="${esc9(seg.title)}">${esc9(seg.text)}</span>` : seg.tone === "warn" ? `<span class="eff-warn" title="${esc9(seg.title)}">${esc9(seg.text)}</span>` : seg.title ? `<span title="${esc9(seg.title)}">${esc9(seg.text)}</span>` : esc9(seg.text);
     }
   } else if (t?.credits != null) head.push(`\u79EF\u5206 ${t.creditsPartial ? "\u2265" : ""}${creditText(t.credits)}`);
   else {
@@ -21336,10 +21608,10 @@ function turnEndBlock(e) {
     if (estText) head.push(estText);
   }
   const extras = turnExtras(e.stats);
-  let inner2 = head.map(esc8).join(" \xB7 ");
+  let inner2 = head.map(esc9).join(" \xB7 ");
   if (creditHtml) inner2 += (inner2 ? " \xB7 " : "") + creditHtml;
-  if (extras.length) inner2 += (inner2 ? " \xB7 " : "") + extras.map(esc8).join(" \xB7 ");
-  return `<div class="turn-end ${esc8(e.status)}"><span>${inner2}</span></div>`;
+  if (extras.length) inner2 += (inner2 ? " \xB7 " : "") + extras.map(esc9).join(" \xB7 ");
+  return `<div class="turn-end ${esc9(e.status)}"><span>${inner2}</span></div>`;
 }
 var creditText = (v2) => v2 >= 100 ? String(Math.round(v2)) : String(Number(v2.toFixed(v2 < 10 ? 2 : 1)));
 function sessionTotalHtml(total, hasEffCredits = false) {
@@ -21351,20 +21623,20 @@ function sessionTotalHtml(total, hasEffCredits = false) {
     ...total.credits != null ? [`\u79EF\u5206 ${total.creditsPartial ? "\u2265" : ""}${creditText(total.credits)}`] : []
   ];
   const tip = hasEffCredits ? "\u8FD9\u4E2A\u4F1A\u8BDD\u5230\u672C\u8F6E\u7ED3\u675F\u4E3A\u6B62\u7684\u5168\u90E8\u8BF7\u6C42\uFF0C\u5305\u62EC\u81EA\u52A8\u5BA1\u67E5\u3001\u6807\u9898\u3001\u957F\u671F\u8981\u6C42\u8BC6\u522B\u8FD9\u4E9B\u8F85\u52A9\u8BF7\u6C42\u3002\u79EF\u5206\u662F Qoder \u6309\u8BF7\u6C42\u56DE\u62A5\u7684\u5B9E\u9645\u6263\u5206\uFF08\u5DF2\u542B\u6298\u6263\uFF09\uFF1BWorkBuddy \u7684\u4F30\u7B97\u4E0E\u5B9E\u6263\u5BF9\u8D26\u89C1\u4E0B\u65B9\u6548\u7387\u884C\u3002" : "\u8FD9\u4E2A\u4F1A\u8BDD\u5230\u672C\u8F6E\u7ED3\u675F\u4E3A\u6B62\u7684\u5168\u90E8\u8BF7\u6C42\uFF0C\u5305\u62EC\u81EA\u52A8\u5BA1\u67E5\u3001\u6807\u9898\u3001\u957F\u671F\u8981\u6C42\u8BC6\u522B\u8FD9\u4E9B\u8F85\u52A9\u8BF7\u6C42\u3002\u79EF\u5206\u662F Qoder \u6309\u8BF7\u6C42\u56DE\u62A5\u7684\u5B9E\u9645\u6263\u5206\uFF08\u5DF2\u542B\u6298\u6263\uFF09\uFF1BWorkBuddy \u4E0D\u6309\u8BF7\u6C42\u56DE\u62A5\u79EF\u5206\uFF0C\u4E0D\u7B97\u5728\u5185\u3002";
-  return `<div class="turn-total" title="${esc8(tip)}">\u672C\u4F1A\u8BDD\u7D2F\u8BA1 ${parts.map(esc8).join(" \xB7 ")}</div>`;
+  return `<div class="turn-total" title="${esc9(tip)}">\u672C\u4F1A\u8BDD\u7D2F\u8BA1 ${parts.map(esc9).join(" \xB7 ")}</div>`;
 }
 function sessionEfficiencyHtml(stats) {
   const info = formatEfficiencyLine(stats);
   if (!info) return "";
   const body = info.segments.map((seg) => {
-    if (seg.tone === "danger") return `<span class="eff-danger">${esc8(seg.text)}</span>`;
-    if (seg.tone === "warn" || seg.warn) return `<span class="eff-warn">${esc8(seg.text)}</span>`;
-    return esc8(seg.text);
+    if (seg.tone === "danger") return `<span class="eff-danger">${esc9(seg.text)}</span>`;
+    if (seg.tone === "warn" || seg.warn) return `<span class="eff-warn">${esc9(seg.text)}</span>`;
+    return esc9(seg.text);
   }).join(" \xB7 ");
-  return `<div class="turn-efficiency" title="${esc8(info.tooltip)}">\u6548\u7387 ${body}</div>`;
+  return `<div class="turn-efficiency" title="${esc9(info.tooltip)}">\u6548\u7387 ${body}</div>`;
 }
 function renderChat(quiet = false) {
-  const chat = $2("#chat"), scroller = $2("#scroller");
+  const chat = $3("#chat"), scroller = $3("#scroller");
   if (!chat || !scroller) return;
   const s = session(), running2 = busy(s), events = state.events, blocks = [], keys = /* @__PURE__ */ new Set();
   const add = (key, html2, work) => {
@@ -21398,7 +21670,7 @@ function renderChat(quiet = false) {
     else if (e.type === "text") {
       if (!e.text?.trim()) continue;
       add(`text:${e.id}`, `<article class="message"><div class="message-content markdown">${cachedMarkdown(e)}</div><div class="message-tools"><button class="icon-btn xs copy-answer" title="\u590D\u5236">${icon("copy")}</button></div></article>`);
-    } else if (e.type === "thinking") add(`thinking:${e.id}`, () => `<details class="thinking" data-expand="thinking-${esc8(e.id)}"><summary>${icon("bulb")}<span>\u601D\u8003\u8FC7\u7A0B</span><span class="muted">${(e.text ?? "").length.toLocaleString()} \u5B57</span>${icon("chevronRight", "tool-caret")}</summary><div class="thinking-body">${esc8(clip2(e.text ?? "", 6e4))}</div></details>`, { thinking: true });
+    } else if (e.type === "thinking") add(`thinking:${e.id}`, () => `<details class="thinking" data-expand="thinking-${esc9(e.id)}"><summary>${icon("bulb")}<span>\u601D\u8003\u8FC7\u7A0B</span><span class="muted">${(e.text ?? "").length.toLocaleString()} \u5B57</span>${icon("chevronRight", "tool-caret")}</summary><div class="thinking-body">${esc9(clip2(e.text ?? "", 6e4))}</div></details>`, { thinking: true });
     else if (["tool-start", "tool-output", "tool-end"].includes(e.type)) {
       const key = toolKey(e);
       if (!key) {
@@ -21418,13 +21690,13 @@ function renderChat(quiet = false) {
     else if (e.type === "approval" || e.type === "question") add(`approval:${e.approvalId ?? e.id}`, approvalBlock(e, resolved));
     else if (e.type === "notice" && e.source === "long-term-rule") {
       if (!e.undone) add(`note:${e.id}`, ruleNoticeHtml(e, rulesUndone.has(e.ruleId)));
-    } else if (e.type === "notice" && e.source === "auto-review" && /^自动审查已允许/.test(e.text ?? "")) add(`note:${e.id}`, () => `<div class="event-note notice quiet" title="${esc8(e.text)}">${icon("shield")}<span>${esc8(e.text)}</span></div>`, { review: true });
+    } else if (e.type === "notice" && e.source === "auto-review" && /^自动审查已允许/.test(e.text ?? "")) add(`note:${e.id}`, () => `<div class="event-note notice quiet" title="${esc9(e.text)}">${icon("shield")}<span>${esc9(e.text)}</span></div>`, { review: true });
     else if (e.type === "error" || e.type === "notice") {
       if (e.type === "error" && upstreamSaid.has(`${e.turnId}\0${e.text}`)) continue;
       const note = e.type === "notice" && e.source === "gateway" ? gatewayNotice(e.text) : null;
       if (note?.transient) continue;
       const quiet2 = e.type === "notice" && e.source === "native-warning";
-      add(`note:${e.id}`, `<div class="event-note ${e.type}${quiet2 ? " quiet" : ""}"${quiet2 ? ` title="${esc8(e.text)}"` : ""}>${icon(e.type === "error" ? "alert" : "info")}<span>${esc8(note ? `${note.long}${note.detail ? ` \xB7 ${note.detail}` : ""}` : e.text)}</span>${e.detail ? `<details><summary>\u8BCA\u65AD\u8BE6\u60C5</summary><pre>${esc8(e.detail)}</pre></details>` : ""}</div>`);
+      add(`note:${e.id}`, `<div class="event-note ${e.type}${quiet2 ? " quiet" : ""}"${quiet2 ? ` title="${esc9(e.text)}"` : ""}>${icon(e.type === "error" ? "alert" : "info")}<span>${esc9(note ? `${note.long}${note.detail ? ` \xB7 ${note.detail}` : ""}` : e.text)}</span>${e.detail ? `<details><summary>\u8BCA\u65AD\u8BE6\u60C5</summary><pre>${esc9(e.detail)}</pre></details>` : ""}</div>`);
     } else if (e.type === "upstream-error") {
       const last = blocks.at(-1);
       if (sameUpstream(last?.upstream?.e, e)) {
@@ -21437,7 +21709,7 @@ function renderChat(quiet = false) {
     } else if (e.type === "turn-end") {
       const said = new Set(events.filter((x2) => x2.turnId === e.turnId && ["error", "upstream-error"].includes(x2.type)).flatMap((x2) => [x2.text, x2.message]));
       const note = e.status === "completed" ? "" : stopNote(e.reason, said);
-      if (note) add(`stop:${e.id}`, `<div class="event-note error">${icon("alert")}<span>${esc8(note)}</span></div>`);
+      if (note) add(`stop:${e.id}`, `<div class="event-note error">${icon("alert")}<span>${esc9(note)}</span></div>`);
       add(`end:${e.id}`, turnEndBlock(e));
       const total = sessionTotalHtml(metrics.totalUntil(Date.parse(e.at ?? "")), effSessions.get(state.sessionId)?.sessionStats?.credits?.version === 2);
       if (total) add(`total:${e.id}`, total);
@@ -21451,7 +21723,7 @@ function renderChat(quiet = false) {
   else if (!events.length) add("empty", `<div class="empty-chat">${icon("spark")}<span>\u4F1A\u8BDD\u5DF2\u51C6\u5907\u597D\uFF0C\u53D1\u9001\u7B2C\u4E00\u4E2A\u4EFB\u52A1\u5F00\u59CB\u534F\u4F5C\u3002</span></div>`);
   if (running2) {
     const now = activityOf(s);
-    add("working", `<div class="working" data-state="${esc8(now.kind)}"><span class="pulse"></span><span class="working-label">${esc8(now.long)}</span>${now.detail ? `<span class="working-detail" title="${esc8(now.detail)}">${esc8(now.detail)}</span>` : ""}<span class="working-elapsed" id="working-elapsed">${elapsed(turnStartedAt())}</span></div>`);
+    add("working", `<div class="working" data-state="${esc9(now.kind)}"><span class="pulse"></span><span class="working-label">${esc9(now.long)}</span>${now.detail ? `<span class="working-detail" title="${esc9(now.detail)}">${esc9(now.detail)}</span>` : ""}<span class="working-elapsed" id="working-elapsed">${elapsed(turnStartedAt())}</span></div>`);
   }
   const near = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
   patchBlocks(chat, foldRuns(blocks).map((b) => b.fold ? foldBlock(b.fold, running2, open2) : [b.key, b.work ? b.html() : b.html]), quiet);
@@ -21568,7 +21840,7 @@ function refreshBalances() {
       if (!account || !state.snapshot?.catalog?.[source]) return;
       state.snapshot.catalog[source].account = account;
       renderTopbar();
-      const list = menu?.kind === "model" ? $2("#menu-list") : null;
+      const list = menu?.kind === "model" ? $3("#menu-list") : null;
       if (list) list.innerHTML = modelListHtml();
     }).catch(() => {
     });
@@ -21576,23 +21848,23 @@ function refreshBalances() {
 }
 setInterval(() => {
   if (menu?.kind !== "model") return;
-  const list = $2("#menu-list");
+  const list = $3("#menu-list");
   if (list && !state.menuSearch) list.innerHTML = modelListHtml();
 }, 6e4);
 function closeMenu() {
   menu = null;
-  const el = $2("#popover");
+  const el = $3("#popover");
   el.classList.add("hidden");
   el.innerHTML = "";
 }
 function paintMenu() {
   if (!menu) return;
-  const el = $2("#popover");
+  const el = $3("#popover");
   el.className = `popover ${menu.kind}-menu`;
   el.innerHTML = menu.kind === "model" ? modelMenuHtml() : menu.kind === "budget" ? budgetMenuHtml() : menu.kind === "env" ? envMenuHtml() : menu.kind === "folder" ? folderMenuHtml() : menu.kind === "permission" ? permissionMenuHtml() : menu.kind === "file" ? fileMenuHtml() : menu.kind === "link" ? linkMenuHtml() : menu.kind === "edit" ? editMenuHtml() : menu.kind === "sessions" ? sessionsMenuHtml() : sessionMenuHtml();
   bind("#menu-search", "input", (e) => {
     state.menuSearch = e.target.value;
-    const list = $2("#menu-list");
+    const list = $3("#menu-list");
     if (list) list.innerHTML = modelListHtml();
   });
   bind("#eff-budget-input", "keydown", (e) => {
@@ -21604,13 +21876,13 @@ function paintMenu() {
   bindNativeInputs();
   if (menu.kind === "model") syncNativeChoice();
   placeMenu();
-  $2("#popover .menu-item.selected")?.scrollIntoView({ block: "nearest" });
-  $2("#menu-search")?.focus();
-  if (menu.kind === "budget") $2("#eff-budget-input")?.focus();
+  $3("#popover .menu-item.selected")?.scrollIntoView({ block: "nearest" });
+  $3("#menu-search")?.focus();
+  if (menu.kind === "budget") $3("#eff-budget-input")?.focus();
 }
 function placeMenu() {
   if (!menu) return;
-  const anchor = document.getElementById(menu.anchorId), el = $2("#popover");
+  const anchor = document.getElementById(menu.anchorId), el = $3("#popover");
   if (!anchor && !menu.at) {
     closeMenu();
     return;
@@ -21631,9 +21903,9 @@ var fileTarget = (node) => {
 var locateFile = (path2) => call("file:locate", { projectId: state.projectId, path: path2 });
 function fileMenuHtml() {
   const f2 = menu.file, here = f2.inside && f2.exists, name = f2.path.split(/[\\/]/).filter(Boolean).pop() ?? f2.path;
-  const item = (id, glyph, label, on = true) => `<button class="menu-item" data-file-menu="${id}" ${on ? "" : "disabled"}>${icon(glyph, "mi-icon")}<span class="mi-main"><span class="mi-name">${label}</span></span></button>`;
+  const item = (id, glyph, label2, on = true) => `<button class="menu-item" data-file-menu="${id}" ${on ? "" : "disabled"}>${icon(glyph, "mi-icon")}<span class="mi-main"><span class="mi-name">${label2}</span></span></button>`;
   const note = here ? "" : `<div class="menu-note">${icon("info")}<span>${f2.inside ? "\u8FD9\u4E2A\u6587\u4EF6\u5DF2\u7ECF\u4E0D\u5B58\u5728" : "\u4E0D\u5728\u5F53\u524D\u5DE5\u4F5C\u6587\u4EF6\u5939\u91CC\uFF0C\u53EA\u80FD\u590D\u5236\u8DEF\u5F84"}</span></div>`;
-  return `<div class="menu-label" title="${esc8(f2.path)}">${esc8(name)}</div>${item("preview", "eye", "\u9884\u89C8", here && !!f2.preview)}${item("reveal", "folder", "\u5728\u8D44\u6E90\u7BA1\u7406\u5668\u4E2D\u663E\u793A", here)}${item("open", "external", "\u7528\u9ED8\u8BA4\u5E94\u7528\u6253\u5F00", here && f2.kind === "file" && f2.openable !== false)}${item("copy", "copy", "\u590D\u5236\u8DEF\u5F84")}${note}${here && f2.kind === "file" && f2.openable === false ? `<div class="menu-note">${icon("info")}<span>\u8FD9\u7C7B\u6587\u4EF6\u53EF\u80FD\u4F1A\u8FD0\u884C\u7A0B\u5E8F\uFF0C\u4E0D\u80FD\u76F4\u63A5\u6253\u5F00\uFF0C\u53EF\u4EE5\u5728\u8D44\u6E90\u7BA1\u7406\u5668\u91CC\u67E5\u770B</span></div>` : ""}`;
+  return `<div class="menu-label" title="${esc9(f2.path)}">${esc9(name)}</div>${item("preview", "eye", "\u9884\u89C8", here && !!f2.preview)}${item("reveal", "folder", "\u5728\u8D44\u6E90\u7BA1\u7406\u5668\u4E2D\u663E\u793A", here)}${item("open", "external", "\u7528\u9ED8\u8BA4\u5E94\u7528\u6253\u5F00", here && f2.kind === "file" && f2.openable !== false)}${item("copy", "copy", "\u590D\u5236\u8DEF\u5F84")}${note}${here && f2.kind === "file" && f2.openable === false ? `<div class="menu-note">${icon("info")}<span>\u8FD9\u7C7B\u6587\u4EF6\u53EF\u80FD\u4F1A\u8FD0\u884C\u7A0B\u5E8F\uFF0C\u4E0D\u80FD\u76F4\u63A5\u6253\u5F00\uFF0C\u53EF\u4EE5\u5728\u8D44\u6E90\u7BA1\u7406\u5668\u91CC\u67E5\u770B</span></div>` : ""}`;
 }
 var SELECTABLE = ".queue-text,pre,.code-view,.terminal-output,.thinking-body,.approval-summary,.upstream-message,.upstream-details,.user-bubble,.markdown,.mono,.transcript,.settings-body";
 var textField = (node) => {
@@ -21654,18 +21926,18 @@ function openEditMenu(e) {
 }
 function editMenuHtml() {
   const { selected: selected2 } = menu;
-  const item = (cmd, label, keys, enabled) => `<button class="menu-item" data-edit-cmd="${cmd}"${enabled ? "" : " disabled"}>${icon(cmd, "mi-icon")}<span class="mi-main"><span class="mi-name">${label}</span></span><span class="mi-key">${keys}</span></button>`;
+  const item = (cmd, label2, keys, enabled) => `<button class="menu-item" data-edit-cmd="${cmd}"${enabled ? "" : " disabled"}>${icon(cmd, "mi-icon")}<span class="mi-main"><span class="mi-name">${label2}</span></span><span class="mi-key">${keys}</span></button>`;
   return item("copy", "\u590D\u5236", "Ctrl+C", selected2) + item("selectAll", "\u5168\u9009", "Ctrl+A", true);
 }
 async function runEdit(cmd, m) {
   if (cmd === "selectAll" && !m?.field) {
-    const block = m?.block ?? $2("#chat");
+    const block = m?.block ?? $3("#chat");
     if (!block) return;
-    const range = document.createRange();
-    range.selectNodeContents(block);
+    const range2 = document.createRange();
+    range2.selectNodeContents(block);
     const sel = getSelection();
     sel.removeAllRanges();
-    sel.addRange(range);
+    sel.addRange(range2);
     return;
   }
   if (m?.field && document.activeElement !== m.field) m.field.focus();
@@ -21680,7 +21952,7 @@ document.addEventListener("mousedown", (e) => {
 }, true);
 function linkMenuHtml() {
   const { host } = new URL(menu.url);
-  return `<div class="menu-label" title="${esc8(menu.url)}">${esc8(host)}</div><button class="menu-item" data-link-menu="open">${icon("external", "mi-icon")}<span class="mi-main"><span class="mi-name">\u5728\u6D4F\u89C8\u5668\u4E2D\u6253\u5F00</span></span></button><button class="menu-item" data-link-menu="copy">${icon("copy", "mi-icon")}<span class="mi-main"><span class="mi-name">\u590D\u5236\u94FE\u63A5</span></span></button>`;
+  return `<div class="menu-label" title="${esc9(menu.url)}">${esc9(host)}</div><button class="menu-item" data-link-menu="open">${icon("external", "mi-icon")}<span class="mi-main"><span class="mi-name">\u5728\u6D4F\u89C8\u5668\u4E2D\u6253\u5F00</span></span></button><button class="menu-item" data-link-menu="copy">${icon("copy", "mi-icon")}<span class="mi-main"><span class="mi-name">\u590D\u5236\u94FE\u63A5</span></span></button>`;
 }
 async function previewFile(f2, line) {
   if (!f2.inside || !f2.exists) throw new Error(f2.inside ? "\u8FD9\u4E2A\u6587\u4EF6\u5DF2\u7ECF\u4E0D\u5B58\u5728" : "\u8FD9\u4E2A\u6587\u4EF6\u4E0D\u5728\u5F53\u524D\u5DE5\u4F5C\u6587\u4EF6\u5939\u91CC");
@@ -21708,17 +21980,17 @@ async function fileMenuAction(id, f2) {
   toast("\u5DF2\u590D\u5236\u8DEF\u5F84");
 }
 function folderMenuHtml() {
-  return `<div class="menu-label">\u5DE5\u4F5C\u6587\u4EF6\u5939</div>${state.snapshot.projects.map((p) => `<button class="menu-item${p.id === state.projectId ? " selected" : ""}" data-pick-folder="${p.id}">${icon("folder", "mi-icon")}<span class="mi-main"><span class="mi-name">${esc8(p.name)}</span><span class="mi-sub">${esc8(p.path)}</span></span>${p.id === state.projectId ? icon("check", "mi-check") : ""}</button>`).join("")}${state.snapshot.projects.length ? '<div class="menu-sep"></div>' : ""}<button class="menu-item" id="menu-open-folder">${icon("folderPlus", "mi-icon")}<span class="mi-main"><span class="mi-name">\u6253\u5F00\u6587\u4EF6\u5939\u2026</span></span></button>`;
+  return `<div class="menu-label">\u5DE5\u4F5C\u6587\u4EF6\u5939</div>${state.snapshot.projects.map((p) => `<button class="menu-item${p.id === state.projectId ? " selected" : ""}" data-pick-folder="${p.id}">${icon("folder", "mi-icon")}<span class="mi-main"><span class="mi-name">${esc9(p.name)}</span><span class="mi-sub">${esc9(p.path)}</span></span>${p.id === state.projectId ? icon("check", "mi-check") : ""}</button>`).join("")}${state.snapshot.projects.length ? '<div class="menu-sep"></div>' : ""}<button class="menu-item" id="menu-open-folder">${icon("folderPlus", "mi-icon")}<span class="mi-main"><span class="mi-name">\u6253\u5F00\u6587\u4EF6\u5939\u2026</span></span></button>`;
 }
 function envMenuHtml() {
   const s = session();
   if (s) {
     const r = runtime(s.runtimeId);
-    return `<div class="menu-label">\u8FD0\u884C\u73AF\u5883</div><div class="menu-static">${tile2(r)}<span class="mi-main"><span class="mi-name">${esc8(r?.name ?? s.runtimeId)}</span><span class="mi-sub">\u4F1A\u8BDD\u521B\u5EFA\u540E\u4E0D\u80FD\u66F4\u6362\u8FD0\u884C\u73AF\u5883\u3002\u8981\u6362\u73AF\u5883\uFF0C\u8BF7\u65B0\u5EFA\u4F1A\u8BDD\u3002</span></span>${icon("lock", "mi-check")}</div>`;
+    return `<div class="menu-label">\u8FD0\u884C\u73AF\u5883</div><div class="menu-static">${tile2(r)}<span class="mi-main"><span class="mi-name">${esc9(r?.name ?? s.runtimeId)}</span><span class="mi-sub">\u4F1A\u8BDD\u521B\u5EFA\u540E\u4E0D\u80FD\u66F4\u6362\u8FD0\u884C\u73AF\u5883\u3002\u8981\u6362\u73AF\u5883\uFF0C\u8BF7\u65B0\u5EFA\u4F1A\u8BDD\u3002</span></span>${icon("lock", "mi-check")}</div>`;
   }
   return `<div class="menu-label">\u8FD0\u884C\u73AF\u5883 \xB7 \u5148\u9009\u73AF\u5883\uFF0C\u518D\u9009\u6A21\u578B</div>${state.snapshot.runtimes.map((r) => {
     const ok = usable(r), current = ok && r.id === state.runtimeId;
-    return `<button class="menu-item env-item${current ? " selected" : ""}" data-env="${r.id}" ${ok ? "" : "disabled"}>${tile2(r)}<span class="mi-main"><span class="mi-name">${esc8(r.name)}<span class="mi-tag">${esc8(r.protocol)}</span></span><span class="mi-sub">${ok ? esc8(r.description) : r.checking ? esc8(unusableReason(r)) : `${esc8(unusableReason(r))} \xB7 \u53EF\u5728\u8BBE\u7F6E \u2192 \u8FD0\u884C\u73AF\u5883\u91CC\u5B89\u88C5\u6216\u6307\u5B9A\u8DEF\u5F84`}</span></span>${current ? icon("check", "mi-check") : ""}</button>`;
+    return `<button class="menu-item env-item${current ? " selected" : ""}" data-env="${r.id}" ${ok ? "" : "disabled"}>${tile2(r)}<span class="mi-main"><span class="mi-name">${esc9(r.name)}<span class="mi-tag">${esc9(r.protocol)}</span></span><span class="mi-sub">${ok ? esc9(r.description) : r.checking ? esc9(unusableReason(r)) : `${esc9(unusableReason(r))} \xB7 \u53EF\u5728\u8BBE\u7F6E \u2192 \u8FD0\u884C\u73AF\u5883\u91CC\u5B89\u88C5\u6216\u6307\u5B9A\u8DEF\u5F84`}</span></span>${current ? icon("check", "mi-check") : ""}</button>`;
   }).join("")}<div class="menu-sep"></div><button class="menu-item subtle" data-open-settings="runtimes">${icon("settings", "mi-icon")}<span class="mi-main"><span class="mi-name">\u7BA1\u7406\u8FD0\u884C\u73AF\u5883\u2026</span></span></button>`;
 }
 function sessionMenuHtml() {
@@ -21727,9 +21999,9 @@ function sessionMenuHtml() {
 }
 function sessionsMenuHtml() {
   const list = sessionsById(menu.ids), one = list.length === 1 ? list[0] : null, n = list.length, allBusy = list.every(busy);
-  const label = menu.label ?? (one ? one.title : `\u5DF2\u9009 ${n} \u4E2A\u4F1A\u8BDD`);
+  const label2 = menu.label ?? (one ? one.title : `\u5DF2\u9009 ${n} \u4E2A\u4F1A\u8BDD`);
   const item = (act, ico, name, sub2 = "", cls = "", disabled = false) => `<button class="menu-item${cls}" data-sessions-menu="${act}" ${disabled ? "disabled" : ""}>${icon(ico, "mi-icon")}<span class="mi-main"><span class="mi-name">${name}</span>${sub2 ? `<span class="mi-sub">${sub2}</span>` : ""}</span></button>`;
-  return `<div class="menu-label" title="${esc8(label)}">${esc8(label)}</div>` + (one ? item("open", "external", "\u6253\u5F00") + item("select", "check", selected.has(one.id) ? "\u53D6\u6D88\u9009\u62E9" : "\u9009\u62E9", "Ctrl \u70B9\u9009\u591A\u4E2A\uFF0CShift \u8FDE\u9009") : menu.label ? item("select", "check", "\u5168\u90E8\u9009\u4E2D") : "") + '<div class="menu-sep"></div>' + item("archive", "archive", one ? "\u5F52\u6863" : `\u5F52\u6863\u8FD9 ${n} \u4E2A`, "", "", allBusy) + item("delete", "trash", one ? "\u5220\u9664\u2026" : `\u5220\u9664\u8FD9 ${n} \u4E2A\u2026`, "\u6C38\u4E45\u5220\u9664\u8BB0\u5F55\u548C\u9644\u4EF6\uFF0C\u65E0\u6CD5\u6062\u590D", " danger", allBusy);
+  return `<div class="menu-label" title="${esc9(label2)}">${esc9(label2)}</div>` + (one ? item("open", "external", "\u6253\u5F00") + item("select", "check", selected.has(one.id) ? "\u53D6\u6D88\u9009\u62E9" : "\u9009\u62E9", "Ctrl \u70B9\u9009\u591A\u4E2A\uFF0CShift \u8FDE\u9009") : menu.label ? item("select", "check", "\u5168\u90E8\u9009\u4E2D") : "") + '<div class="menu-sep"></div>' + item("archive", "archive", one ? "\u5F52\u6863" : `\u5F52\u6863\u8FD9 ${n} \u4E2A`, "", "", allBusy) + item("delete", "trash", one ? "\u5220\u9664\u2026" : `\u5220\u9664\u8FD9 ${n} \u4E2A\u2026`, "\u6C38\u4E45\u5220\u9664\u8BB0\u5F55\u548C\u9644\u4EF6\uFF0C\u65E0\u6CD5\u6062\u590D", " danger", allBusy);
 }
 var sourcePrefix = { qoder: "Q-", workbuddy: "W-", opencode: "OC-", openai: "API-" };
 var sourceName = (m) => `${sourcePrefix[m?.source] ?? ""}${m?.name ?? ""}`;
@@ -21770,6 +22042,7 @@ function priceNow(pricing, now = /* @__PURE__ */ new Date()) {
   if (!pricing) return null;
   const until = pricing.freeUntil ? Date.parse(pricing.freeUntil) : NaN;
   const free = pricing.free === true && (!Number.isFinite(until) || until > now.getTime());
+  if (pricing.offerId && !free) return { free: false, expired: true, value: null, base: null };
   const base = Number.isFinite(pricing.base) ? pricing.base : null;
   let active = null, next = null;
   for (const w2 of Array.isArray(pricing.windows) ? pricing.windows : []) {
@@ -21790,27 +22063,28 @@ var windowText = (w2) => `${windowWord(w2)} ${w2.start}\u2013${w2.end}${w2.timez
 function priceTag(m) {
   const p = priceNow(m.pricing);
   if (!p) return "";
+  if (p.expired) return '<span class="mi-tag price" title="\u8BF7\u5237\u65B0\u76EE\u5F55\u5E76\u91CD\u65B0\u9009\u62E9">\u9650\u514D\u5230\u671F</span>';
   const tip = ["\u79EF\u5206\u500D\u7387" + (Number.isFinite(p.base) ? ` ${factorText(p.base)}` : ""), m.pricing.original && m.pricing.original !== p.base ? `\u539F\u4EF7 ${factorText(m.pricing.original)}` : "", m.pricing.badge, ...(m.pricing.windows ?? []).map(windowText), m.pricing.peak?.note, p.until ? `\u9650\u514D\u81F3 ${new Date(p.until).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : ""].filter(Boolean).join("\n");
-  if (p.free) return `<span class="mi-tag price free" title="${esc8(tip)}">${m.pricing.limited || p.until ? "\u9650\u514D" : "\u514D\u8D39"}</span>`;
+  if (p.free) return `<span class="mi-tag price free" title="${esc9(tip)}">${m.pricing.limited || p.until ? "\u9650\u514D" : "\u514D\u8D39"}</span>`;
   if (p.value === null) return "";
-  const peak = p.peak ? `<span class="mi-tag price peak" title="${esc8(m.pricing.peak?.note ?? "")}">${esc8(m.pricing.peak?.label || "\u9AD8\u5CF0")} \xD7${m.pricing.peak?.factor ?? 2}</span>` : "";
+  const peak = p.peak ? `<span class="mi-tag price peak" title="${esc9(m.pricing.peak?.note ?? "")}">${esc9(m.pricing.peak?.label || "\u9AD8\u5CF0")} \xD7${m.pricing.peak?.factor ?? 2}</span>` : "";
   const original = Number.isFinite(m.pricing.original) && m.pricing.original !== p.value ? m.pricing.original : p.active ? p.base : null;
-  if (p.active) return `<span class="mi-tag price deal" title="${esc8(tip)}">${esc8(windowWord(p.active))} ${factorText(p.value)}<s>${factorText(original)}</s></span>${peak}`;
-  const soon = p.next ? `<span class="mi-tag price soon" title="${esc8(tip)}">${p.next.wait < 60 ? `${p.next.wait} \u5206\u949F\u540E` : `${p.next.start} \u8D77`}${esc8(windowWord(p.next))} ${factorText(p.base * p.next.factor)}</span>` : "";
-  return `<span class="mi-tag price${original ? " deal" : ""}" title="${esc8(tip)}">${factorText(p.value)}${original ? `<s>${factorText(original)}</s>` : ""}</span>${peak}${soon}`;
+  if (p.active) return `<span class="mi-tag price deal" title="${esc9(tip)}">${esc9(windowWord(p.active))} ${factorText(p.value)}<s>${factorText(original)}</s></span>${peak}`;
+  const soon = p.next ? `<span class="mi-tag price soon" title="${esc9(tip)}">${p.next.wait < 60 ? `${p.next.wait} \u5206\u949F\u540E` : `${p.next.start} \u8D77`}${esc9(windowWord(p.next))} ${factorText(p.base * p.next.factor)}</span>` : "";
+  return `<span class="mi-tag price${original ? " deal" : ""}" title="${esc9(tip)}">${factorText(p.value)}${original ? `<s>${factorText(original)}</s>` : ""}</span>${peak}${soon}`;
 }
 function modelItemHtml(m) {
-  return `<button class="menu-item model-item${m.key === state.modelKey ? " selected" : ""}" data-model-key="${esc8(m.key)}"><span class="mi-main"><span class="mi-name">${esc8(sourceName(m))}</span><span class="mi-sub mono">${esc8(m.id)}</span></span><span class="mi-tags">${priceTag(m)}${m.reasoning.some((e) => e !== "none") ? '<span class="mi-tag">\u601D\u8003</span>' : ""}${m.contextMaximum ? `<span class="mi-tag">${compact(m.contextMaximum)}</span>` : ""}</span>${m.key === state.modelKey ? icon("check", "mi-check") : ""}</button>`;
+  return `<button class="menu-item model-item${m.key === state.modelKey ? " selected" : ""}" data-model-key="${esc9(m.key)}"><span class="mi-main"><span class="mi-name">${esc9(sourceName(m))}</span><span class="mi-sub mono">${esc9(m.id)}</span></span><span class="mi-tags">${priceTag(m)}${m.reasoning.some((e) => e !== "none") ? '<span class="mi-tag">\u601D\u8003</span>' : ""}${m.contextMaximum ? `<span class="mi-tag">${compact(m.contextMaximum)}</span>` : ""}</span>${m.key === state.modelKey ? icon("check", "mi-check") : ""}</button>`;
 }
 async function switchToFreeGroup() {
   const pending2 = menu, previous = state.runtimeId;
-  if (pending2?.kind !== "model" || session() || $2("#modal").open) return;
+  if (pending2?.kind !== "model" || session() || $3("#modal").open) return;
   const ok = await confirmDialog("\u5207\u6362\u8FD0\u884C\u73AF\u5883", '<p class="modal-text">\u5C06\u5207\u6362\u5230opencode\u73AF\u5883</p>');
   if (!ok || pending2 !== menu || session() || state.runtimeId !== previous) return;
   if (!selectRuntime("opencode", { browseFree: true })) return;
   openGroups.add(freeGroup);
   repaintParams();
-  const head = $2('[data-model-group="opencode-free"]');
+  const head = $3('[data-model-group="opencode-free"]');
   head?.focus({ preventScroll: true });
   head?.scrollIntoView({ block: "start" });
 }
@@ -21818,20 +22092,20 @@ function modelListHtml() {
   const env = state.runtimeId, q2 = state.menuSearch.trim().toLowerCase(), catalog = models();
   const groups = Object.keys(sourceNames).flatMap((id) => id === "opencode" ? [id, freeGroup] : [id]).map((group) => {
     const free = group === freeGroup, requiresSwitch = free && env !== "opencode";
-    const label = free ? "OpenCode \u514D\u8D39\u6A21\u578B" : group === "opencode" ? "OpenCode Go" : sourceNames[group];
+    const label2 = free ? "OpenCode \u514D\u8D39\u6A21\u578B" : group === "opencode" ? "OpenCode Go" : sourceNames[group];
     const all = catalog.filter((m) => free ? m.source === "opencode" && m.tier === "free" && compatible("opencode", m) : m.source === group && !(group === "opencode" && m.tier === "free") && compatible(env, m));
-    const list = all.filter((m) => !q2 || `${label} ${sourceName(m)} ${m.name} ${m.id}`.toLowerCase().includes(q2));
+    const list = all.filter((m) => !q2 || `${label2} ${sourceName(m)} ${m.name} ${m.id}`.toLowerCase().includes(q2));
     if (!list.length) return "";
     const open2 = !requiresSwitch && (!!q2 || openGroups.has(group)), chosen = all.find((m) => m.key === state.modelKey);
     const hint = requiresSwitch ? ' aria-description="\u4EC5\u80FD\u5728opencode\u73AF\u5883\u4F7F\u7528" aria-haspopup="dialog"' : "";
-    return `<div class="model-group${open2 ? " open" : ""}"><button class="model-group-head" data-model-group="${group}" aria-expanded="${open2}"${hint}>${icon("chevronRight", "mg-caret")}<span class="mg-name">${esc8(label)}</span><span class="mg-count">${q2 ? `${list.length}/${all.length}` : all.length} \u4E2A</span>${chosen && !open2 ? `<span class="mg-chosen" title="\u5F53\u524D\u9009\u62E9">${icon("check")}${esc8(sourceName(chosen))}</span>` : ""}</button>${open2 ? `<div class="model-group-body">${list.map(modelItemHtml).join("")}</div>` : ""}</div>`;
+    return `<div class="model-group${open2 ? " open" : ""}"><button class="model-group-head" data-model-group="${group}" aria-expanded="${open2}"${hint}>${icon("chevronRight", "mg-caret")}<span class="mg-name">${esc9(label2)}</span><span class="mg-count">${q2 ? `${list.length}/${all.length}` : all.length} \u4E2A</span>${chosen && !open2 ? `<span class="mg-chosen" title="\u5F53\u524D\u9009\u62E9">${icon("check")}${esc9(sourceName(chosen))}</span>` : ""}</button>${open2 ? `<div class="model-group-body">${list.map(modelItemHtml).join("")}</div>` : ""}</div>`;
   }).join("");
-  const native = !gatewayOnly(env) && (!q2 || "\u539F\u751F native".includes(q2)) ? `<div class="menu-label">\u539F\u751F</div><button class="menu-item model-item${state.modelKey === "native" ? " selected" : ""}" data-model-key="native"><span class="mi-main"><span class="mi-name">\u539F\u751F\u6A21\u578B\u8BBE\u7F6E</span><span class="mi-sub">\u4F7F\u7528 ${esc8(runtime(env)?.name ?? "")} \u81EA\u5DF1\u7684\u6A21\u578B\u4E0E\u767B\u5F55</span></span>${state.modelKey === "native" ? icon("check", "mi-check") : ""}</button>` : "";
+  const native = !gatewayOnly(env) && (!q2 || "\u539F\u751F native".includes(q2)) ? `<div class="menu-label">\u539F\u751F</div><button class="menu-item model-item${state.modelKey === "native" ? " selected" : ""}" data-model-key="native"><span class="mi-main"><span class="mi-name">\u539F\u751F\u6A21\u578B\u8BBE\u7F6E</span><span class="mi-sub">\u4F7F\u7528 ${esc9(runtime(env)?.name ?? "")} \u81EA\u5DF1\u7684\u6A21\u578B\u4E0E\u767B\u5F55</span></span>${state.modelKey === "native" ? icon("check", "mi-check") : ""}</button>` : "";
   return groups + native || `<div class="menu-empty">${models().length ? "\u6CA1\u6709\u5339\u914D\u7684\u6A21\u578B" : "\u8FD8\u6CA1\u6709\u6A21\u578B\u76EE\u5F55\u3002\u8BF7\u5230\u8BBE\u7F6E \u2192 \u6A21\u578B\u6E90\u914D\u7F6E\u6216\u5237\u65B0\u76EE\u5F55\u3002"}</div>`;
 }
 function effortRow(model, value) {
   if (!model.reasoning.length) return `<div class="param"><span class="param-label">${icon("bulb")}\u601D\u8003\u5F3A\u5EA6</span><span class="param-inline">\u6765\u6E90\u672A\u58F0\u660E\u6863\u4F4D\uFF0C\u4F7F\u7528\u9ED8\u8BA4</span></div>`;
-  return `<div class="param"><span class="param-label">${icon("bulb")}\u601D\u8003\u5F3A\u5EA6</span><div class="seg">${["", ...model.reasoning].map((e) => `<button class="${value === e ? "on" : ""}" data-effort="${esc8(e)}">${e ? esc8(effortName(e)) : `\u9ED8\u8BA4${model.defaultReasoning ? `<small>${esc8(effortName(model.defaultReasoning))}</small>` : ""}`}</button>`).join("")}</div></div>`;
+  return `<div class="param"><span class="param-label">${icon("bulb")}\u601D\u8003\u5F3A\u5EA6</span><div class="seg">${["", ...model.reasoning].map((e) => `<button class="${value === e ? "on" : ""}" data-effort="${esc9(e)}">${e ? esc9(effortName(e)) : `\u9ED8\u8BA4${model.defaultReasoning ? `<small>${esc9(effortName(model.defaultReasoning))}</small>` : ""}`}</button>`).join("")}</div></div>`;
 }
 function contextRow(model, value) {
   if (!model.contexts.length) return "";
@@ -21840,10 +22114,10 @@ function contextRow(model, value) {
 function budgetRow(model, value, context) {
   if (!model.contextMaximum) return "";
   const max = budgetMax(model, context), text3 = value ? formatTokens(value) : "";
-  return `<div class="param"><span class="param-label">${icon("database")}\u672C\u5730\u538B\u7F29\u9884\u7B97</span><div class="budget"><input id="budget-input" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="\u4E0D\u8BBE\u7F6E" value="${esc8(text3)}" data-max="${max ?? ""}" aria-describedby="budget-help" title="\u53EF\u4EE5\u5199 900K\u30011M\u30010.75M\u300190\u4E07 \u6216\u5177\u4F53\u6570\u5B57\uFF1BK\u3001M \u6309 1000 \u8FDB\u4F4D\uFF0C\u548C\u6A21\u578B\u6E90\u6807\u7684\u7A97\u53E3\u4E00\u81F4"><span class="budget-help" id="budget-help">${esc8(value ? budgetCheck(text3, { max }).text : `\u4F8B\u5982 200K\u30010.5M\uFF0C\u6700\u5927 ${compact(max)}`)}</span></div></div>`;
+  return `<div class="param"><span class="param-label">${icon("database")}\u672C\u5730\u538B\u7F29\u9884\u7B97</span><div class="budget"><input id="budget-input" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="\u4E0D\u8BBE\u7F6E" value="${esc9(text3)}" data-max="${max ?? ""}" aria-describedby="budget-help" title="\u53EF\u4EE5\u5199 900K\u30011M\u30010.75M\u300190\u4E07 \u6216\u5177\u4F53\u6570\u5B57\uFF1BK\u3001M \u6309 1000 \u8FDB\u4F4D\uFF0C\u548C\u6A21\u578B\u6E90\u6807\u7684\u7A97\u53E3\u4E00\u81F4"><span class="budget-help" id="budget-help">${esc9(value ? budgetCheck(text3, { max }).text : `\u4F8B\u5982 200K\u30010.5M\uFF0C\u6700\u5927 ${compact(max)}`)}</span></div></div>`;
 }
 function paintBudgetHelp(input) {
-  const help = $2("#budget-help");
+  const help = $3("#budget-help");
   if (!input || !help) return;
   const check = budgetCheck(input.value, { max: Number(input.dataset.max) || null });
   help.textContent = input.value.trim() ? check.text : `\u4F8B\u5982 200K\u30010.5M\uFF0C\u6700\u5927 ${compact(Number(input.dataset.max) || null)}`;
@@ -21866,39 +22140,39 @@ function nativeEfforts() {
 function nativeChoiceHtml() {
   const rows = nativeCatalog.get(state.runtimeId) ?? [];
   if (!rows.length) return "";
-  const group = (items, label) => items.length ? `<optgroup label="${label}">${items.map((r) => `<option value="${esc8(r.id)}">${esc8(r.name)} \xB7 ${esc8(r.id)}${r.hidden ? " \xB7 \u9690\u85CF" : ""}</option>`).join("")}</optgroup>` : "";
+  const group = (items, label2) => items.length ? `<optgroup label="${label2}">${items.map((r) => `<option value="${esc9(r.id)}">${esc9(r.name)} \xB7 ${esc9(r.id)}${r.hidden ? " \xB7 \u9690\u85CF" : ""}</option>`).join("")}</optgroup>` : "";
   return `<select id="native-model-choice" aria-label="\u5B8C\u6574\u539F\u751F\u6A21\u578B\u5217\u8868"><option value="">\u624B\u52A8\u586B\u5199 / \u539F\u751F\u5F53\u524D\u6A21\u578B</option>${group(rows.filter((r) => !r.hidden), "\u5E38\u89C4\u6A21\u578B")}${group(rows.filter((r) => r.hidden), "\u539F\u751F\u9690\u85CF\u6761\u76EE")}</select>`;
 }
 function nativeParamsHtml() {
   const rows = nativeCatalog.get(state.runtimeId) ?? [], canList = ["codex", "antigravity"].includes(state.runtimeId);
-  return `<div class="param"><span class="param-label">${icon("cpu")}\u539F\u751F\u6A21\u578B ID</span><div class="native-row"><input id="native-id" placeholder="\u7559\u7A7A\u4F7F\u7528\u539F\u751F\u5F53\u524D\u6A21\u578B" value="${esc8(state.nativeModel)}" autocomplete="off" spellcheck="false">${canList ? `<button class="btn sm" id="load-native-models">${rows.length ? "\u5237\u65B0\u76EE\u5F55" : "\u8BFB\u53D6\u539F\u751F\u76EE\u5F55"}</button>` : ""}</div></div>
+  return `<div class="param"><span class="param-label">${icon("cpu")}\u539F\u751F\u6A21\u578B ID</span><div class="native-row"><input id="native-id" placeholder="\u7559\u7A7A\u4F7F\u7528\u539F\u751F\u5F53\u524D\u6A21\u578B" value="${esc9(state.nativeModel)}" autocomplete="off" spellcheck="false">${canList ? `<button class="btn sm" id="load-native-models">${rows.length ? "\u5237\u65B0\u76EE\u5F55" : "\u8BFB\u53D6\u539F\u751F\u76EE\u5F55"}</button>` : ""}</div></div>
     <div id="native-choice-slot">${nativeChoiceHtml()}</div>
-    <div class="param"><span class="param-label">${icon("bulb")}\u601D\u8003\u5F3A\u5EA6</span><select id="native-effort"><option value="">\u539F\u751F\u9ED8\u8BA4</option>${nativeEfforts().map((e) => `<option value="${esc8(e)}" ${state.reasoning === e ? "selected" : ""}>${esc8(effortName(e))}</option>`).join("")}</select></div>
+    <div class="param"><span class="param-label">${icon("bulb")}\u601D\u8003\u5F3A\u5EA6</span><select id="native-effort"><option value="">\u539F\u751F\u9ED8\u8BA4</option>${nativeEfforts().map((e) => `<option value="${esc9(e)}" ${state.reasoning === e ? "selected" : ""}>${esc9(effortName(e))}</option>`).join("")}</select></div>
     <div class="param-hint" id="native-model-summary">${rows.length ? `\u5171 ${rows.length} \u4E2A\u539F\u751F\u6A21\u578B${rows.some((r) => r.hidden) ? `\uFF08\u542B ${rows.filter((r) => r.hidden).length} \u4E2A\u9690\u85CF\u6761\u76EE\uFF09` : ""}` : "\u5DE5\u5177\u3001\u6280\u80FD\u3001MCP \u4E0E\u6743\u9650\u90FD\u4F7F\u7528\u539F\u751F\u914D\u7F6E\u3002"}</div>
     <div class="param-actions"><button class="btn sm" id="save-model-default">${icon("check")}\u8BB0\u4F4F\u6B64\u642D\u914D</button></div>`;
 }
 function syncNativeChoice() {
-  const choice = $2("#native-model-choice");
+  const choice = $3("#native-model-choice");
   if (choice) choice.value = (nativeCatalog.get(state.runtimeId) ?? []).some((r) => r.id === state.nativeModel) ? state.nativeModel : "";
   repaintNativeEffort();
   renderComposerControls();
 }
 function repaintNativeEffort() {
-  const select = $2("#native-effort");
+  const select = $3("#native-effort");
   if (!select) return;
   const efforts = nativeEfforts();
   if (!efforts.includes(state.reasoning)) state.reasoning = "";
-  select.innerHTML = `<option value="">\u539F\u751F\u9ED8\u8BA4</option>${efforts.map((e) => `<option value="${esc8(e)}">${esc8(effortName(e))}</option>`).join("")}`;
+  select.innerHTML = `<option value="">\u539F\u751F\u9ED8\u8BA4</option>${efforts.map((e) => `<option value="${esc9(e)}">${esc9(effortName(e))}</option>`).join("")}`;
   select.value = state.reasoning;
 }
 function sessionParamsHtml(s) {
   const m = modelOf(s.selection), p = state.params;
   const native = s.selection.modelKey === "native";
-  if (!m || m.source === "antigravity") return `<div class="menu-session-head">${icon("lock")}<div><b>${esc8(m?.name ?? (native ? "\u539F\u751F\u6A21\u578B" : s.selection.modelKey))}</b><small>${esc8(native ? s.selection.nativeModel || "\u539F\u751F\u5F53\u524D\u6A21\u578B" : m ? m.id : "\u4E0D\u5728\u5F53\u524D\u6A21\u578B\u76EE\u5F55\u4E2D")}</small></div></div><div class="param-note">${icon("info")}<span>${m ? "Gemini \u7531 Antigravity \u539F\u751F\u6267\u884C\uFF0C\u53C2\u6570\u5728\u539F\u751F\u754C\u9762\u4E2D\u8C03\u6574\u3002" : native ? "\u539F\u751F\u6A21\u578B\u4F1A\u8BDD\u7684\u53C2\u6570\u8BF7\u5728\u539F\u751F\u754C\u9762\u4E2D\u8C03\u6574\u3002" : "\u8FD9\u4E2A\u6A21\u578B\u4E0D\u5728\u5F53\u524D\u76EE\u5F55\u4E2D\u3002\u8BF7\u5237\u65B0\u6A21\u578B\u6E90\uFF0C\u518D\u7528\u7F16\u8F91\u6846\u4E0A\u65B9\u7684\u201C\u91CD\u65B0\u786E\u8BA4\u6A21\u578B\u201D\u3002"}</span></div>`;
+  if (!m || m.source === "antigravity") return `<div class="menu-session-head">${icon("lock")}<div><b>${esc9(m?.name ?? (native ? "\u539F\u751F\u6A21\u578B" : s.selection.modelKey))}</b><small>${esc9(native ? s.selection.nativeModel || "\u539F\u751F\u5F53\u524D\u6A21\u578B" : m ? m.id : "\u4E0D\u5728\u5F53\u524D\u6A21\u578B\u76EE\u5F55\u4E2D")}</small></div></div><div class="param-note">${icon("info")}<span>${m ? "Gemini \u7531 Antigravity \u539F\u751F\u6267\u884C\uFF0C\u53C2\u6570\u5728\u539F\u751F\u754C\u9762\u4E2D\u8C03\u6574\u3002" : native ? "\u539F\u751F\u6A21\u578B\u4F1A\u8BDD\u7684\u53C2\u6570\u8BF7\u5728\u539F\u751F\u754C\u9762\u4E2D\u8C03\u6574\u3002" : "\u8FD9\u4E2A\u6A21\u578B\u4E0D\u5728\u5F53\u524D\u76EE\u5F55\u4E2D\u3002\u8BF7\u5237\u65B0\u6A21\u578B\u6E90\uFF0C\u518D\u7528\u7F16\u8F91\u6846\u4E0A\u65B9\u7684\u201C\u91CD\u65B0\u786E\u8BA4\u6A21\u578B\u201D\u3002"}</span></div>`;
   const running2 = busy(s), pending2 = s.selectionNext;
-  const queued = pending2 ? `<div class="param-pending">${icon("clock")}<span><b>\u5DF2\u6392\u961F</b>${esc8(paramsText(pending2))}<small>\u672C\u8F6E\u7ED3\u675F\u540E\u81EA\u52A8\u5E94\u7528</small></span><button class="btn sm" id="cancel-session-params">\u53D6\u6D88\u6392\u961F</button></div>` : "";
+  const queued = pending2 ? `<div class="param-pending">${icon("clock")}<span><b>\u5DF2\u6392\u961F</b>${esc9(paramsText(pending2))}<small>\u672C\u8F6E\u7ED3\u675F\u540E\u81EA\u52A8\u5E94\u7528</small></span><button class="btn sm" id="cancel-session-params">\u53D6\u6D88\u6392\u961F</button></div>` : "";
   const timing = running2 ? "\u4EFB\u52A1\u6B63\u5728\u8FD0\u884C\uFF1A\u65B0\u53C2\u6570\u5148\u6392\u961F\uFF0C\u672C\u8F6E\u7ED3\u675F\u540E\u81EA\u52A8\u5E94\u7528\uFF0C\u5E94\u7528\u524D\u53EF\u4EE5\u968F\u65F6\u53D6\u6D88\u3002" : "";
-  return `<div class="menu-session-head">${icon("lock")}<div><b>${esc8(m.name)}</b><small>${esc8(sourceNames[m.source])} \xB7 ${esc8(m.id)}</small></div></div><div class="menu-params">${effortRow(m, p.reasoning)}${contextRow(m, p.contextTokens)}${budgetRow(m, p.contextBudget, p.contextTokens)}<div class="param-hint">${budgetNote}\u4F1A\u8BDD\u521B\u5EFA\u540E\u4E0D\u80FD\u66F4\u6362\u6A21\u578B\u6216\u8FD0\u884C\u73AF\u5883\uFF1B\u5E94\u7528\u65B0\u53C2\u6570\u4F1A\u91CD\u542F\u8FD9\u4E2A\u4F1A\u8BDD\u7684\u8FD0\u884C\u73AF\u5883\uFF0C\u4E0B\u4E00\u8F6E\u4F1A\u91CD\u65B0\u53D1\u9001\u5B8C\u6574\u4E0A\u4E0B\u6587\u3002${timing}</div>${queued}<div class="param-actions"><button class="btn primary sm" id="apply-session-params">${running2 ? pending2 ? "\u66FF\u6362\u6392\u961F\u7684\u53C2\u6570" : "\u672C\u8F6E\u7ED3\u675F\u540E\u5E94\u7528" : "\u5E94\u7528\u5230\u6B64\u4F1A\u8BDD"}</button></div></div>`;
+  return `<div class="menu-session-head">${icon("lock")}<div><b>${esc9(m.name)}</b><small>${esc9(sourceNames[m.source])} \xB7 ${esc9(m.id)}</small></div></div><div class="menu-params">${effortRow(m, p.reasoning)}${contextRow(m, p.contextTokens)}${budgetRow(m, p.contextBudget, p.contextTokens)}<div class="param-hint">${budgetNote}\u4F1A\u8BDD\u521B\u5EFA\u540E\u4E0D\u80FD\u66F4\u6362\u6A21\u578B\u6216\u8FD0\u884C\u73AF\u5883\uFF1B\u5E94\u7528\u65B0\u53C2\u6570\u4F1A\u91CD\u542F\u8FD9\u4E2A\u4F1A\u8BDD\u7684\u8FD0\u884C\u73AF\u5883\uFF0C\u4E0B\u4E00\u8F6E\u4F1A\u91CD\u65B0\u53D1\u9001\u5B8C\u6574\u4E0A\u4E0B\u6587\u3002${timing}</div>${queued}<div class="param-actions"><button class="btn primary sm" id="apply-session-params">${running2 ? pending2 ? "\u66FF\u6362\u6392\u961F\u7684\u53C2\u6570" : "\u672C\u8F6E\u7ED3\u675F\u540E\u5E94\u7528" : "\u5E94\u7528\u5230\u6B64\u4F1A\u8BDD"}</button></div></div>`;
 }
 function modelMenuHtml() {
   const s = session();
@@ -21910,7 +22184,7 @@ function setBudget(raw) {
   const s = session(), target = paramTarget(), m = s ? modelOf(s.selection) : currentModel(), check = budgetCheck(raw, { max: budgetMax(m, target.contextTokens) });
   if (!check.ok || check.value !== null && !validBudget(m, check.value, target.contextTokens)) throw new Error(`\u672C\u5730\u538B\u7F29\u9884\u7B97\uFF1A${check.ok ? "\u8D85\u51FA\u8FD9\u4E2A\u6A21\u578B\u5141\u8BB8\u7684\u8303\u56F4" : check.text}`);
   target.contextBudget = check.value;
-  const input = $2("#budget-input");
+  const input = $3("#budget-input");
   if (input) {
     input.value = check.value ? formatTokens(check.value) : "";
     paintBudgetHelp(input);
@@ -21918,7 +22192,7 @@ function setBudget(raw) {
   if (!s) renderComposerControls();
 }
 async function loadNativeModels() {
-  const button = $2("#load-native-models"), runtimeId = state.runtimeId, projectId = state.projectId;
+  const button = $3("#load-native-models"), runtimeId = state.runtimeId, projectId = state.projectId;
   if (!button) return;
   button.disabled = true;
   button.textContent = "\u8BFB\u53D6\u4E2D\u2026";
@@ -21933,7 +22207,7 @@ async function loadNativeModels() {
     toast(error.message, true);
   } finally {
     if (menu?.kind === "model" && state.runtimeId === runtimeId) {
-      const params = $2("#menu-params");
+      const params = $3("#menu-params");
       if (params) {
         params.innerHTML = paramsHtml();
         bindNativeInputs();
@@ -21950,7 +22224,7 @@ function bindNativeInputs() {
   });
   bind("#native-model-choice", "change", (e) => {
     state.nativeModel = e.target.value;
-    const input = $2("#native-id");
+    const input = $3("#native-id");
     if (input) input.value = e.target.value;
     repaintNativeEffort();
     renderComposerControls();
@@ -21974,26 +22248,26 @@ function repaintParams() {
     paintMenu();
     return;
   }
-  const params = $2("#menu-params");
+  const params = $3("#menu-params");
   if (params) {
     params.innerHTML = paramsHtml();
     bindNativeInputs();
   }
-  const list = $2("#menu-list");
+  const list = $3("#menu-list");
   if (list) list.innerHTML = modelListHtml();
   renderComposerControls();
   renderBanner();
   placeMenu();
 }
 function renderRightFrame() {
-  $2("#rightpanel").innerHTML = `<div class="rp-head"><div class="rp-tabs" id="rp-tabs"></div><button class="icon-btn" id="collapse-right" title="\u6536\u8D77\u53F3\u4FA7\u9762\u677F (Ctrl+Alt+B)">${icon("panelRight")}</button></div><div class="rp-body" id="rp-body"></div><div class="rp-resizer" id="rp-resizer" title="\u62D6\u52A8\u8C03\u6574\u5BBD\u5EA6"></div>`;
+  $3("#rightpanel").innerHTML = `<div class="rp-head"><div class="rp-tabs" id="rp-tabs"></div><button class="icon-btn" id="collapse-right" title="\u6536\u8D77\u53F3\u4FA7\u9762\u677F (Ctrl+Alt+B)">${icon("panelRight")}</button></div><div class="rp-body" id="rp-body"></div><div class="rp-resizer" id="rp-resizer" title="\u62D6\u52A8\u8C03\u6574\u5BBD\u5EA6"></div>`;
   renderRightTabs();
 }
 function renderRightTabs() {
-  const el = $2("#rp-tabs");
+  const el = $3("#rp-tabs");
   if (!el) return;
   const live = state.snapshot?.sessions.filter((s) => !s.archived && busy(s)).length ?? 0, changes = state.git?.files?.length ?? 0;
-  el.innerHTML = [["changes", "fileDiff", "\u53D8\u66F4", changes], ["files", "file", "\u6587\u4EF6", 0], ["tasks", "activity", "\u4EFB\u52A1", live]].map(([id, ico, label, n]) => `<button class="rp-tab${ui.rightTab === id ? " active" : ""}" data-rtab="${id}">${icon(ico)}<span>${label}</span>${n ? `<span class="tab-badge${id === "tasks" ? " live" : ""}">${n}</span>` : ""}</button>`).join("");
+  el.innerHTML = [["changes", "fileDiff", "\u53D8\u66F4", changes], ["files", "file", "\u6587\u4EF6", 0], ["tasks", "activity", "\u4EFB\u52A1", live]].map(([id, ico, label2, n]) => `<button class="rp-tab${ui.rightTab === id ? " active" : ""}" data-rtab="${id}">${icon(ico)}<span>${label2}</span>${n ? `<span class="tab-badge${id === "tasks" ? " live" : ""}">${n}</span>` : ""}</button>`).join("");
 }
 function renderRightBody() {
   if (!ui.right) return;
@@ -22002,7 +22276,7 @@ function renderRightBody() {
   else if (ui.rightTab === "tasks") renderTasks();
   else void renderChanges();
 }
-var emptyPane = (ico, text3, extra = "") => `<div class="pane-empty">${icon(ico)}<span>${esc8(text3)}</span>${extra}</div>`;
+var emptyPane = (ico, text3, extra = "") => `<div class="pane-empty">${icon(ico)}<span>${esc9(text3)}</span>${extra}</div>`;
 function statusClass(status) {
   const s = status.trim();
   return s === "??" ? "untracked" : s.includes("D") ? "deleted" : s.includes("A") ? "added" : s.includes("R") ? "renamed" : "modified";
@@ -22012,15 +22286,15 @@ function lastAgentDiff() {
   return null;
 }
 function paintChanges() {
-  const body = $2("#rp-body"), g = state.git;
+  const body = $3("#rp-body"), g = state.git;
   if (!body || ui.rightTab !== "changes" || !g) return;
   const agent = lastAgentDiff(), agentOpen = !!body.querySelector(".agent-diff")?.open, message = body.querySelector("#commit-message")?.value ?? "", checked = new Set([...body.querySelectorAll('input[name="stage-file"]:checked')].map((x2) => x2.value));
   const rows = g.files.map((f2) => {
     const slash2 = f2.path.lastIndexOf("/"), dir = slash2 >= 0 ? f2.path.slice(0, slash2 + 1) : "", name = f2.path.slice(slash2 + 1), staged = f2.status[0] !== " " && f2.status[0] !== "?";
-    return `<div class="change-row${state.diffPath === f2.path ? " open" : ""}"><input type="checkbox" name="stage-file" value="${esc8(f2.path)}" aria-label="\u9009\u62E9 ${esc8(f2.path)}"><button class="change-main" data-diff-file="${esc8(f2.path)}" title="${esc8(f2.oldPath ? `${f2.oldPath} \u2192 ${f2.path}` : f2.path)}"><span class="badge ${statusClass(f2.status)}">${esc8(f2.status.trim() === "??" ? "U" : f2.status.trim()[0] ?? "M")}</span><span class="change-path"><span class="change-name">${esc8(name)}</span><span class="change-dir">${esc8(dir)}</span></span>${staged ? '<span class="staged">\u5DF2\u6682\u5B58</span>' : ""}</button></div>${state.diffPath === f2.path ? `<div class="diff-box" id="diff-container">${diffHtml(state.diff)}</div>` : ""}`;
+    return `<div class="change-row${state.diffPath === f2.path ? " open" : ""}"><input type="checkbox" name="stage-file" value="${esc9(f2.path)}" aria-label="\u9009\u62E9 ${esc9(f2.path)}"><button class="change-main" data-diff-file="${esc9(f2.path)}" title="${esc9(f2.oldPath ? `${f2.oldPath} \u2192 ${f2.path}` : f2.path)}"><span class="badge ${statusClass(f2.status)}">${esc9(f2.status.trim() === "??" ? "U" : f2.status.trim()[0] ?? "M")}</span><span class="change-path"><span class="change-name">${esc9(name)}</span><span class="change-dir">${esc9(dir)}</span></span>${staged ? '<span class="staged">\u5DF2\u6682\u5B58</span>' : ""}</button></div>${state.diffPath === f2.path ? `<div class="diff-box" id="diff-container">${diffHtml(state.diff)}</div>` : ""}`;
   }).join("");
-  body.innerHTML = `<div class="changes"><div class="pane-toolbar"><span class="pane-title">${icon("git")}${g.repository ? esc8(g.branch) : "\u672A\u521D\u59CB\u5316 Git"}</span><span class="pane-meta">${g.repository ? `${g.files.length} \u4E2A\u6587\u4EF6` : ""}</span><button class="icon-btn sm" id="refresh-git" title="\u5237\u65B0">${icon("refresh")}</button></div>
-    ${agent ? `<details class="agent-diff" data-expand="agent-diff"><summary>${icon("spark")}<span>\u672C\u4F1A\u8BDD Agent \u62A5\u544A\u7684\u53D8\u66F4</span><span class="muted">${esc8(typeof agent.text === "string" && agent.text ? diffStat(agent.text) : "")}</span></summary>${typeof agent.text === "string" && agent.text ? diffHtml(agent.text) : `<pre>${esc8(clip2(pretty(agent.data)))}</pre>`}</details>` : ""}
+  body.innerHTML = `<div class="changes"><div class="pane-toolbar"><span class="pane-title">${icon("git")}${g.repository ? esc9(g.branch) : "\u672A\u521D\u59CB\u5316 Git"}</span><span class="pane-meta">${g.repository ? `${g.files.length} \u4E2A\u6587\u4EF6` : ""}</span><button class="icon-btn sm" id="refresh-git" title="\u5237\u65B0">${icon("refresh")}</button></div>
+    ${agent ? `<details class="agent-diff" data-expand="agent-diff"><summary>${icon("spark")}<span>\u672C\u4F1A\u8BDD Agent \u62A5\u544A\u7684\u53D8\u66F4</span><span class="muted">${esc9(typeof agent.text === "string" && agent.text ? diffStat(agent.text) : "")}</span></summary>${typeof agent.text === "string" && agent.text ? diffHtml(agent.text) : `<pre>${esc9(clip2(pretty(agent.data)))}</pre>`}</details>` : ""}
     ${!g.repository ? emptyPane("git", "\u8FD9\u4E2A\u6587\u4EF6\u5939\u8FD8\u4E0D\u662F Git \u4ED3\u5E93", '<button class="btn sm" id="init-git">\u521D\u59CB\u5316 Git \u4ED3\u5E93</button>') : !g.files.length ? emptyPane("check", "\u5DE5\u4F5C\u76EE\u5F55\u662F\u5E72\u51C0\u7684", "<small>Agent \u4FEE\u6539\u7684\u6587\u4EF6\u4F1A\u51FA\u73B0\u5728\u8FD9\u91CC\u3002</small>") : `<div class="change-list">${rows}</div><div class="commit-box"><div class="commit-actions"><button class="btn sm" id="stage-selected">\u6682\u5B58\u6240\u9009</button><span class="muted">\u53EA\u63D0\u4EA4\u5DF2\u6682\u5B58\u7684\u53D8\u66F4</span></div><textarea id="commit-message" rows="2" placeholder="\u63D0\u4EA4\u8BF4\u660E"></textarea><button class="btn primary sm" id="commit">${icon("check")}\u63D0\u4EA4\u5230\u672C\u5730</button></div>`}</div>`;
   const details = body.querySelector(".agent-diff");
   if (details) details.open = agentOpen;
@@ -22029,7 +22303,7 @@ function paintChanges() {
   for (const input of body.querySelectorAll('input[name="stage-file"]')) input.checked = checked.has(input.value);
 }
 async function renderChanges() {
-  const body = $2("#rp-body"), projectId = state.projectId, epoch = rightEpoch;
+  const body = $3("#rp-body"), projectId = state.projectId, epoch = rightEpoch;
   if (!body) return;
   if (!project()) {
     body.innerHTML = emptyPane("fileDiff", "\u6253\u5F00\u4E00\u4E2A\u5DE5\u4F5C\u6587\u4EF6\u5939\u540E\uFF0C\u8FD9\u91CC\u4F1A\u5217\u51FA\u6587\u4EF6\u53D8\u66F4\u3002");
@@ -22068,14 +22342,14 @@ async function loadTree(path2 = "", projectId = state.projectId, cache = state.t
   cache.set(path2, await call("project:tree", { projectId, path: path2 }));
 }
 function treeHtml(path2 = "", depth = 0) {
-  return (state.tree.get(path2) ?? []).map((f2) => `<button class="tree-row d${Math.min(depth, 9)}${state.file?.path === f2.path ? " active" : ""}" data-file-path="${esc8(f2.path)}" data-directory="${f2.directory}">${f2.directory ? icon(state.expanded.has(f2.path) ? "chevronDown" : "chevronRight", "tree-caret") : '<span class="tree-caret"></span>'}${icon(f2.directory ? "folder" : "file", "tree-icon")}<span class="tree-name">${esc8(f2.name)}</span></button>${f2.directory && state.expanded.has(f2.path) ? treeHtml(f2.path, depth + 1) : ""}`).join("");
+  return (state.tree.get(path2) ?? []).map((f2) => `<button class="tree-row d${Math.min(depth, 9)}${state.file?.path === f2.path ? " active" : ""}" data-file-path="${esc9(f2.path)}" data-directory="${f2.directory}">${f2.directory ? icon(state.expanded.has(f2.path) ? "chevronDown" : "chevronRight", "tree-caret") : '<span class="tree-caret"></span>'}${icon(f2.directory ? "folder" : "file", "tree-icon")}<span class="tree-name">${esc9(f2.name)}</span></button>${f2.directory && state.expanded.has(f2.path) ? treeHtml(f2.path, depth + 1) : ""}`).join("");
 }
 function codeHtml(text3) {
   const lines = text3.split("\n"), max = 4e3;
-  return `<pre class="code">${lines.slice(0, max).map((l, i2) => `<span class="cl"><span class="ln">${i2 + 1}</span><span class="lc">${esc8(l) || " "}</span></span>`).join("")}</pre>${lines.length > max ? `<div class="pane-note">\u4EC5\u9884\u89C8\u524D ${max} \u884C\uFF0C\u5171 ${lines.length.toLocaleString()} \u884C\u3002\u8FDB\u5165\u7F16\u8F91\u53EF\u67E5\u770B\u5168\u90E8\u5185\u5BB9\u3002</div>` : ""}`;
+  return `<pre class="code">${lines.slice(0, max).map((l, i2) => `<span class="cl"><span class="ln">${i2 + 1}</span><span class="lc">${esc9(l) || " "}</span></span>`).join("")}</pre>${lines.length > max ? `<div class="pane-note">\u4EC5\u9884\u89C8\u524D ${max} \u884C\uFF0C\u5171 ${lines.length.toLocaleString()} \u884C\u3002\u8FDB\u5165\u7F16\u8F91\u53EF\u67E5\u770B\u5168\u90E8\u5185\u5BB9\u3002</div>` : ""}`;
 }
 async function renderFiles() {
-  const body = $2("#rp-body"), projectId = state.projectId, epoch = rightEpoch;
+  const body = $3("#rp-body"), projectId = state.projectId, epoch = rightEpoch;
   if (!body) return;
   if (!project()) {
     body.innerHTML = emptyPane("file", "\u6253\u5F00\u4E00\u4E2A\u5DE5\u4F5C\u6587\u4EF6\u5939\u540E\uFF0C\u53EF\u4EE5\u5728\u8FD9\u91CC\u6D4F\u89C8\u4E0E\u9884\u89C8\u6587\u4EF6\u3002");
@@ -22085,16 +22359,16 @@ async function renderFiles() {
     if (!state.tree.has("")) await loadTree();
     if (projectId !== state.projectId || epoch !== rightEpoch || ui.rightTab !== "files") return;
     const f2 = state.file;
-    body.innerHTML = `<div class="files${f2 ? " has-file" : ""}"><div class="tree-pane"><div class="pane-toolbar"><span class="pane-title">${icon("folder")}${esc8(project().name)}</span><button class="icon-btn sm" id="refresh-files" title="\u5237\u65B0">${icon("refresh")}</button></div><div id="tree" class="tree">${treeHtml() || '<div class="pane-empty small">\u7A7A\u6587\u4EF6\u5939</div>'}</div></div>
-      ${f2 ? `<div class="preview-pane${state.dirty ? " dirty" : ""}" id="preview-pane"><div class="pane-toolbar"><span class="pane-title mono" title="${esc8(f2.path)}">${icon("file")}<span class="file-path">${esc8(f2.path)}</span><i class="dirty-dot" title="\u672A\u4FDD\u5B58"></i></span><span class="pane-actions">${f2.editing ? '<button class="btn sm" id="cancel-edit">\u5B8C\u6210</button><button class="btn primary sm" id="save-file">\u4FDD\u5B58</button>' : `<button class="btn sm" id="reference-file" title="\u628A\u6587\u4EF6\u8DEF\u5F84\u52A0\u5165\u4EFB\u52A1\u8349\u7A3F">\u5F15\u7528</button><button class="btn sm" id="edit-file">${icon("edit")}\u7F16\u8F91</button>`}<button class="icon-btn sm" id="close-file" title="\u5173\u95ED\u6587\u4EF6">${icon("close")}</button></span></div>${f2.editing ? '<textarea id="editor" class="editor" spellcheck="false" aria-label="\u6587\u4EF6\u7F16\u8F91\u5668"></textarea>' : `<div class="code-view">${codeHtml(f2.text)}</div>`}</div>` : ""}</div>`;
+    body.innerHTML = `<div class="files${f2 ? " has-file" : ""}"><div class="tree-pane"><div class="pane-toolbar"><span class="pane-title">${icon("folder")}${esc9(project().name)}</span><button class="icon-btn sm" id="refresh-files" title="\u5237\u65B0">${icon("refresh")}</button></div><div id="tree" class="tree">${treeHtml() || '<div class="pane-empty small">\u7A7A\u6587\u4EF6\u5939</div>'}</div></div>
+      ${f2 ? `<div class="preview-pane${state.dirty ? " dirty" : ""}" id="preview-pane"><div class="pane-toolbar"><span class="pane-title mono" title="${esc9(f2.path)}">${icon("file")}<span class="file-path">${esc9(f2.path)}</span><i class="dirty-dot" title="\u672A\u4FDD\u5B58"></i></span><span class="pane-actions">${f2.editing ? '<button class="btn sm" id="cancel-edit">\u5B8C\u6210</button><button class="btn primary sm" id="save-file">\u4FDD\u5B58</button>' : `<button class="btn sm" id="reference-file" title="\u628A\u6587\u4EF6\u8DEF\u5F84\u52A0\u5165\u4EFB\u52A1\u8349\u7A3F">\u5F15\u7528</button><button class="btn sm" id="edit-file">${icon("edit")}\u7F16\u8F91</button>`}<button class="icon-btn sm" id="close-file" title="\u5173\u95ED\u6587\u4EF6">${icon("close")}</button></span></div>${f2.editing ? '<textarea id="editor" class="editor" spellcheck="false" aria-label="\u6587\u4EF6\u7F16\u8F91\u5668"></textarea>' : `<div class="code-view">${codeHtml(f2.text)}</div>`}</div>` : ""}</div>`;
     if (f2?.editing) {
-      const editor = $2("#editor");
+      const editor = $3("#editor");
       editor.value = f2.text;
       editor.addEventListener("input", (e) => {
         state.file.text = e.target.value;
         if (!state.dirty) {
           state.dirty = true;
-          $2("#preview-pane")?.classList.add("dirty");
+          $3("#preview-pane")?.classList.add("dirty");
         }
         reportDirty();
       });
@@ -22111,7 +22385,7 @@ async function openFile(path2, directory) {
       await loadTree(path2, projectId, cache);
       expanded.add(path2);
     }
-    if (projectId === state.projectId && $2("#tree")) $2("#tree").innerHTML = treeHtml();
+    if (projectId === state.projectId && $3("#tree")) $3("#tree").innerHTML = treeHtml();
     return;
   }
   if (state.dirty) throw new Error("\u5F53\u524D\u6587\u4EF6\u5C1A\u672A\u4FDD\u5B58\uFF0C\u8BF7\u5148\u4FDD\u5B58\u540E\u518D\u6253\u5F00\u5176\u4ED6\u6587\u4EF6");
@@ -22151,7 +22425,7 @@ async function discardFile(close2) {
     reportDirty();
     await renderFiles();
   };
-  if (state.dirty) modal("\u653E\u5F03\u672A\u4FDD\u5B58\u7684\u4FEE\u6539\uFF1F", `<p>${esc8(f2.path)} \u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539\u3002\u653E\u5F03\u540E\u4F1A\u6062\u590D\u4E3A\u78C1\u76D8\u4E0A\u7684\u5185\u5BB9\u3002</p>`, done, { confirm: "\u653E\u5F03\u4FEE\u6539", danger: true });
+  if (state.dirty) modal("\u653E\u5F03\u672A\u4FDD\u5B58\u7684\u4FEE\u6539\uFF1F", `<p>${esc9(f2.path)} \u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539\u3002\u653E\u5F03\u540E\u4F1A\u6062\u590D\u4E3A\u78C1\u76D8\u4E0A\u7684\u5185\u5BB9\u3002</p>`, done, { confirm: "\u653E\u5F03\u4FEE\u6539", danger: true });
   else if (close2) await done();
   else {
     f2.editing = false;
@@ -22159,32 +22433,32 @@ async function discardFile(close2) {
   }
 }
 function renderTasks() {
-  const body = $2("#rp-body");
+  const body = $3("#rp-body");
   if (!body) return;
   body.innerHTML = '<div class="tasks"><section class="task-section" id="tasks-live"></section><section class="task-section terminal-section" id="terminal-section"></section></div>';
   renderTasksLive();
   renderTerminal();
 }
 function renderTasksLive() {
-  const el = $2("#tasks-live");
+  const el = $3("#tasks-live");
   if (!el) return;
   const snap = state.snapshot, live = snap.sessions.filter((s) => !s.archived && busy(s));
   const sources2 = Object.keys(sourceNames).map((id) => {
     const c = snap.catalog[id], status = c?.status ?? "none";
-    return `<div class="task-row"><span class="dot ${status === "ready" ? "completed" : status === "loading" ? "running" : status === "error" ? "failed" : "idle"}"></span><span class="task-main static"><span class="task-title">${sourceNames[id]}</span><span class="task-sub">${status === "loading" ? "\u6B63\u5728\u8BFB\u53D6\u76EE\u5F55\u2026" : status === "needs-component" ? "\u9700\u8981\u4E0B\u8F7D\u7EC4\u4EF6" : status === "ready" ? `${c.models.filter((m) => m.enabled).length} \u4E2A\u6A21\u578B \xB7 ${since(c.checkedAt)}\u66F4\u65B0` : status === "error" ? esc8(c.error) : "\u5C1A\u672A\u8BFB\u53D6"}</span></span><button class="icon-btn sm" data-refresh-source="${id}" title="\u5237\u65B0\u76EE\u5F55" ${status === "loading" ? "disabled" : ""}>${icon("refresh")}</button></div>`;
+    return `<div class="task-row"><span class="dot ${status === "ready" ? "completed" : status === "loading" ? "running" : status === "error" ? "failed" : "idle"}"></span><span class="task-main static"><span class="task-title">${sourceNames[id]}</span><span class="task-sub">${status === "loading" ? "\u6B63\u5728\u8BFB\u53D6\u76EE\u5F55\u2026" : status === "needs-component" ? "\u9700\u8981\u4E0B\u8F7D\u7EC4\u4EF6" : status === "ready" ? `${c.models.filter((m) => m.enabled).length} \u4E2A\u6A21\u578B \xB7 ${since(c.checkedAt)}\u66F4\u65B0` : status === "error" ? esc9(c.error) : "\u5C1A\u672A\u8BFB\u53D6"}</span></span><button class="icon-btn sm" data-refresh-source="${id}" title="\u5237\u65B0\u76EE\u5F55" ${status === "loading" ? "disabled" : ""}>${icon("refresh")}</button></div>`;
   }).join("");
-  el.innerHTML = `<h4>${icon("activity")}\u8FD0\u884C\u4E2D\u7684\u4F1A\u8BDD<span class="count">${live.length}</span></h4>${live.length ? live.map((s) => `<div class="task-row"><span class="dot ${esc8(s.status)}"></span><button class="task-main" data-session="${s.id}"><span class="task-title">${esc8(s.title)}</span><span class="task-sub">${esc8(snap.projects.find((p) => p.id === s.projectId)?.name ?? "")} \xB7 ${esc8(runtime(s.runtimeId)?.name ?? s.runtimeId)} \xB7 <span data-activity="${s.id}">${esc8(activityOf(s).short)}</span> \xB7 <span data-elapsed-from="${esc8(s.updatedAt)}">${elapsed(s.updatedAt)}</span></span></button><button class="icon-btn sm" data-stop-session="${s.id}" title="\u505C\u6B62">${icon("stop")}</button></div>`).join("") : '<div class="task-empty">\u6CA1\u6709\u6B63\u5728\u8FD0\u884C\u7684\u4F1A\u8BDD</div>'}<h4>${icon("layers")}\u6A21\u578B\u76EE\u5F55</h4>${sources2}`;
+  el.innerHTML = `<h4>${icon("activity")}\u8FD0\u884C\u4E2D\u7684\u4F1A\u8BDD<span class="count">${live.length}</span></h4>${live.length ? live.map((s) => `<div class="task-row"><span class="dot ${esc9(s.status)}"></span><button class="task-main" data-session="${s.id}"><span class="task-title">${esc9(s.title)}</span><span class="task-sub">${esc9(snap.projects.find((p) => p.id === s.projectId)?.name ?? "")} \xB7 ${esc9(runtime(s.runtimeId)?.name ?? s.runtimeId)} \xB7 <span data-activity="${s.id}">${esc9(activityOf(s).short)}</span> \xB7 <span data-elapsed-from="${esc9(s.updatedAt)}">${elapsed(s.updatedAt)}</span></span></button><button class="icon-btn sm" data-stop-session="${s.id}" title="\u505C\u6B62">${icon("stop")}</button></div>`).join("") : '<div class="task-empty">\u6CA1\u6709\u6B63\u5728\u8FD0\u884C\u7684\u4F1A\u8BDD</div>'}<h4>${icon("layers")}\u6A21\u578B\u76EE\u5F55</h4>${sources2}`;
 }
 function renderTerminal() {
-  const el = $2("#terminal-section");
+  const el = $3("#terminal-section");
   const t = views.terminal(state.projectId);
   state.terminalText = t.text;
   state.terminalBusy = t.running;
   if (!el) return;
   const p = project();
   const busy2 = t.running || t.confirming;
-  el.innerHTML = `<h4>${icon("terminal")}\u7EC8\u7AEF<span class="muted">PowerShell \xB7 ${esc8(p?.name ?? "\u672A\u9009\u62E9\u6587\u4EF6\u5939")}</span><span class="spacer"></span>${state.terminalBusy ? '<button class="btn sm danger" id="stop-terminal">\u505C\u6B62</button>' : ""}<button class="ghost-btn" id="clear-terminal" title="\u6E05\u7A7A\u8F93\u51FA">\u6E05\u7A7A</button></h4><pre class="terminal-output" id="terminal-output"></pre><form class="terminal-input" id="terminal-form"><span class="prompt-sign">\u276F</span><input id="terminal-command" placeholder="${p ? "\u5728\u5F53\u524D\u6587\u4EF6\u5939\u8FD0\u884C\u547D\u4EE4" : "\u5148\u6253\u5F00\u4E00\u4E2A\u6587\u4EF6\u5939"}" value="${esc8(t.command ?? "")}" autocomplete="off" spellcheck="false" ${busy2 ? "disabled" : ""}><button class="btn sm" title="\u5728\u4E3B\u7A97\u53E3\u786E\u8BA4\u540E\u8FD0\u884C" ${busy2 || !p ? "disabled" : ""}>${t.confirming ? "\u7B49\u5F85\u786E\u8BA4\u2026" : "\u8FD0\u884C"}</button></form>`;
-  const out = $2("#terminal-output");
+  el.innerHTML = `<h4>${icon("terminal")}\u7EC8\u7AEF<span class="muted">PowerShell \xB7 ${esc9(p?.name ?? "\u672A\u9009\u62E9\u6587\u4EF6\u5939")}</span><span class="spacer"></span>${state.terminalBusy ? '<button class="btn sm danger" id="stop-terminal">\u505C\u6B62</button>' : ""}<button class="ghost-btn" id="clear-terminal" title="\u6E05\u7A7A\u8F93\u51FA">\u6E05\u7A7A</button></h4><pre class="terminal-output" id="terminal-output"></pre><form class="terminal-input" id="terminal-form"><span class="prompt-sign">\u276F</span><input id="terminal-command" placeholder="${p ? "\u5728\u5F53\u524D\u6587\u4EF6\u5939\u8FD0\u884C\u547D\u4EE4" : "\u5148\u6253\u5F00\u4E00\u4E2A\u6587\u4EF6\u5939"}" value="${esc9(t.command ?? "")}" autocomplete="off" spellcheck="false" ${busy2 ? "disabled" : ""}><button class="btn sm" title="\u5728\u4E3B\u7A97\u53E3\u786E\u8BA4\u540E\u8FD0\u884C" ${busy2 || !p ? "disabled" : ""}>${t.confirming ? "\u7B49\u5F85\u786E\u8BA4\u2026" : "\u8FD0\u884C"}</button></form>`;
+  const out = $3("#terminal-output");
   out.textContent = state.terminalText || "";
   out.scrollTop = out.scrollHeight;
   bind("#terminal-command", "input", (e) => {
@@ -22193,7 +22467,7 @@ function renderTerminal() {
   bind("#terminal-form", "submit", (e) => {
     e.preventDefault();
     void action(async () => {
-      const command = $2("#terminal-command").value;
+      const command = $3("#terminal-command").value;
       if (!p || busy2 || !command.trim()) return;
       const projectId = state.projectId, terminal = views.terminal(projectId);
       terminal.command = command;
@@ -22213,13 +22487,13 @@ function renderTerminal() {
 function openSettings(tab = "general") {
   closeMenu();
   state.settings = tab;
-  $2("#settings").classList.remove("hidden");
+  $3("#settings").classList.remove("hidden");
   renderSettings();
 }
 function closeSettings() {
   state.settings = null;
-  $2("#settings").classList.add("hidden");
-  $2("#settings").innerHTML = "";
+  $3("#settings").classList.add("hidden");
+  $3("#settings").innerHTML = "";
 }
 var sourceCard = (id, desc) => sourceCardHtml(id, desc, state.snapshot.catalog[id], state.snapshot.sourceComponents?.find((c) => c.id === id));
 function goStatus(config) {
@@ -22237,36 +22511,36 @@ function sourceCards() {
 function configureSource(source) {
   const custom = source === "openai", config = state.snapshot.compatible?.[source] ?? {};
   modal(sourceNames[source], `${custom ? `<label for="source-url">Base URL</label>
-    <input id="source-url" type="url" placeholder="https://example.com/v1" value="${esc8(config.baseURL ?? "")}" autocomplete="off" spellcheck="false">
+    <input id="source-url" type="url" placeholder="https://example.com/v1" value="${esc9(config.baseURL ?? "")}" autocomplete="off" spellcheck="false">
     <label for="source-models">\u6A21\u578B ID \xB7 \u591A\u4E2A\u7528\u9017\u53F7\u5206\u9694\uFF0C\u7559\u7A7A\u8BFB\u53D6 /models</label>
-    <input id="source-models" value="${esc8((config.modelIds ?? []).join(", "))}" autocomplete="off" spellcheck="false">` : `<p>${esc8(goStatus(config))}\u514D\u8D39\u6A21\u578B\u4EC5\u7531 OpenCode \u8FD0\u884C\uFF0C\u4E0D\u4F7F\u7528 Go \u51ED\u636E\u3002</p>`}
+    <input id="source-models" value="${esc9((config.modelIds ?? []).join(", "))}" autocomplete="off" spellcheck="false">` : `<p>${esc9(goStatus(config))}\u514D\u8D39\u6A21\u578B\u4EC5\u7531 OpenCode \u8FD0\u884C\uFF0C\u4E0D\u4F7F\u7528 Go \u51ED\u636E\u3002</p>`}
     <label for="source-secret">${custom ? "API Key" : "Go API Key\uFF08\u53EF\u9009\uFF09"}</label>
     <input id="source-secret" type="password" autocomplete="new-password" spellcheck="false" placeholder="${config.hasKey ? "\u5DF2\u914D\u7F6E\uFF0C\u7559\u7A7A\u4FDD\u7559\u539F\u5BC6\u94A5" : custom ? "\u4EC5\u4FDD\u5B58\u5728\u672C\u673A" : "\u7559\u7A7A\u4F7F\u7528\u672C\u673A\u767B\u5F55"}">
     ${config.hasKey && config.mode !== "environment" ? '<label class="q-option"><input id="source-clear" type="checkbox">\u6E05\u9664\u5DF2\u4FDD\u5B58\u7684\u5BC6\u94A5</label>' : ""}
     <p class="q-note">\u5BC6\u94A5\u7531\u7CFB\u7EDF\u52A0\u5BC6\u4FDD\u5B58\u3002${custom ? "\u66F4\u6362\u5730\u5740\u65F6\u9700\u91CD\u65B0\u586B\u5199\u5BC6\u94A5\u3002\u672C\u673A HTTP \u670D\u52A1\u53EF\u514D\u5BC6\u94A5\u3002" : "\u9ED8\u8BA4\u8DDF\u968F\u672C\u673A OpenCode \u5F53\u524D\u9009\u4E2D\u7684 Go \u5DE5\u4F5C\u533A\u3002\u624B\u586B\u5BC6\u94A5\u4F18\u5148\uFF0C\u672C\u673A\u767B\u5F55\u4EE4\u724C\u4E0D\u4F1A\u5199\u5165 Bridge++\u3002"}</p>`, async () => {
-    const input = $2("#source-secret"), apiKey = input.value;
+    const input = $3("#source-secret"), apiKey = input.value;
     input.value = "";
-    await call("provider:configure", { source, apiKey, clearKey: !!$2("#source-clear")?.checked, baseURL: $2("#source-url")?.value.trim(), modelIds: $2("#source-models")?.value ?? "" });
+    await call("provider:configure", { source, apiKey, clearKey: !!$3("#source-clear")?.checked, baseURL: $3("#source-url")?.value.trim(), modelIds: $3("#source-models")?.value ?? "" });
     capCache.clear();
     await snapshot();
     refreshSettingsLive();
     renderComposerControls();
     toast("\u5DF2\u4FDD\u5B58\u5E76\u5237\u65B0\u6A21\u578B\u76EE\u5F55");
   }, { confirm: "\u4FDD\u5B58\u5E76\u5237\u65B0" });
-  $2("#modal").addEventListener("close", () => {
-    const field = $2("#source-secret");
+  $3("#modal").addEventListener("close", () => {
+    const field = $3("#source-secret");
     if (field) field.value = "";
   }, { once: true });
 }
 function catalogRows() {
   const q2 = state.catalogSearch.toLowerCase(), rows = models().filter((m) => (state.catalogSource === "all" || m.source === state.catalogSource) && `${m.name} ${m.id} ${m.source}`.toLowerCase().includes(q2));
-  return rows.length ? rows.map((m) => `<tr><td><div class="model-name">${esc8(m.name)}${m.boundRuntime === "opencode" ? '<span class="ctx-tag">\u4EC5\u9650 OpenCode</span>' : ""}${m.enabled ? "" : '<span class="muted"> \xB7 \u4E0D\u53EF\u7528</span>'}</div><div class="model-id mono">${esc8(m.id)}</div></td><td>${sourceNames[m.source]}</td><td>${m.contexts.length ? m.contexts.map((c) => `<span class="ctx-tag${c.tokens === m.defaultContextTokens ? " default" : ""}">${compact(c.tokens)}</span>`).join("") : '<span class="muted">\u672A\u58F0\u660E</span>'}</td><td>${m.reasoning.length ? m.reasoning.map((e) => `<span class="effort-tag">${esc8(effortName(e))}</span>`).join("") : '<span class="muted">\u9ED8\u8BA4</span>'}</td><td><button class="link-btn" data-use-model="${esc8(m.key)}" ${m.enabled ? "" : "disabled"}>${m.boundRuntime === "opencode" ? "\u7528 OpenCode \u65B0\u5EFA" : "\u7528\u4E8E\u65B0\u4F1A\u8BDD"}</button></td></tr>`).join("") : '<tr><td colspan="5" class="table-empty">\u6CA1\u6709\u5339\u914D\u7684\u6A21\u578B\u3002\u5237\u65B0\u6765\u6E90\u76EE\u5F55\u540E\uFF0C\u6240\u6709\u53EF\u7528\u6A21\u578B\u90FD\u4F1A\u5217\u5728\u8FD9\u91CC\u3002</td></tr>';
+  return rows.length ? rows.map((m) => `<tr><td><div class="model-name">${esc9(m.name)}${m.boundRuntime === "opencode" ? '<span class="ctx-tag">\u4EC5\u9650 OpenCode</span>' : ""}${m.enabled ? "" : '<span class="muted"> \xB7 \u4E0D\u53EF\u7528</span>'}</div><div class="model-id mono">${esc9(m.id)}</div></td><td>${sourceNames[m.source]}</td><td>${m.contexts.length ? m.contexts.map((c) => `<span class="ctx-tag${c.tokens === m.defaultContextTokens ? " default" : ""}">${compact(c.tokens)}</span>`).join("") : '<span class="muted">\u672A\u58F0\u660E</span>'}</td><td>${m.reasoning.length ? m.reasoning.map((e) => `<span class="effort-tag">${esc9(effortName(e))}</span>`).join("") : '<span class="muted">\u9ED8\u8BA4</span>'}</td><td><button class="link-btn" data-use-model="${esc9(m.key)}" ${m.enabled ? "" : "disabled"}>${m.boundRuntime === "opencode" ? "\u7528 OpenCode \u65B0\u5EFA" : "\u7528\u4E8E\u65B0\u4F1A\u8BDD"}</button></td></tr>`).join("") : '<tr><td colspan="5" class="table-empty">\u6CA1\u6709\u5339\u914D\u7684\u6A21\u578B\u3002\u5237\u65B0\u6765\u6E90\u76EE\u5F55\u540E\uFF0C\u6240\u6709\u53EF\u7528\u6A21\u578B\u90FD\u4F1A\u5217\u5728\u8FD9\u91CC\u3002</td></tr>';
 }
 function settingsBody(tab) {
   const snap = state.snapshot, theme = snap.preferences.theme ?? "dark";
   if (tab === "sources") return `<div class="settings-head"><h1>\u6A21\u578B\u6E90</h1><p>\u8BFB\u53D6\u8D26\u6237\u7684\u771F\u5B9E\u53EF\u7528\u76EE\u5F55\u3002\u601D\u8003\u5F3A\u5EA6\u548C\u4E0A\u4E0B\u6587\u7A97\u53E3\u4F7F\u7528\u6765\u6E90\u58F0\u660E\u7684\u80FD\u529B\uFF0C\u672A\u58F0\u660E\u7684\u4FDD\u6301\u672A\u77E5\u3002</p></div>
     <div class="source-grid" id="source-grid">${sourceCards()}</div>
-    <div class="catalog-controls"><label class="search-field">${icon("search")}<input id="catalog-search" placeholder="\u641C\u7D22\u6A21\u578B\u540D\u79F0\u3001ID \u6216\u6765\u6E90" value="${esc8(state.catalogSearch)}" autocomplete="off"></label><select id="catalog-source"><option value="all">\u5168\u90E8\u6765\u6E90</option>${Object.entries(sourceNames).map(([id, name]) => `<option value="${id}" ${state.catalogSource === id ? "selected" : ""}>${name}</option>`).join("")}</select></div>
+    <div class="catalog-controls"><label class="search-field">${icon("search")}<input id="catalog-search" placeholder="\u641C\u7D22\u6A21\u578B\u540D\u79F0\u3001ID \u6216\u6765\u6E90" value="${esc9(state.catalogSearch)}" autocomplete="off"></label><select id="catalog-source"><option value="all">\u5168\u90E8\u6765\u6E90</option>${Object.entries(sourceNames).map(([id, name]) => `<option value="${id}" ${state.catalogSource === id ? "selected" : ""}>${name}</option>`).join("")}</select></div>
     <div class="table-wrap"><table class="catalog-table"><thead><tr><th>\u6A21\u578B / \u4E0A\u6E38 ID</th><th>\u6765\u6E90</th><th>\u4E0A\u4E0B\u6587\u7A97\u53E3</th><th>\u601D\u8003\u5F3A\u5EA6</th><th></th></tr></thead><tbody id="model-rows">${catalogRows()}</tbody></table></div>
     <div class="note">${icon("info")}<span>Antigravity \u6765\u6E90\u7684 Gemini \u56FA\u5B9A\u7531 Antigravity \u6267\u884C\uFF0C\u9009\u62E9\u540E\u81EA\u52A8\u5207\u6362\u5230\u8BE5\u73AF\u5883\u3002\u672C\u5730\u538B\u7F29\u9884\u7B97\u53EA\u5F71\u54CD\u8FD0\u884C\u73AF\u5883\u4F55\u65F6\u538B\u7F29\uFF0C\u4E0D\u8868\u793A\u4E0A\u6E38\u7A97\u53E3\u3002</span></div>`;
   if (tab === "runtimes") return `<div class="settings-head row"><div><h1>\u8FD0\u884C\u73AF\u5883</h1><p>\u4EFB\u52A1\u7531\u539F\u751F Agent \u6267\u884C\uFF0C\u5DE5\u5177\u3001\u6280\u80FD\u3001MCP\u3001\u5B50\u4EE3\u7406\u4E0E\u6743\u9650\u90FD\u4FDD\u7559\u5728\u5404\u81EA\u73AF\u5883\u91CC\u3002\u88C5\u597D\u4EFB\u610F\u4E00\u4E2A\u5C31\u80FD\u4F7F\u7528 Bridge++\uFF0C\u6CA1\u88C5\u7684\u73AF\u5883\u4E0D\u4F1A\u51FA\u73B0\u5728\u5DE5\u4F5C\u53F0\u7684\u53EF\u9009\u9879\u91CC\u3002</p></div><div class="head-actions"><button class="btn" id="open-guide">${icon("spark")}\u5F15\u5BFC</button>${Array.isArray(snap.environments) ? `<button class="btn" id="check-environments">${icon("download")}\u68C0\u67E5\u66F4\u65B0</button>` : ""}<button class="btn" id="refresh-runtimes">${icon("refresh")}\u91CD\u65B0\u68C0\u6D4B</button></div></div>
@@ -22277,7 +22551,7 @@ function settingsBody(tab) {
     const rows = Object.entries(snap.preferences.modelDefaults);
     return `<div class="settings-head"><h1>\u9ED8\u8BA4\u642D\u914D</h1><p>\u5728\u7F16\u8F91\u6846\u7684\u6A21\u578B\u83DC\u5355\u91CC\u70B9\u51FB\u201C\u8BB0\u4F4F\u6B64\u642D\u914D\u201D\uFF0C\u518D\u6B21\u9009\u62E9\u8BE5\u6A21\u578B\u65F6\u4F1A\u81EA\u52A8\u6062\u590D\u601D\u8003\u5F3A\u5EA6\u3001\u7A97\u53E3\u4E0E\u9884\u7B97\u3002</p></div>${rows.length ? `<div class="table-wrap"><table class="catalog-table"><thead><tr><th>\u6A21\u578B</th><th>\u8FD0\u884C\u73AF\u5883</th><th>\u601D\u8003</th><th>\u7A97\u53E3</th><th>\u9884\u7B97</th></tr></thead><tbody>${rows.map(([key, v2]) => {
       const m = models().find((x2) => x2.key === key);
-      return `<tr><td><div class="model-name">${esc8(key.startsWith("native") ? `\u539F\u751F\u6A21\u578B \xB7 ${v2.nativeModel || "\u5F53\u524D\u9ED8\u8BA4"}` : m?.name ?? key)}</div><div class="model-id mono">${esc8(key)}</div></td><td>${esc8(runtime(v2.runtimeId)?.name ?? v2.runtimeId ?? "\u2014")}</td><td>${esc8(v2.reasoning ? effortName(v2.reasoning) : "\u9ED8\u8BA4")}</td><td>${v2.contextTokens ? compact(v2.contextTokens) : "\u2014"}</td><td>${v2.contextBudget ? compact(v2.contextBudget) : "\u2014"}</td></tr>`;
+      return `<tr><td><div class="model-name">${esc9(key.startsWith("native") ? `\u539F\u751F\u6A21\u578B \xB7 ${v2.nativeModel || "\u5F53\u524D\u9ED8\u8BA4"}` : m?.name ?? key)}</div><div class="model-id mono">${esc9(key)}</div></td><td>${esc9(runtime(v2.runtimeId)?.name ?? v2.runtimeId ?? "\u2014")}</td><td>${esc9(v2.reasoning ? effortName(v2.reasoning) : "\u9ED8\u8BA4")}</td><td>${v2.contextTokens ? compact(v2.contextTokens) : "\u2014"}</td><td>${v2.contextBudget ? compact(v2.contextBudget) : "\u2014"}</td></tr>`;
     }).join("")}</tbody></table></div>` : '<div class="note">\u8FD8\u6CA1\u6709\u4FDD\u5B58\u7684\u642D\u914D\u3002</div>'}`;
   }
   if (tab === "rules") {
@@ -22289,23 +22563,23 @@ function settingsBody(tab) {
   }
   if (tab === "startup") return startupPageHtml(snap.preferences?.startup);
   if (tab === "shortcuts") return `<div class="settings-head"><h1>\u5FEB\u6377\u952E</h1></div><dl class="kv">${[["Ctrl + N", "\u65B0\u5EFA\u4F1A\u8BDD"], ["Enter", "\u53D1\u9001\u4EFB\u52A1"], ["Shift + Enter", "\u6362\u884C"], ["Ctrl + B", "\u6536\u8D77 / \u5C55\u5F00\u5DE6\u4FA7\u680F"], ["Ctrl + Alt + B", "\u6536\u8D77 / \u5C55\u5F00\u53F3\u4FA7\u9762\u677F"], ["Ctrl + J", "\u6253\u5F00\u4EFB\u52A1\u4E0E\u7EC8\u7AEF"], ["Ctrl + S", "\u4FDD\u5B58\u6B63\u5728\u7F16\u8F91\u7684\u6587\u4EF6"], ["Ctrl + ,", "\u6253\u5F00\u8BBE\u7F6E"], ["Esc", "\u5173\u95ED\u83DC\u5355\u6216\u8BBE\u7F6E"]].map(([k, v2]) => `<dt><kbd>${k}</kbd></dt><dd>${v2}</dd>`).join("")}</dl>`;
-  if (tab === "about") return `<div class="settings-head about"><div class="about-mark">${logo(48)}</div><h1>Bridge++</h1><p>\u628A\u4F60\u7684\u6A21\u578B\u6E90\u63A5\u5230\u719F\u6089\u7684\u539F\u751F Agent \u91CC\uFF0C\u5728\u4E00\u4E2A\u5DE5\u4F5C\u533A\u7BA1\u7406\u4F1A\u8BDD\u3001\u53D8\u66F4\u4E0E\u6587\u4EF6\u3002</p></div><dl class="kv"><dt>\u7248\u672C</dt><dd>${esc8(snap.app.version)}</dd><dt>\u5DE5\u4F5C\u533A\u6570\u636E</dt><dd class="mono">${esc8(snap.app.dataDir)}</dd><dt>\u5DE5\u4F5C\u6587\u4EF6\u5939</dt><dd>${snap.projects.length} \u4E2A</dd><dt>\u5DF2\u4FDD\u5B58\u4F1A\u8BDD</dt><dd>${snap.sessions.length} \u4E2A</dd></dl><div id="about-updates">${updateSectionHtml(snap.updates)}</div><div class="note">${icon("info")}<span>Qoder CN \u548C WorkBuddy \u7684 bridge \u5185\u7F6E\u5728 Bridge++ \u91CC\uFF1B\u8981\u8BA9\u5176\u4ED6 Agent \u4F7F\u7528\u8FD9\u4E24\u4E2A\u6A21\u578B\u6E90\uFF0C\u8BF7\u5230\u8BBE\u7F6E \u2192 \u5BF9\u5916\u63A5\u53E3\u3002</span></div>`;
+  if (tab === "about") return `<div class="settings-head about"><div class="about-mark">${logo(48)}</div><h1>Bridge++</h1><p>\u628A\u4F60\u7684\u6A21\u578B\u6E90\u63A5\u5230\u719F\u6089\u7684\u539F\u751F Agent \u91CC\uFF0C\u5728\u4E00\u4E2A\u5DE5\u4F5C\u533A\u7BA1\u7406\u4F1A\u8BDD\u3001\u53D8\u66F4\u4E0E\u6587\u4EF6\u3002</p></div><dl class="kv"><dt>\u7248\u672C</dt><dd>${esc9(snap.app.version)}</dd><dt>\u5DE5\u4F5C\u533A\u6570\u636E</dt><dd class="mono">${esc9(snap.app.dataDir)}</dd><dt>\u5DE5\u4F5C\u6587\u4EF6\u5939</dt><dd>${snap.projects.length} \u4E2A</dd><dt>\u5DF2\u4FDD\u5B58\u4F1A\u8BDD</dt><dd>${snap.sessions.length} \u4E2A</dd></dl><div id="about-updates">${updateSectionHtml(snap.updates)}</div><div class="note">${icon("info")}<span>Qoder CN \u548C WorkBuddy \u7684 bridge \u5185\u7F6E\u5728 Bridge++ \u91CC\uFF1B\u8981\u8BA9\u5176\u4ED6 Agent \u4F7F\u7528\u8FD9\u4E24\u4E2A\u6A21\u578B\u6E90\uFF0C\u8BF7\u5230\u8BBE\u7F6E \u2192 \u5BF9\u5916\u63A5\u53E3\u3002</span></div>`;
   return `<div class="settings-head"><h1>\u901A\u7528</h1><p>\u754C\u9762\u5916\u89C2\u4E0E\u5DE5\u4F5C\u533A\u4FE1\u606F\u3002</p></div>
-    <h2>\u5916\u89C2</h2><div class="theme-grid">${[["system", "monitor", "\u8DDF\u968F\u7CFB\u7EDF"], ["light", "sun", "\u6D45\u8272"], ["dark", "moon", "\u6DF1\u8272"]].map(([id, ico, label]) => `<button class="theme-card${theme === id ? " active" : ""}" data-theme-choice="${id}"><span class="theme-preview ${id}"><i></i><i></i><i></i></span><span class="theme-label">${icon(ico)}${label}</span></button>`).join("")}</div>
-    <h2>\u5DE5\u4F5C\u533A</h2><dl class="kv"><dt>\u6570\u636E\u76EE\u5F55</dt><dd class="mono">${esc8(snap.app.dataDir)}</dd><dt>\u5DE5\u4F5C\u6587\u4EF6\u5939</dt><dd>${snap.projects.length} \u4E2A</dd><dt>\u4F1A\u8BDD</dt><dd>${snap.sessions.filter((s) => !s.archived).length} \u4E2A\uFF08\u53E6\u6709 ${snap.sessions.filter((s) => s.archived).length} \u4E2A\u5DF2\u5F52\u6863\uFF09${snap.sessions.some((s) => s.archived) ? ' <button class="link-btn" data-delete-archived>\u5220\u9664\u5DF2\u5F52\u6863\u2026</button>' : ""}</dd><dt>\u7248\u672C</dt><dd>${esc8(snap.app.version)}</dd></dl>`;
+    <h2>\u5916\u89C2</h2><div class="theme-grid">${[["system", "monitor", "\u8DDF\u968F\u7CFB\u7EDF"], ["light", "sun", "\u6D45\u8272"], ["dark", "moon", "\u6DF1\u8272"]].map(([id, ico, label2]) => `<button class="theme-card${theme === id ? " active" : ""}" data-theme-choice="${id}"><span class="theme-preview ${id}"><i></i><i></i><i></i></span><span class="theme-label">${icon(ico)}${label2}</span></button>`).join("")}</div>
+    <h2>\u5DE5\u4F5C\u533A</h2><dl class="kv"><dt>\u6570\u636E\u76EE\u5F55</dt><dd class="mono">${esc9(snap.app.dataDir)}</dd><dt>\u5DE5\u4F5C\u6587\u4EF6\u5939</dt><dd>${snap.projects.length} \u4E2A</dd><dt>\u4F1A\u8BDD</dt><dd>${snap.sessions.filter((s) => !s.archived).length} \u4E2A\uFF08\u53E6\u6709 ${snap.sessions.filter((s) => s.archived).length} \u4E2A\u5DF2\u5F52\u6863\uFF09${snap.sessions.some((s) => s.archived) ? ' <button class="link-btn" data-delete-archived>\u5220\u9664\u5DF2\u5F52\u6863\u2026</button>' : ""}</dd><dt>\u7248\u672C</dt><dd>${esc9(snap.app.version)}</dd></dl>`;
 }
 function renderSettings() {
-  const tab = state.settings, el = $2("#settings");
+  const tab = state.settings, el = $3("#settings");
   if (!tab || !state.snapshot) return;
   const nav = [["general", "settings", "\u901A\u7528"], ["startup", "zap", "\u542F\u52A8\u4E0E\u8D44\u6E90"], ["sources", "layers", "\u6A21\u578B\u6E90"], ["runtimes", "cpu", "\u8FD0\u884C\u73AF\u5883"], ["services", "plug", "\u5BF9\u5916\u63A5\u53E3"], ["defaults", "list", "\u9ED8\u8BA4\u642D\u914D"], ["rules", "bulb", "\u957F\u671F\u8981\u6C42"], ["shortcuts", "keyboard", "\u5FEB\u6377\u952E"], ["about", "info", "\u5173\u4E8E"]];
-  el.innerHTML = `<aside class="settings-nav"><div class="settings-top"><button class="icon-btn" id="close-settings" title="\u8FD4\u56DE (Esc)">${icon("arrowLeft")}</button><span>\u8BBE\u7F6E</span></div>${nav.map(([id, ico, label]) => `<button class="settings-tab${tab === id ? " active" : ""}" data-settings-tab="${id}">${icon(ico)}<span>${label}</span></button>`).join("")}</aside><div class="settings-main"><div class="settings-drag"></div><div class="settings-scroll"><div class="settings-body" id="settings-body">${settingsBody(tab)}</div></div></div>`;
+  el.innerHTML = `<aside class="settings-nav"><div class="settings-top"><button class="icon-btn" id="close-settings" title="\u8FD4\u56DE (Esc)">${icon("arrowLeft")}</button><span>\u8BBE\u7F6E</span></div>${nav.map(([id, ico, label2]) => `<button class="settings-tab${tab === id ? " active" : ""}" data-settings-tab="${id}">${icon(ico)}<span>${label2}</span></button>`).join("")}</aside><div class="settings-main"><div class="settings-drag"></div><div class="settings-scroll"><div class="settings-body" id="settings-body">${settingsBody(tab)}</div></div></div>`;
   bind("#catalog-search", "input", (e) => {
     state.catalogSearch = e.target.value;
-    $2("#model-rows").innerHTML = catalogRows();
+    $3("#model-rows").innerHTML = catalogRows();
   });
   bind("#catalog-source", "change", (e) => {
     state.catalogSource = e.target.value;
-    $2("#model-rows").innerHTML = catalogRows();
+    $3("#model-rows").innerHTML = catalogRows();
   });
   bind("#rule-add-text", "keydown", (e) => {
     if (e.key === "Enter" && !e.isComposing) {
@@ -22334,7 +22608,7 @@ async function rulesAction(kind) {
     state.rulesEditing = true;
     state.rulesDraft = state.rules?.text ?? "";
     renderSettings();
-    $2("#rules-text")?.focus();
+    $3("#rules-text")?.focus();
     return;
   }
   if (kind === "cancel-edit") {
@@ -22344,7 +22618,7 @@ async function rulesAction(kind) {
     return;
   }
   if (kind === "add") {
-    const input = $2("#rule-add-text"), text3 = input?.value.trim();
+    const input = $3("#rule-add-text"), text3 = input?.value.trim();
     if (!text3) {
       input?.focus();
       return;
@@ -22358,7 +22632,7 @@ async function rulesAction(kind) {
     state.rulesSaving = true;
     renderSettings();
     try {
-      state.rules = await call("rules:save", { text: $2("#rules-text")?.value ?? state.rulesDraft ?? "" });
+      state.rules = await call("rules:save", { text: $3("#rules-text")?.value ?? state.rulesDraft ?? "" });
       state.rulesEditing = false;
       state.rulesDraft = null;
       toast("\u5DF2\u4FDD\u5B58");
@@ -22374,33 +22648,33 @@ function runtimeCards() {
 }
 function refreshSettingsLive() {
   if (state.settings === "sources") {
-    const grid = $2("#source-grid");
+    const grid = $3("#source-grid");
     if (grid) grid.innerHTML = sourceCards();
-    const rows = $2("#model-rows");
+    const rows = $3("#model-rows");
     if (rows) rows.innerHTML = catalogRows();
   } else if (state.settings === "runtimes" || state.settings === "services") {
     const active = document.activeElement;
     if (active?.closest?.("#settings") && (active.tagName === "TEXTAREA" || active.tagName === "SELECT" || active.tagName === "INPUT" && active.type !== "checkbox")) return;
-    const grid = $2(state.settings === "runtimes" ? "#runtime-grid" : "#service-grid");
+    const grid = $3(state.settings === "runtimes" ? "#runtime-grid" : "#service-grid");
     if (grid) patchHtml(grid, state.settings === "runtimes" ? runtimeCards() : serviceCardsHtml(state.snapshot.modelServices ?? [], serviceViews));
     else renderSettings();
   } else if (state.settings === "about") {
-    const box = $2("#about-updates");
+    const box = $3("#about-updates");
     if (box) patchHtml(box, updateSectionHtml(state.snapshot?.updates));
     else renderSettings();
   } else if (state.settings === "startup") {
     const active = document.activeElement;
     if (active?.closest?.("#startup-settings") && active.tagName === "INPUT" && active.type !== "checkbox") return;
-    const box = $2("#startup-settings");
+    const box = $3("#startup-settings");
     if (box) patchHtml(box, startupSectionsHtml(state.snapshot?.preferences?.startup));
     else renderSettings();
   } else if (state.settings && !document.activeElement?.closest("#settings")) renderSettings();
 }
 function modal(title, body, confirm, { confirm: confirmText = "\u4FDD\u5B58", danger = false } = {}) {
-  const el = $2("#modal");
+  const el = $3("#modal");
   el.className = "";
   guideOpen = false;
-  el.innerHTML = `<h2>${esc8(title)}</h2><div class="modal-body">${body}</div><div class="modal-actions"><button id="modal-cancel" class="btn">\u53D6\u6D88</button><button id="modal-confirm" class="btn ${danger ? "danger-solid" : "primary"}">${esc8(confirmText)}</button></div>`;
+  el.innerHTML = `<h2>${esc9(title)}</h2><div class="modal-body">${body}</div><div class="modal-actions"><button id="modal-cancel" class="btn">\u53D6\u6D88</button><button id="modal-confirm" class="btn ${danger ? "danger-solid" : "primary"}">${esc9(confirmText)}</button></div>`;
   el.showModal();
   bind("#modal-cancel", "click", () => el.close());
   bind("#modal-confirm", "click", () => void action(async () => {
@@ -22410,7 +22684,7 @@ function modal(title, body, confirm, { confirm: confirmText = "\u4FDD\u5B58", da
 }
 function confirmDialog(title, body, { confirm: confirmText = "\u786E\u8BA4", cancel: cancelText = "\u53D6\u6D88", danger = false } = {}) {
   return new Promise((resolve) => {
-    const el = $2("#modal");
+    const el = $3("#modal");
     let settled = false;
     const finish = (ok) => {
       if (settled) return;
@@ -22421,7 +22695,7 @@ function confirmDialog(title, body, { confirm: confirmText = "\u786E\u8BA4", can
     const onClose = () => finish(false);
     el.className = "";
     guideOpen = false;
-    el.innerHTML = `<h2>${esc8(title)}</h2><div class="modal-body">${body}</div><div class="modal-actions"><button id="modal-cancel" class="btn">${esc8(cancelText)}</button><button id="modal-confirm" class="btn ${danger ? "danger-solid" : "primary"}">${esc8(confirmText)}</button></div>`;
+    el.innerHTML = `<h2>${esc9(title)}</h2><div class="modal-body">${body}</div><div class="modal-actions"><button id="modal-cancel" class="btn">${esc9(cancelText)}</button><button id="modal-confirm" class="btn ${danger ? "danger-solid" : "primary"}">${esc9(confirmText)}</button></div>`;
     el.addEventListener("close", onClose);
     el.showModal();
     bind("#modal-cancel", "click", () => {
@@ -22438,7 +22712,7 @@ async function callWithLowBalanceConfirm(method, args, modelName2) {
   const first = await call(method, args);
   if (!isLowBalanceConfirmation(first)) return { cancelled: false, confirmed: false, value: first };
   const dlg = formatLowBalanceDialog(first, modelName2);
-  const ok = await confirmDialog(dlg.title, `<p class="modal-text">${esc8(dlg.body)}</p>`, { confirm: dlg.confirmText, cancel: dlg.cancelText });
+  const ok = await confirmDialog(dlg.title, `<p class="modal-text">${esc9(dlg.body)}</p>`, { confirm: dlg.confirmText, cancel: dlg.cancelText });
   if (!ok) return { cancelled: true, confirmed: false, value: null };
   const value = await call(method, { ...args, confirmLowBalance: true });
   return { cancelled: false, confirmed: true, value };
@@ -22451,15 +22725,15 @@ var releaseDate = (iso) => {
 var percent = (d) => d.total ? Math.min(100, Math.floor(d.received / d.total * 100)) : 0;
 function updateSlotHtml(u) {
   const d = u?.download ?? {}, v2 = u?.latest?.version;
-  if (d.status === "downloaded" && d.version) return `<div class="update-card ready"><span class="uc-icon">${icon("download")}</span><span class="uc-text"><b>\u6709\u65B0\u66F4\u65B0\u5F85\u5B89\u88C5</b><small>V${esc8(d.version)} \u5DF2\u4E0B\u8F7D</small></span><button class="btn primary sm" data-update="install">\u5B89\u88C5</button></div>`;
+  if (d.status === "downloaded" && d.version) return `<div class="update-card ready"><span class="uc-icon">${icon("download")}</span><span class="uc-text"><b>\u6709\u65B0\u66F4\u65B0\u5F85\u5B89\u88C5</b><small>V${esc9(d.version)} \u5DF2\u4E0B\u8F7D</small></span><button class="btn primary sm" data-update="install">\u5B89\u88C5</button></div>`;
   if (u?.status !== "available" || !v2) return "";
-  if (d.status === "downloading") return `<div class="update-card"><span class="uc-icon"><span class="spinner"></span></span><span class="uc-text"><b>\u6B63\u5728\u4E0B\u8F7D V${esc8(v2)}</b><small>${d.total ? `${percent(d)}% \xB7 ${sizeText(d.received) || "0 KB"} / ${sizeText(d.total)}` : "\u6B63\u5728\u8FDE\u63A5\u2026"}</small><span class="uc-bar"><i style="width:${percent(d)}%"></i></span></span><button class="icon-btn sm" data-update="cancel" title="\u53D6\u6D88\u4E0B\u8F7D">${icon("close")}</button></div>`;
+  if (d.status === "downloading") return `<div class="update-card"><span class="uc-icon"><span class="spinner"></span></span><span class="uc-text"><b>\u6B63\u5728\u4E0B\u8F7D V${esc9(v2)}</b><small>${d.total ? `${percent(d)}% \xB7 ${sizeText(d.received) || "0 KB"} / ${sizeText(d.total)}` : "\u6B63\u5728\u8FDE\u63A5\u2026"}</small><span class="uc-bar"><i style="width:${percent(d)}%"></i></span></span><button class="icon-btn sm" data-update="cancel" title="\u53D6\u6D88\u4E0B\u8F7D">${icon("close")}</button></div>`;
   const failed = d.status === "failed" && (!d.version || d.version === v2), asset = u.latest.asset;
-  const sub2 = failed ? `<small class="uc-error" title="${esc8(d.error ?? "")}">\u4E0B\u8F7D\u5931\u8D25${d.error ? `\uFF1A${esc8(d.error)}` : ""}</small>` : `<small>${asset ? esc8(sizeText(asset.size)) : "\u5230\u53D1\u5E03\u9875\u4E0B\u8F7D"}</small>`;
-  return `<div class="update-card"><span class="uc-icon">${icon("arrowUp")}</span><span class="uc-text"><b>\u6709\u65B0\u7248\u672C V${esc8(v2)}</b>${sub2}</span><button class="btn sm" data-update="${asset ? "download" : "page"}">${asset ? failed ? "\u91CD\u8BD5" : "\u4E0B\u8F7D" : "\u67E5\u770B"}</button></div>`;
+  const sub2 = failed ? `<small class="uc-error" title="${esc9(d.error ?? "")}">\u4E0B\u8F7D\u5931\u8D25${d.error ? `\uFF1A${esc9(d.error)}` : ""}</small>` : `<small>${asset ? esc9(sizeText(asset.size)) : "\u5230\u53D1\u5E03\u9875\u4E0B\u8F7D"}</small>`;
+  return `<div class="update-card"><span class="uc-icon">${icon("arrowUp")}</span><span class="uc-text"><b>\u6709\u65B0\u7248\u672C V${esc9(v2)}</b>${sub2}</span><button class="btn sm" data-update="${asset ? "download" : "page"}">${asset ? failed ? "\u91CD\u8BD5" : "\u4E0B\u8F7D" : "\u67E5\u770B"}</button></div>`;
 }
 function renderUpdateSlot() {
-  const el = $2("#update-slot");
+  const el = $3("#update-slot");
   if (!el) return;
   const html2 = updateSlotHtml(state.snapshot?.updates);
   if (html2 === lastUpdateSlotHtml) return;
@@ -22471,10 +22745,10 @@ function renderUpdateSlot() {
 function updateSectionHtml(u) {
   if (!u) return "";
   const d = u.download ?? {}, v2 = u.latest?.version;
-  const line = u.checking ? `<span class="spinner"></span><span>\u6B63\u5728\u68C0\u67E5\u66F4\u65B0\u2026</span>` : u.status === "error" ? `${icon("alert")}<span>\u68C0\u67E5\u5931\u8D25\uFF1A${esc8(u.error ?? "\u672A\u77E5\u539F\u56E0")}</span>` : u.status === "available" && v2 ? `${icon("arrowUp")}<span>\u6709\u65B0\u7248\u672C V${esc8(v2)}${u.latest.publishedAt ? `\uFF08${esc8(releaseDate(u.latest.publishedAt))}\u53D1\u5E03\uFF09` : ""}</span>${u.latest.url ? `<button class="link-btn" data-update="page">\u53D1\u5E03\u8BF4\u660E</button>` : ""}` : u.status === "latest" ? `${icon("check")}<span>\u5DF2\u662F\u6700\u65B0\u7248\u672C</span>` : `${icon("info")}<span>\u8FD8\u6CA1\u6709\u68C0\u67E5\u8FC7\u66F4\u65B0</span>`;
-  const download = d.status === "downloading" ? `<div class="update-line"><span class="spinner"></span><span>\u6B63\u5728\u4E0B\u8F7D V${esc8(d.version ?? v2 ?? "")}${d.total ? ` \xB7 ${percent(d)}%` : ""}</span><span class="uc-bar wide"><i style="width:${percent(d)}%"></i></span><button class="link-btn" data-update="cancel">\u53D6\u6D88</button></div>` : d.status === "downloaded" && d.version ? `<div class="update-line">${icon("download")}<span>V${esc8(d.version)} \u5DF2\u4E0B\u8F7D${u.latest?.version === d.version && !u.latest?.asset?.digest ? "\uFF08\u53D1\u5E03\u6CA1\u6709\u63D0\u4F9B SHA-256\uFF0C\u53EA\u6838\u5BF9\u4E86\u6587\u4EF6\u5927\u5C0F\uFF09" : ""}\u3002\u5B89\u88C5\u65F6\u4F1A\u5173\u95ED Bridge++\uFF0C\u6570\u636E\u548C\u8BBE\u7F6E\u90FD\u4F1A\u4FDD\u7559\u3002</span><button class="btn primary sm" data-update="install">\u5B89\u88C5</button></div>` : d.status === "failed" && d.error ? `<div class="update-line warn">${icon("alert")}<span>\u4E0B\u8F7D\u5931\u8D25\uFF1A${esc8(d.error)}</span>${u.latest?.asset ? `<button class="link-btn" data-update="download">\u91CD\u8BD5</button>` : ""}</div>` : u.status === "available" && u.latest?.asset ? `<div class="update-line"><button class="btn sm" data-update="download">${icon("download")}\u4E0B\u8F7D\u66F4\u65B0\u5305\uFF08${esc8(sizeText(u.latest.asset.size))}\uFF09</button></div>` : "";
+  const line = u.checking ? `<span class="spinner"></span><span>\u6B63\u5728\u68C0\u67E5\u66F4\u65B0\u2026</span>` : u.status === "error" ? `${icon("alert")}<span>\u68C0\u67E5\u5931\u8D25\uFF1A${esc9(u.error ?? "\u672A\u77E5\u539F\u56E0")}</span>` : u.status === "available" && v2 ? `${icon("arrowUp")}<span>\u6709\u65B0\u7248\u672C V${esc9(v2)}${u.latest.publishedAt ? `\uFF08${esc9(releaseDate(u.latest.publishedAt))}\u53D1\u5E03\uFF09` : ""}</span>${u.latest.url ? `<button class="link-btn" data-update="page">\u53D1\u5E03\u8BF4\u660E</button>` : ""}` : u.status === "latest" ? `${icon("check")}<span>\u5DF2\u662F\u6700\u65B0\u7248\u672C</span>` : `${icon("info")}<span>\u8FD8\u6CA1\u6709\u68C0\u67E5\u8FC7\u66F4\u65B0</span>`;
+  const download = d.status === "downloading" ? `<div class="update-line"><span class="spinner"></span><span>\u6B63\u5728\u4E0B\u8F7D V${esc9(d.version ?? v2 ?? "")}${d.total ? ` \xB7 ${percent(d)}%` : ""}</span><span class="uc-bar wide"><i style="width:${percent(d)}%"></i></span><button class="link-btn" data-update="cancel">\u53D6\u6D88</button></div>` : d.status === "downloaded" && d.version ? `<div class="update-line">${icon("download")}<span>V${esc9(d.version)} \u5DF2\u4E0B\u8F7D${u.latest?.version === d.version && !u.latest?.asset?.digest ? "\uFF08\u53D1\u5E03\u6CA1\u6709\u63D0\u4F9B SHA-256\uFF0C\u53EA\u6838\u5BF9\u4E86\u6587\u4EF6\u5927\u5C0F\uFF09" : ""}\u3002\u5B89\u88C5\u65F6\u4F1A\u5173\u95ED Bridge++\uFF0C\u6570\u636E\u548C\u8BBE\u7F6E\u90FD\u4F1A\u4FDD\u7559\u3002</span><button class="btn primary sm" data-update="install">\u5B89\u88C5</button></div>` : d.status === "failed" && d.error ? `<div class="update-line warn">${icon("alert")}<span>\u4E0B\u8F7D\u5931\u8D25\uFF1A${esc9(d.error)}</span>${u.latest?.asset ? `<button class="link-btn" data-update="download">\u91CD\u8BD5</button>` : ""}</div>` : u.status === "available" && u.latest?.asset ? `<div class="update-line"><button class="btn sm" data-update="download">${icon("download")}\u4E0B\u8F7D\u66F4\u65B0\u5305\uFF08${esc9(sizeText(u.latest.asset.size))}\uFF09</button></div>` : "";
   return `<h2>\u66F4\u65B0</h2><div class="update-line">${line}</div>${download}
-    <div class="update-actions"><button class="btn sm" data-update="check" ${u.checking ? "disabled" : ""}>${icon("refresh")}\u68C0\u67E5\u66F4\u65B0</button><span class="muted">${u.checkedAt ? `\u4E0A\u6B21\u68C0\u67E5\uFF1A${esc8(since(u.checkedAt))}` : "\u6BCF\u5929\u7B2C\u4E00\u6B21\u542F\u52A8\u65F6\u81EA\u52A8\u68C0\u67E5"}</span></div>
+    <div class="update-actions"><button class="btn sm" data-update="check" ${u.checking ? "disabled" : ""}>${icon("refresh")}\u68C0\u67E5\u66F4\u65B0</button><span class="muted">${u.checkedAt ? `\u4E0A\u6B21\u68C0\u67E5\uFF1A${esc9(since(u.checkedAt))}` : "\u6BCF\u5929\u7B2C\u4E00\u6B21\u542F\u52A8\u65F6\u81EA\u52A8\u68C0\u67E5"}</span></div>
     <label class="update-auto"><input type="checkbox" data-update-auto ${u.autoDownload ? "checked" : ""}><span><b>\u81EA\u52A8\u4E0B\u8F7D\u66F4\u65B0\u5305</b><small>\u6709\u65B0\u7248\u672C\u65F6\u5728\u540E\u53F0\u4E0B\u8F7D\uFF0C\u4E0B\u8F7D\u5B8C\u5728\u5DE6\u4E0B\u89D2\u63D0\u793A\u5B89\u88C5</small></span></label>`;
 }
 async function installUpdate(force) {
@@ -22482,7 +22756,7 @@ async function installUpdate(force) {
     await call("update:install", { force });
   } catch (error) {
     if (error.code !== "sessions_running" || force) throw error;
-    setTimeout(() => modal("\u5B89\u88C5\u66F4\u65B0", `<p>${esc8(error.message)}\u3002</p><p>\u4ECD\u8981\u73B0\u5728\u5B89\u88C5\u5417\uFF1F</p>`, () => installUpdate(true), { confirm: "\u4E2D\u65AD\u4EFB\u52A1\u5E76\u5B89\u88C5", danger: true }), 0);
+    setTimeout(() => modal("\u5B89\u88C5\u66F4\u65B0", `<p>${esc9(error.message)}\u3002</p><p>\u4ECD\u8981\u73B0\u5728\u5B89\u88C5\u5417\uFF1F</p>`, () => installUpdate(true), { confirm: "\u4E2D\u65AD\u4EFB\u52A1\u5E76\u5B89\u88C5", danger: true }), 0);
   }
 }
 async function updateAction(kind) {
@@ -22492,7 +22766,7 @@ async function updateAction(kind) {
     return;
   }
   if (kind === "install") {
-    modal("\u5B89\u88C5\u66F4\u65B0", `<p>\u5C06\u5173\u95ED Bridge++ \u5E76\u8FD0\u884C V${esc8(u?.download?.version ?? "")} \u7684\u5B89\u88C5\u7A0B\u5E8F\u3002\u6570\u636E\u548C\u8BBE\u7F6E\u90FD\u4F1A\u4FDD\u7559\uFF0C\u88C5\u597D\u540E\u81EA\u52A8\u6253\u5F00\u3002</p><p class="q-note">\u5BF9\u5916\u63A5\u53E3\u4F1A\u5728\u5B89\u88C5\u65F6\u6682\u505C\uFF0C\u88C5\u5B8C\u81EA\u52A8\u6062\u590D\u3002</p>`, () => installUpdate(false), { confirm: "\u5173\u95ED\u5E76\u5B89\u88C5" });
+    modal("\u5B89\u88C5\u66F4\u65B0", `<p>\u5C06\u5173\u95ED Bridge++ \u5E76\u8FD0\u884C V${esc9(u?.download?.version ?? "")} \u7684\u5B89\u88C5\u7A0B\u5E8F\u3002\u6570\u636E\u548C\u8BBE\u7F6E\u90FD\u4F1A\u4FDD\u7559\uFF0C\u88C5\u597D\u540E\u81EA\u52A8\u6253\u5F00\u3002</p><p class="q-note">\u5BF9\u5916\u63A5\u53E3\u4F1A\u5728\u5B89\u88C5\u65F6\u6682\u505C\uFF0C\u88C5\u5B8C\u81EA\u52A8\u6062\u590D\u3002</p>`, () => installUpdate(false), { confirm: "\u5173\u95ED\u5E76\u5B89\u88C5" });
     return;
   }
   if (kind === "check") {
@@ -22535,9 +22809,9 @@ var FEEDBACK_KINDS = {
   rebind: "\u6362\u6A21\u578B\u6216\u53C2\u6570"
 };
 function feedbackSummaryHtml(p) {
-  const chips = (group) => Object.entries(group?.byKind ?? {}).filter(([, n]) => n).map(([k, n]) => `<span class="fb-chip">${esc8(FEEDBACK_KINDS[k] ?? k)} ${n}</span>`).join("");
+  const chips = (group) => Object.entries(group?.byKind ?? {}).filter(([, n]) => n).map(([k, n]) => `<span class="fb-chip">${esc9(FEEDBACK_KINDS[k] ?? k)} ${n}</span>`).join("");
   const all = chips(p.errors) + chips(p.corrections);
-  return `<div class="fb-counts"><span><b>${p.turns ?? 0}</b> \u8F6E</span><span><b>${p.errors?.total ?? 0}</b> \u5904\u62A5\u9519</span><span><b>${p.corrections?.total ?? 0}</b> \u6B21\u7EA0\u6B63</span><span class="muted">\u7EA6 ${esc8(sizeText(p.bytes) || "1 KB")}${p.truncated ? "\uFF0C\u6700\u65E9\u7684\u8BB0\u5F55\u5DF2\u622A\u65AD" : ""}</span></div>${all ? `<div class="fb-chips">${all}</div>` : ""}`;
+  return `<div class="fb-counts"><span><b>${p.turns ?? 0}</b> \u8F6E</span><span><b>${p.errors?.total ?? 0}</b> \u5904\u62A5\u9519</span><span><b>${p.corrections?.total ?? 0}</b> \u6B21\u7EA0\u6B63</span><span class="muted">\u7EA6 ${esc9(sizeText(p.bytes) || "1 KB")}${p.truncated ? "\uFF0C\u6700\u65E9\u7684\u8BB0\u5F55\u5DF2\u622A\u65AD" : ""}</span></div>${all ? `<div class="fb-chips">${all}</div>` : ""}`;
 }
 async function openFeedback() {
   const s = session();
@@ -22549,7 +22823,7 @@ async function openFeedback() {
     <label class="q-option"><input type="checkbox" id="fb-tools"><span class="fb-opt"><b>\u5305\u542B\u5DE5\u5177\u53C2\u6570\u548C\u8F93\u51FA</b><small>\u547D\u4EE4\u3001\u6587\u4EF6\u6539\u52A8\u548C\u5DE5\u5177\u7ED3\u679C\uFF0C\u6BCF\u9879\u6700\u591A 2000 \u5B57</small></span></label>
     <label for="fb-note">\u95EE\u9898\u63CF\u8FF0\uFF08\u53EF\u9009\uFF09</label><textarea id="fb-note" rows="4" maxlength="4000" placeholder="\u53D1\u751F\u4E86\u4EC0\u4E48\u3001\u4F60\u671F\u671B\u7684\u7ED3\u679C\u3001\u600E\u4E48\u590D\u73B0"></textarea>
     <p class="q-note">\u5BC6\u94A5\u3001\u7528\u6237\u76EE\u5F55\u3001\u9879\u76EE\u548C\u6570\u636E\u76EE\u5F55\u7684\u8DEF\u5F84\u3001\u90AE\u7BB1\u548C\u624B\u673A\u53F7\u4F1A\u88AB\u66FF\u6362\uFF1B\u5BF9\u8BDD\u548C\u5DE5\u5177\u8F93\u51FA\u91CC\u7684\u5176\u4ED6\u5185\u5BB9\u539F\u6837\u4FDD\u7559\u3002\u6587\u4EF6\u53EA\u4FDD\u5B58\u5728\u4F60\u7684\u7535\u8111\u4E0A\uFF0C\u4E0D\u4F1A\u4E0A\u4F20\u3002</p>`, async () => {
-    const r = await call("feedback:export", { sessionId: s.id, ...opts, note: $2("#fb-note")?.value ?? "" });
+    const r = await call("feedback:export", { sessionId: s.id, ...opts, note: $3("#fb-note")?.value ?? "" });
     if (!r) return;
     toast(`\u53CD\u9988\u5DF2\u5BFC\u51FA\uFF1A${r.path.split(/[\\/]/).pop()}`);
     void call("feedback:reveal", { path: r.path }).catch(() => {
@@ -22557,14 +22831,14 @@ async function openFeedback() {
   }, { confirm: "\u5BFC\u51FA\u2026" });
   let seq = 0;
   const paint = async () => {
-    const mine = ++seq, el = () => mine === seq ? $2("#fb-summary") : null;
+    const mine = ++seq, el = () => mine === seq ? $3("#fb-summary") : null;
     try {
       const p = await call("feedback:preview", { sessionId: s.id, ...opts });
       const box = el();
       if (box) box.innerHTML = feedbackSummaryHtml(p);
     } catch (e) {
       const box = el();
-      if (box) box.innerHTML = `<div class="fb-loading">${icon("alert")}<span>${esc8(e.message)}</span></div>`;
+      if (box) box.innerHTML = `<div class="fb-loading">${icon("alert")}<span>${esc9(e.message)}</span></div>`;
     }
   };
   bind("#fb-conversation", "change", (e) => {
@@ -22578,22 +22852,22 @@ async function openFeedback() {
   await paint();
 }
 function openGuide() {
-  const el = $2("#modal");
+  const el = $3("#modal");
   el.className = "guide-modal";
   el.innerHTML = onboardingHtml(state.snapshot);
   if (!el.open) el.showModal();
   guideOpen = guideShown = true;
 }
 function paintGuide() {
-  if (guideOpen && $2("#modal").open) patchHtml($2("#modal"), onboardingHtml(state.snapshot));
+  if (guideOpen && $3("#modal").open) patchHtml($3("#modal"), onboardingHtml(state.snapshot));
 }
 function closeGuide() {
-  if (guideOpen && $2("#modal").open) $2("#modal").close();
+  if (guideOpen && $3("#modal").open) $3("#modal").close();
 }
-$2("#modal").addEventListener("close", () => {
+$3("#modal").addEventListener("close", () => {
   if (guideOpen) {
     guideOpen = false;
-    $2("#modal").className = "";
+    $3("#modal").className = "";
   }
 });
 async function serviceKey(id, verb) {
@@ -22654,7 +22928,9 @@ async function submit() {
       toast("\u6B63\u5728\u68C0\u6D4B\u8FD0\u884C\u73AF\u5883\uFF0C\u7A0D\u7B49\u51E0\u79D2\u518D\u53D1\u9001");
       return;
     }
-    const text3 = state.draft.trim(), queued = pending.list(views.draftKey(state));
+    const text3 = state.draft.trim(), queued = pending.list(views.draftKey(state)), references = refs.list().slice();
+    if (references.length && /^\/[\p{L}\p{N}_@.:+-]+(?:\s|$)/u.test(text3)) throw new Error("\u8BF7\u5206\u5F00\u53D1\u9001\u539F\u751F\u547D\u4EE4\u548C\u4F1A\u8BDD\u5F15\u7528\u3002");
+    if (references.length && !text3 && !queued.length) throw new Error("\u8BF7\u5199\u4E0B\u4F60\u5E0C\u671B\u53C2\u8003\u8FD9\u4E9B\u4F1A\u8BDD\u5B8C\u6210\u7684\u4EFB\u52A1\u3002");
     if (queued.some((x2) => x2.status === "staging")) {
       toast("\u9644\u4EF6\u8FD8\u5728\u5904\u7406\uFF0C\u7A0D\u7B49\u4E00\u4E0B\u518D\u53D1\u9001");
       return;
@@ -22704,16 +22980,18 @@ async function submit() {
       }
       views.drafts.delete(projectId + ":" + s.id);
       const taken = pending.take(draftKey);
+      refs.clear(draftKey);
+      refs.close();
       if (state.sessionId === s.id) {
         state.draft = "";
-        const prompt = $2("#prompt");
+        const prompt = $3("#prompt");
         if (prompt) {
           prompt.value = "";
           autosize(prompt);
         }
         renderTray();
       }
-      const promptArgs = { sessionId: s.id, text: text3, ...attachments.length ? { attachments } : {}, ...delivery ? { delivery } : {}, ...lowBalanceConfirmed ? { confirmLowBalance: true } : {} };
+      const promptArgs = { sessionId: s.id, text: text3, references, ...attachments.length ? { attachments } : {}, ...delivery ? { delivery } : {}, ...lowBalanceConfirmed ? { confirmLowBalance: true } : {} };
       const modelName2 = modelOf(s.selection)?.name ?? s.selection?.modelKey;
       const sent = callWithLowBalanceConfirm("session:prompt", promptArgs, modelName2);
       submitting = false;
@@ -22721,6 +22999,7 @@ async function submit() {
       try {
         outcome = await sent;
       } catch (error) {
+        refs.restore(projectId + ":" + s.id, references);
         for (const item of taken) pending.add(projectId + ":" + s.id, item);
         markDiscarded([]);
         if (state.sessionId === s.id) renderTray();
@@ -22728,11 +23007,12 @@ async function submit() {
       }
       if (outcome.cancelled) {
         const key = projectId + ":" + s.id;
+        refs.restore(key, references);
         for (const item of taken) pending.add(key, item);
         if (text3) views.drafts.set(key, text3);
         if (state.sessionId === s.id) {
           state.draft = text3;
-          const prompt = $2("#prompt");
+          const prompt = $3("#prompt");
           if (prompt) {
             prompt.value = text3;
             autosize(prompt);
@@ -22756,7 +23036,7 @@ async function submit() {
         if (!views.drafts.has(key)) views.drafts.set(key, text3);
         if (state.sessionId === s.id && !state.draft) {
           state.draft = views.drafts.get(key);
-          const prompt = $2("#prompt");
+          const prompt = $3("#prompt");
           if (prompt) prompt.value = state.draft;
         }
       }
@@ -22825,7 +23105,7 @@ function newSession(projectId = state.projectId) {
   views.loadDraft(state);
   renderAll();
   schedulePreflight(true);
-  $2("#prompt")?.focus();
+  $3("#prompt")?.focus();
 }
 async function addProject() {
   await action(async () => {
@@ -22846,20 +23126,20 @@ async function openNativeRuntime(args) {
 function renameSession() {
   const s = session();
   if (!s) return;
-  modal("\u91CD\u547D\u540D\u4F1A\u8BDD", `<input id="session-title" value="${esc8(s.title)}" maxlength="100" autocomplete="off">`, async () => {
-    await call("session:rename", { sessionId: s.id, title: $2("#session-title").value });
+  modal("\u91CD\u547D\u540D\u4F1A\u8BDD", `<input id="session-title" value="${esc9(s.title)}" maxlength="100" autocomplete="off">`, async () => {
+    await call("session:rename", { sessionId: s.id, title: $3("#session-title").value });
     await snapshot();
     renderFolders();
     renderTopbar();
   });
-  const input = $2("#session-title");
+  const input = $3("#session-title");
   input.focus();
   input.select();
 }
 function archiveSession(id) {
   const s = state.snapshot.sessions.find((x2) => x2.id === id);
   if (!s) return;
-  modal("\u5F52\u6863\u4F1A\u8BDD", `<p>\u201C${esc8(s.title)}\u201D\u4F1A\u4ECE\u5217\u8868\u4E2D\u9690\u85CF\uFF0C\u4F1A\u8BDD\u8BB0\u5F55\u4ECD\u4FDD\u7559\u5728\u5DE5\u4F5C\u533A\u6570\u636E\u76EE\u5F55\u91CC\u3002</p>`, async () => {
+  modal("\u5F52\u6863\u4F1A\u8BDD", `<p>\u201C${esc9(s.title)}\u201D\u4F1A\u4ECE\u5217\u8868\u4E2D\u9690\u85CF\uFF0C\u4F1A\u8BDD\u8BB0\u5F55\u4ECD\u4FDD\u7559\u5728\u5DE5\u4F5C\u533A\u6570\u636E\u76EE\u5F55\u91CC\u3002</p>`, async () => {
     await call("session:archive", { sessionId: id });
     effSessions.delete(id);
     rateAlertSessions.delete(id);
@@ -22877,13 +23157,13 @@ function openRecovery(s) {
   const model = modelOf(s.selection);
   if (!model?.enabled) throw new Error("\u8BF7\u5148\u5237\u65B0\u6A21\u578B\u6E90\uFF0C\u7B49\u540C\u4E00\u6A21\u578B\u91CD\u65B0\u53EF\u7528\u540E\u518D\u786E\u8BA4");
   const selected2 = s.selection, hasContext = model.contexts.some((c) => c.tokens === selected2.contextTokens);
-  modal("\u91CD\u65B0\u786E\u8BA4\u6A21\u578B\u4E0E\u53C2\u6570", `<p>\u7EE7\u7EED\u4F7F\u7528 ${esc8(sourceNames[model.source])} \xB7 ${esc8(model.name)}<br><span class="mono">\u6A21\u578B ID\uFF1A${esc8(model.id)}</span><br>\u786E\u8BA4\u540E\u4FDD\u7559\u5F53\u524D\u8FD0\u884C\u73AF\u5883\u3001\u539F\u751F\u4F1A\u8BDD\u548C\u5386\u53F2\u8BB0\u5F55\u3002</p>
-    <label for="rebind-reasoning">\u601D\u8003\u5F3A\u5EA6</label><select id="rebind-reasoning"><option value="">\u6765\u6E90\u9ED8\u8BA4</option>${model.reasoning.map((e) => `<option value="${esc8(e)}" ${selected2.reasoning === e ? "selected" : ""}>${esc8(effortName(e))}</option>`).join("")}</select>
+  modal("\u91CD\u65B0\u786E\u8BA4\u6A21\u578B\u4E0E\u53C2\u6570", `<p>\u7EE7\u7EED\u4F7F\u7528 ${esc9(sourceNames[model.source])} \xB7 ${esc9(model.name)}<br><span class="mono">\u6A21\u578B ID\uFF1A${esc9(model.id)}</span><br>\u786E\u8BA4\u540E\u4FDD\u7559\u5F53\u524D\u8FD0\u884C\u73AF\u5883\u3001\u539F\u751F\u4F1A\u8BDD\u548C\u5386\u53F2\u8BB0\u5F55\u3002</p>
+    <label for="rebind-reasoning">\u601D\u8003\u5F3A\u5EA6</label><select id="rebind-reasoning"><option value="">\u6765\u6E90\u9ED8\u8BA4</option>${model.reasoning.map((e) => `<option value="${esc9(e)}" ${selected2.reasoning === e ? "selected" : ""}>${esc9(effortName(e))}</option>`).join("")}</select>
     <label for="rebind-context">\u4E0A\u4E0B\u6587\u7A97\u53E3</label><select id="rebind-context">${model.contexts.length ? "" : '<option value="">\u539F\u751F\u9ED8\u8BA4</option>'}${model.contexts.map((c) => `<option value="${c.tokens}" ${(hasContext ? selected2.contextTokens : defaultContext(model)) === c.tokens ? "selected" : ""}>${compact(c.tokens)}${c.tokens === model.defaultContextTokens ? "\uFF08\u9ED8\u8BA4\uFF09" : ""}</option>`).join("")}</select>
-    <label for="rebind-budget">\u672C\u5730\u538B\u7F29\u9884\u7B97\uFF08\u53EF\u7559\u7A7A\uFF0C\u4F8B\u5982 200K\u30010.5M\uFF09</label><input id="rebind-budget" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="\u4E0D\u8BBE\u7F6E" value="${esc8(selected2.contextBudget ? formatTokens(selected2.contextBudget) : "")}">`, async () => {
-    const context = $2("#rebind-context").value, contextTokens = context ? Number(context) : null, check = budgetCheck($2("#rebind-budget").value, { max: budgetMax(model, contextTokens) });
+    <label for="rebind-budget">\u672C\u5730\u538B\u7F29\u9884\u7B97\uFF08\u53EF\u7559\u7A7A\uFF0C\u4F8B\u5982 200K\u30010.5M\uFF09</label><input id="rebind-budget" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="\u4E0D\u8BBE\u7F6E" value="${esc9(selected2.contextBudget ? formatTokens(selected2.contextBudget) : "")}">`, async () => {
+    const context = $3("#rebind-context").value, contextTokens = context ? Number(context) : null, check = budgetCheck($3("#rebind-budget").value, { max: budgetMax(model, contextTokens) });
     if (!check.ok) throw new Error(`\u672C\u5730\u538B\u7F29\u9884\u7B97\uFF1A${check.text}`);
-    await call("session:rebind", { sessionId: s.id, selection: { ...selected2, identity: model.identity, reasoning: $2("#rebind-reasoning").value || void 0, contextTokens, contextBudget: check.value } });
+    await call("session:rebind", { sessionId: s.id, selection: { ...selected2, identity: model.identity, reasoning: $3("#rebind-reasoning").value || void 0, contextTokens, contextBudget: check.value } });
     await snapshot();
     if (state.sessionId === s.id) {
       renderComposerControls();
@@ -22932,8 +23212,8 @@ function answerQuestion(approvalId) {
     }, { confirm: "\u53D1\u9001\u56DE\u7B54" });
     return;
   }
-  modal("\u56DE\u7B54 Agent \u7684\u95EE\u9898", `${summary ? `<p class="question-text">${esc8(summary)}</p>` : ""}<p class="muted">\u6309\u539F\u751F\u534F\u8BAE\u586B\u5199 answers \u5BF9\u8C61\uFF08JSON\uFF09\u3002\u590D\u6742\u4EA4\u4E92\u4E5F\u53EF\u4EE5\u5728\u539F\u751F\u754C\u9762\u4E2D\u5B8C\u6210\u3002</p><textarea id="question-answer" rows="7" placeholder="{}" spellcheck="false"></textarea>`, async () => {
-    const answer = JSON.parse($2("#question-answer").value || "{}");
+  modal("\u56DE\u7B54 Agent \u7684\u95EE\u9898", `${summary ? `<p class="question-text">${esc9(summary)}</p>` : ""}<p class="muted">\u6309\u539F\u751F\u534F\u8BAE\u586B\u5199 answers \u5BF9\u8C61\uFF08JSON\uFF09\u3002\u590D\u6742\u4EA4\u4E92\u4E5F\u53EF\u4EE5\u5728\u539F\u751F\u754C\u9762\u4E2D\u5B8C\u6210\u3002</p><textarea id="question-answer" rows="7" placeholder="{}" spellcheck="false"></textarea>`, async () => {
+    const answer = JSON.parse($3("#question-answer").value || "{}");
     await call("session:approve", { sessionId: state.sessionId, approvalId, choice: "approve", answer });
   }, { confirm: "\u53D1\u9001\u56DE\u7B54" });
 }
@@ -22967,13 +23247,13 @@ async function saveModelDefault() {
   toast("\u5DF2\u8BB0\u4F4F\u6B64\u6A21\u578B\u7684\u53C2\u6570\u642D\u914D");
 }
 document.addEventListener("mousedown", (e) => {
-  if (!menu || $2("#modal").open) return;
+  if (!menu || $3("#modal").open) return;
   if (e.target.closest("#popover") || e.target.closest(`#${menu.anchorId}`)) return;
   closeMenu();
 });
 document.addEventListener("toggle", (e) => {
   if (!e.target.matches?.(".tool-fold") || !e.target.open || e.target.querySelector(".tool-fold-body")?.childElementCount) return;
-  const scroller = $2("#scroller"), top = scroller?.scrollTop;
+  const scroller = $3("#scroller"), top = scroller?.scrollTop;
   renderChat(true);
   if (scroller) scroller.scrollTop = top;
 }, true);
@@ -23145,7 +23425,7 @@ document.addEventListener("click", (e) => {
     }
     if (openGroups.has(source)) openGroups.delete(source);
     else openGroups.add(source);
-    const list = $2("#menu-list");
+    const list = $3("#menu-list");
     if (list) {
       list.innerHTML = modelListHtml();
       placeMenu();
@@ -23309,7 +23589,7 @@ document.addEventListener("click", (e) => {
       const r = await call("bridgeService:connect", { id: id2, target }), moved = r?.defaultMigration?.to, env = [r?.requiredEnv].flat().filter(Boolean);
       await serviceCall(null, null);
       if (env.length) {
-        modal(`\u8FD8\u5DEE\u4E00\u6B65\u63A5\u5165 ${name}`, `<p class="modal-text">${esc8(r.message ?? `\u8BF7\u628A\u672C\u63A5\u53E3\u7684\u5BC6\u94A5\u8BBE\u4E3A\u73AF\u5883\u53D8\u91CF ${env.join("\u3001")}\uFF0C\u518D\u91CD\u65B0\u6253\u5F00 ${name}\u3002`)}</p>`, () => {
+        modal(`\u8FD8\u5DEE\u4E00\u6B65\u63A5\u5165 ${name}`, `<p class="modal-text">${esc9(r.message ?? `\u8BF7\u628A\u672C\u63A5\u53E3\u7684\u5BC6\u94A5\u8BBE\u4E3A\u73AF\u5883\u53D8\u91CF ${env.join("\u3001")}\uFF0C\u518D\u91CD\u65B0\u6253\u5F00 ${name}\u3002`)}</p>`, () => {
         }, { confirm: "\u77E5\u9053\u4E86" });
         return;
       }
@@ -23324,7 +23604,7 @@ document.addEventListener("click", (e) => {
   }
   if (el = hit("[data-svc-disconnect]")) {
     const [id2, target] = el.dataset.svcDisconnect.split("|"), name = { dsh: "DeepSeek Harness", kimi: "Kimi Code", codex: "Codex CLI" }[target] ?? target;
-    modal(`\u65AD\u5F00 ${name}`, `<p class="modal-text">\u4F1A\u4ECE ${esc8(name)} \u7684\u914D\u7F6E\u91CC\u79FB\u9664\u8FD9\u4E2A\u63A5\u53E3\u548C\u5B83\u7684\u5BC6\u94A5\uFF0C\u5176\u4ED6\u914D\u7F6E\u4E0D\u53D8\u3002\u4FEE\u6539\u524D\u4F1A\u7559\u4E00\u4EFD\u5907\u4EFD\u3002</p>`, async () => {
+    modal(`\u65AD\u5F00 ${name}`, `<p class="modal-text">\u4F1A\u4ECE ${esc9(name)} \u7684\u914D\u7F6E\u91CC\u79FB\u9664\u8FD9\u4E2A\u63A5\u53E3\u548C\u5B83\u7684\u5BC6\u94A5\uFF0C\u5176\u4ED6\u914D\u7F6E\u4E0D\u53D8\u3002\u4FEE\u6539\u524D\u4F1A\u7559\u4E00\u4EFD\u5907\u4EFD\u3002</p>`, async () => {
       const r = await call("bridgeService:disconnect", { id: id2, target });
       await serviceCall(null, null, r?.changed === false ? `${name} \u91CC\u6CA1\u6709\u8FD9\u4E2A\u63A5\u53E3` : r?.message ?? `\u5DF2\u65AD\u5F00 ${name}`);
     }, { confirm: "\u65AD\u5F00", danger: true });
@@ -23481,7 +23761,7 @@ document.addEventListener("click", (e) => {
   if (el = hit("[data-delivery]")) {
     state.delivery = el.dataset.delivery === "queue" ? "queue" : "steer";
     renderComposerControls();
-    $2("#prompt")?.focus();
+    $3("#prompt")?.focus();
     return;
   }
   if (el = hit("[data-queue-edit]")) {
@@ -23514,7 +23794,7 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (t.id === "lightbox") {
-    $2("#lightbox").close();
+    $3("#lightbox").close();
     return;
   }
   if (el = hit("[data-file-menu]")) {
@@ -23638,7 +23918,7 @@ document.addEventListener("click", (e) => {
       void action(pickFiles);
       break;
     case "lightbox-close":
-      $2("#lightbox").close();
+      $3("#lightbox").close();
       break;
     case "save-model-default":
       void action(saveModelDefault);
@@ -23686,7 +23966,7 @@ document.addEventListener("click", (e) => {
       break;
     case "commit":
       void action(async () => {
-        await call("git:commit", { projectId: state.projectId, message: $2("#commit-message").value });
+        await call("git:commit", { projectId: state.projectId, message: $3("#commit-message").value });
         toast("\u5DF2\u521B\u5EFA\u672C\u5730\u63D0\u4EA4");
         await renderChanges();
       });
@@ -23701,7 +23981,7 @@ document.addEventListener("click", (e) => {
     case "edit-file":
       if (state.file) {
         state.file.editing = true;
-        void renderFiles().then(() => $2("#editor")?.focus());
+        void renderFiles().then(() => $3("#editor")?.focus());
       }
       break;
     case "save-file":
@@ -23717,7 +23997,7 @@ document.addEventListener("click", (e) => {
       if (!state.file) break;
       state.draft = `${state.draft}${state.draft && !state.draft.endsWith("\n") ? "\n" : ""}\u8BF7\u67E5\u770B\u6587\u4EF6 \`${state.file.path}\`\u3002`;
       stashDraft();
-      const prompt = $2("#prompt");
+      const prompt = $3("#prompt");
       if (prompt) {
         prompt.value = state.draft;
         autosize(prompt);
@@ -23773,7 +24053,7 @@ document.addEventListener("click", (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
-  if ($2("#modal").open) return;
+  if ($3("#modal").open) return;
   const key = e.key.toLowerCase();
   if (e.key === "Escape") {
     if (menu) {
@@ -23781,12 +24061,12 @@ document.addEventListener("keydown", (e) => {
       e.preventDefault();
       return;
     }
-    if (state.settings && !$2("#modal").open) {
+    if (state.settings && !$3("#modal").open) {
       closeSettings();
       e.preventDefault();
       return;
     }
-    if (selected.size && !$2("#modal").open) {
+    if (selected.size && !$3("#modal").open) {
       clearSelection();
       e.preventDefault();
     }
@@ -23805,7 +24085,7 @@ document.addEventListener("keydown", (e) => {
   } else if (key === "j") {
     e.preventDefault();
     setRightTab("tasks");
-    $2("#terminal-command")?.focus();
+    $3("#terminal-command")?.focus();
   } else if (key === ",") {
     e.preventDefault();
     state.settings ? closeSettings() : openSettings();
@@ -23820,7 +24100,7 @@ window.addEventListener("resize", () => {
 });
 function startResize(e) {
   dragging = { x: e.clientX, width: ui.rightWidth };
-  $2("#app").classList.add("resizing");
+  $3("#app").classList.add("resizing");
   e.preventDefault();
 }
 document.addEventListener("mousedown", (e) => {
@@ -23835,7 +24115,7 @@ document.addEventListener("scroll", (e) => {
 }, true);
 for (const type of ["load", "loadedmetadata"]) document.addEventListener(type, (e) => {
   if (!chatPinned || !["IMG", "VIDEO"].includes(e.target.tagName) || !e.target.closest("#chat")) return;
-  const s = $2("#scroller");
+  const s = $3("#scroller");
   if (s) s.scrollTop = s.scrollHeight;
 }, true);
 document.addEventListener("error", (e) => {
@@ -23850,12 +24130,12 @@ document.addEventListener("error", (e) => {
 document.addEventListener("dragenter", (e) => {
   if (!carriesFiles(e)) return;
   e.preventDefault();
-  if (++dropDepth === 1 && $2("#prompt")) showDropHint(true);
+  if (++dropDepth === 1 && $3("#prompt")) showDropHint(true);
 });
 document.addEventListener("dragover", (e) => {
   if (!carriesFiles(e)) return;
   e.preventDefault();
-  e.dataTransfer.dropEffect = $2("#prompt") && allowedKinds(attachCaps()).length ? "copy" : "none";
+  e.dataTransfer.dropEffect = $3("#prompt") && allowedKinds(attachCaps()).length ? "copy" : "none";
 });
 document.addEventListener("dragleave", (e) => {
   if (!carriesFiles(e)) return;
@@ -23869,12 +24149,12 @@ document.addEventListener("drop", (e) => {
   e.preventDefault();
   dropDepth = 0;
   showDropHint(false);
-  if ($2("#prompt")) void addFiles([...e.dataTransfer.files]);
+  if ($3("#prompt")) void addFiles([...e.dataTransfer.files]);
 });
 function openLightbox(url, name) {
-  const el = $2("#lightbox"), src = mediaUrl(url);
+  const el = $3("#lightbox"), src = mediaUrl(url);
   if (!el || !src) return;
-  el.innerHTML = `<div class="lightbox-bar"><span class="lightbox-name">${esc8(name ?? "")}</span><button class="icon-btn" data-media-reveal="${esc8(src)}" title="\u5728\u6587\u4EF6\u5939\u4E2D\u663E\u793A">${icon("folder")}</button><button class="icon-btn" data-media-save="${esc8(src)}" data-media-name="${esc8(name ?? "")}" title="\u53E6\u5B58\u4E3A\u2026">${icon("download")}</button><button class="icon-btn" id="lightbox-close" title="\u5173\u95ED (Esc)">${icon("close")}</button></div><img src="${esc8(src)}" alt="${esc8(name ?? "")}">`;
+  el.innerHTML = `<div class="lightbox-bar"><span class="lightbox-name">${esc9(name ?? "")}</span><button class="icon-btn" data-media-reveal="${esc9(src)}" title="\u5728\u6587\u4EF6\u5939\u4E2D\u663E\u793A">${icon("folder")}</button><button class="icon-btn" data-media-save="${esc9(src)}" data-media-name="${esc9(name ?? "")}" title="\u53E6\u5B58\u4E3A\u2026">${icon("download")}</button><button class="icon-btn" id="lightbox-close" title="\u5173\u95ED (Esc)">${icon("close")}</button></div><img src="${esc9(src)}" alt="${esc9(name ?? "")}">`;
   el.showModal();
 }
 document.addEventListener("mousemove", (e) => {
@@ -23885,7 +24165,7 @@ document.addEventListener("mousemove", (e) => {
 document.addEventListener("mouseup", () => {
   if (!dragging) return;
   dragging = null;
-  $2("#app").classList.remove("resizing");
+  $3("#app").classList.remove("resizing");
   saveUi();
 });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
@@ -23989,7 +24269,7 @@ async function refreshFromBackend() {
     const wasChecking = state.snapshot?.startup?.environments === "checking", stamp = catalogStamp();
     await snapshot();
     if (menu?.kind === "model" && !state.menuSearch && catalogStamp() !== stamp) {
-      const list = $2("#menu-list");
+      const list = $3("#menu-list");
       if (list) list.innerHTML = modelListHtml();
     }
     if (!session() && catalogStamp() !== stamp) schedulePreflight(true);
@@ -24076,7 +24356,7 @@ window.workbench.onEvent((event) => {
     if (event.projectId === state.projectId) {
       state.terminalText = terminal.text;
       state.terminalBusy = terminal.running;
-      const out = $2("#terminal-output");
+      const out = $3("#terminal-output");
       if (event.type === "terminal" && out) {
         out.textContent = terminal.text;
         out.scrollTop = out.scrollHeight;
